@@ -9,7 +9,7 @@ import {
   CircleX,
   X,
 } from "lucide-react";
-import { Line, Order, money, time } from "./model";
+import { Line, Order, money, time, unavailableIds } from "./model";
 import { Photo, useApp } from "./shared";
 
 const stages = ["Submitted", "Accepted", "Packing", "Ready", "Collected"];
@@ -233,7 +233,9 @@ export function UpdateFeed({
 }
 
 function headline(o: Order) {
-  if (o.unavailable !== undefined) return "Out of stock · Review change";
+  const missingCount = unavailableIds(o).length;
+  if (missingCount > 1) return `${missingCount} out of stock · Review change`;
+  if (missingCount === 1) return "Out of stock · Review change";
   if (o.proposal)
     return o.by === "Store" ? "Review changes" : "Waiting for approval";
   if (o.status === "Packing")
@@ -288,11 +290,13 @@ export function ShopDock({
             <b>{headline(order)}</b>
             <small>
               #{order.id} ·{" "}
-              {order.atStore
-                ? "At the counter"
-                : order.arrival
-                  ? "On the way"
-                  : time(order.slot)}
+              {order.proposalNote
+                ? order.proposalNote
+                : order.atStore
+                  ? "At the counter"
+                  : order.arrival
+                    ? "On the way"
+                    : time(order.slot)}
               {active.length > 1 ? " · +" + (active.length - 1) + " more" : ""}
             </small>
           </span>

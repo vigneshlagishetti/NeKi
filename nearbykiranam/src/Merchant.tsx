@@ -1300,6 +1300,12 @@ export default function Merchant() {
                       {loose(p) ? " g" : ""} stock
                       <br />
                       {p.reserved} held
+                      {p.quoted ? (
+                        <>
+                          <br />
+                          {p.quoted} quoted
+                        </>
+                      ) : null}
                     </small>
                     <button
                       className="outline"

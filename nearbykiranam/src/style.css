@@ -995,6 +995,15 @@ dialog::backdrop {
   margin-top: 5px;
   line-height: 1.45;
 }
+.proposal-note {
+  margin-top: 8px;
+  padding: 8px 11px;
+  background: #ffffff;
+  border: 1px solid #d4e6dc;
+  border-radius: 10px;
+  font-size: 13px;
+  color: var(--green);
+}
 .stock-issue label {
   min-width: 0;
 }

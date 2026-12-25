@@ -4,6 +4,7 @@ import {
   backfillPasses,
   command,
   held,
+  quoted,
   seedSettings,
   view,
   slots,
@@ -331,19 +332,18 @@ test("list quotes hold stock virtually until customer declines or approves", () 
     },
     true,
   );
-  // Real shelf stock stays intact while temporary virtual hold reserves 3 units
+  // Real shelf stock stays intact while temporary virtual quote holds 3 units
   assert.equal(s.products[0].stock, baseStock);
-  assert.equal(held(s, 0), 3);
-  assert.equal(view(s, false).products[0].stock, baseStock - 3);
-  assert.equal(view(s, true).products[0].reserved, 3);
+  assert.equal(quoted(s, 0), 3);
+  assert.equal(view(s, true).products[0].quoted, 3);
 
   // If customer declines (dismiss), virtual hold clears and shelf stock remains untouched
   command(s, { op: "dismiss", request: reqA, rev: 2 }, false, user);
   assert.equal(s.products[0].stock, baseStock);
-  assert.equal(held(s, 0), 0);
-  assert.equal(view(s, false).products[0].stock, baseStock);
+  assert.equal(quoted(s, 0), 0);
+  assert.equal(view(s, true).products[0].quoted, 0);
 
-  // If customer approves & checks out, hold stays temporary until collected, then cuts permanently
+  // If customer approves & checks out, hold moves cleanly until collected, then cuts permanently
   const { id: reqB } = command(
     s,
     { op: "list", note: "3 milk" },
@@ -376,7 +376,8 @@ test("list quotes hold stock virtually until customer declines or approves", () 
     user,
   );
   assert.equal(s.products[0].stock, baseStock);
-  assert.equal(held(s, 0), 3);
+  assert.equal(quoted(s, 0), 0);
+  assert.equal(held(s, 0), 4); // 1 from setup order + 3 from this approved order
   const ord = s.orders.find((o) => o.id === ordId);
   command(s, { op: "accept", id: ordId, version: ord.version }, true);
   command(s, { op: "pack", id: ordId, version: ord.version, product: 0 }, true);
@@ -393,5 +394,76 @@ test("list quotes hold stock virtually until customer declines or approves", () 
     true,
   );
   assert.equal(s.products[0].stock, baseStock - 3);
-  assert.equal(held(s, 0), 0);
+  assert.equal(held(s, 0), 1);
+});
+
+test("multiple items can be marked out of stock together or appended while waiting approval", () => {
+  const { s } = setup();
+  const { id } = command(
+    s,
+    {
+      op: "checkout",
+      lines: [
+        { id: 0, qty: 1, price: s.products[0].price },
+        { id: 1, qty: 1, price: s.products[1].price },
+        { id: 2, qty: 1, price: s.products[2].price },
+      ],
+      total:
+        s.products[0].price + s.products[1].price + s.products[2].price,
+      slot: slots(s)[2],
+      bag: "Own",
+      method: "Counter",
+    },
+    false,
+    user,
+  );
+  const o = s.orders.find((x) => x.id === id);
+  command(s, { op: "accept", id, version: o.version }, true);
+  // Mark 2 items out of stock together in one batch
+  command(
+    s,
+    {
+      op: "propose",
+      id,
+      version: o.version,
+      unavailables: [0, 1],
+      lines: [{ id: 2, qty: 1, price: s.products[2].price }],
+      note: "Only oil in stock",
+    },
+    true,
+  );
+  assert.deepEqual(o.unavailables, [0, 1]);
+  assert.equal(o.proposalNote, "Only oil in stock");
+
+  // Also allow appending a replacement for 2 while Store proposal is awaiting customer approval
+  command(
+    s,
+    {
+      op: "propose",
+      id,
+      version: o.version,
+      unavailables: [2],
+      lines: [{ id: 3, qty: 1, price: s.products[3].price }],
+      note: "Basmati rice instead",
+    },
+    true,
+  );
+  assert.deepEqual(o.unavailables, [0, 1, 2]);
+  assert.equal(o.proposalNote, "Only oil in stock · Basmati rice instead");
+
+  command(
+    s,
+    {
+      op: "resolve",
+      id,
+      version: o.version,
+      approve: true,
+      total: s.products[3].price,
+    },
+    false,
+    user,
+  );
+  assert.equal(o.unavailables, undefined);
+  assert.equal(o.lines.length, 1);
+  assert.equal(o.lines[0].id, 3);
 });

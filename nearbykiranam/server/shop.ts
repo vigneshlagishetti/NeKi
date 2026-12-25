@@ -14,6 +14,7 @@ import {
   loose,
   terminal,
   unchangedLine,
+  unavailableIds,
   cats,
 } from "../src/model";
 export type Shop = {
@@ -81,15 +82,10 @@ export function slots(s: Shop, now = Date.now()) {
   }
   return result;
 }
-export function held(
-  s: Shop,
-  id: number,
-  except?: Order,
-  exceptReq?: ListRequest,
-) {
+export function held(s: Shop, id: number, except?: Order) {
   const get = (ls?: { id: number; qty: number }[]) =>
     ls?.find((l) => l.id === id)?.qty || 0;
-  const orderHeld = s.orders
+  return s.orders
     .filter((o) => !terminal(o) && o !== except)
     .reduce(
       (n, o) =>
@@ -100,13 +96,13 @@ export function held(
         ),
       0,
     );
-  const requestHeld = s.requests
-    .filter((r) => !r.closed && r.quote && r !== exceptReq)
-    .reduce(
-      (n, r) => n + Math.max(0, get(r.quote) - get(r.allocated)),
-      0,
-    );
-  return orderHeld + requestHeld;
+}
+export function quoted(s: Shop, id: number) {
+  const get = (ls?: { id: number; qty: number }[]) =>
+    ls?.find((l) => l.id === id)?.qty || 0;
+  return s.requests
+    .filter((r) => !r.closed && r.quote)
+    .reduce((n, r) => n + Math.max(0, get(r.quote) - get(r.allocated)), 0);
 }
 export function view(s: Shop, staff: boolean, user?: User) {
   return {
@@ -121,6 +117,7 @@ export function view(s: Shop, staff: boolean, user?: User) {
         ...p,
         stock: p.stock - (staff ? 0 : held(s, p.id)),
         reserved: staff ? held(s, p.id) : 0,
+        quoted: staff ? quoted(s, p.id) : 0,
       })),
     orders: s.orders
       .filter((o) => staff || user?.phone === o.user.phone)
@@ -162,7 +159,7 @@ function lines(
       order?.preDeducted?.find((x) => x.id === p.id)?.qty ??
       0;
     check(
-      p.stock + pre - held(s, p.id, order, request) >= qty,
+      p.stock + pre - held(s, p.id, order) >= qty,
       "Insufficient stock for " + p.name,
     );
     return {
@@ -576,7 +573,17 @@ export function command(
       break;
     }
     case "propose": {
-      check(packing && !o.proposal);
+      const incomingMissing: number[] = Array.isArray(a.unavailables)
+        ? a.unavailables.map(Number)
+        : a.unavailable !== undefined
+          ? [Number(a.unavailable)]
+          : [];
+      const amendingStore =
+        staff &&
+        o.proposal &&
+        o.by === "Store" &&
+        incomingMissing.length > 0;
+      check(packing && (!o.proposal || amendingStore));
       const proposal = lines(s, a.lines, o);
       check(bill(proposal) > 0, "Choose a positive order total");
       if (!staff)
@@ -589,39 +596,58 @@ export function command(
       event = staff
         ? "Review the shop’s proposed changes"
         : "Extra items requested · Awaiting shop approval";
-      if (a.unavailable !== undefined) {
-        const missing = o.lines.find((l) => l.id === a.unavailable);
-        check(
-          staff &&
-            missing &&
-            !missing.packed &&
-            !proposal.some((l) => l.id === missing.id),
-          "Choose an unpacked item to remove",
+      if (incomingMissing.length > 0) {
+        check(staff);
+        const allMissing = Array.from(
+          new Set([...(amendingStore ? unavailableIds(o) : []), ...incomingMissing]),
         );
+        for (const mid of incomingMissing) {
+          const missing = o.lines.find((l) => l.id === mid);
+          check(
+            missing &&
+              !missing.packed &&
+              !proposal.some((l) => l.id === missing.id),
+            "Choose an unpacked item to remove",
+          );
+        }
         check(
           o.lines.every(
             (l) =>
-              l === missing ||
+              allMissing.includes(l.id) ||
               proposal.some((p) => p.id === l.id && p.qty === l.qty),
-          ) && proposal.length <= o.lines.length,
-          "Change one unavailable item at a time",
+          ) && proposal.length <= o.lines.length + allMissing.length,
+          "Keep or update only the unavailable items",
         );
-        const replacement = proposal.find(
+        const missingNames = o.lines
+          .filter((l) => allMissing.includes(l.id))
+          .map((l) => l.name);
+        const replacements = proposal.filter(
           (p) => !o.lines.some((l) => l.id === p.id),
         );
-        o.unavailable = missing.id;
+        o.unavailable = allMissing[0];
+        o.unavailables = allMissing;
         event =
-          missing.name +
-          " is out of stock · Review " +
-          (replacement ? "replacement with " + replacement.name : "removal");
+          (missingNames.length === 1
+            ? missingNames[0] + " is out of stock"
+            : missingNames.join(", ") + " are out of stock") +
+          " · Review " +
+          (replacements.length
+            ? "replacement with " + replacements.map((r) => r.name).join(", ")
+            : "removal");
       }
       const proposalNote =
         typeof a.note === "string" ? a.note.trim().slice(0, 140) : "";
+      const mergedNote =
+        amendingStore && o.proposalNote && proposalNote
+          ? o.proposalNote === proposalNote
+            ? o.proposalNote
+            : `${o.proposalNote} · ${proposalNote}`.slice(0, 140)
+          : proposalNote || (amendingStore ? o.proposalNote : "");
       o.by = staff ? "Store" : "Shopper";
       o.proposal = proposal;
-      if (proposalNote) o.proposalNote = proposalNote;
+      if (mergedNote) o.proposalNote = mergedNote;
       else delete o.proposalNote;
-      if (proposalNote) event += " · " + proposalNote;
+      if (mergedNote) event += " · " + mergedNote;
       break;
     }
     case "resolve":
@@ -669,6 +695,7 @@ export function command(
             : "Change request declined";
       delete o.by;
       delete o.unavailable;
+      delete o.unavailables;
       delete o.proposal;
       delete o.proposalNote;
       break;
@@ -744,6 +771,7 @@ export function command(
     delete o.pass;
     delete o.by;
     delete o.unavailable;
+    delete o.unavailables;
     delete o.proposal;
   }
   o.version++;

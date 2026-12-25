@@ -46,7 +46,7 @@ export type State = {
   packDuringReview?: boolean;
   defaultPassword: boolean;
   user?: User;
-  products: (Product & { reserved?: number })[];
+  products: (Product & { reserved?: number; quoted?: number })[];
   orders: Order[];
   requests: ListRequest[];
   slots: number[];
@@ -562,9 +562,7 @@ export function EditItems({
       0,
       p.stock -
         (merchant ? p.reserved || 0 : 0) +
-        (forOrder || requestId
-          ? initial.find((l) => l.id === p.id)?.qty || 0
-          : 0),
+        (forOrder ? initial.find((l) => l.id === p.id)?.qty || 0 : 0),
     );
   const isLocked = (id: number) => locked && initial.some((l) => l.id === id);
   const inventory = products.map((p) => ({ ...p, stock: available(p) }));

@@ -466,13 +466,20 @@ test("Phone shopper and desktop merchant handle pickup, cancellations and missin
     await a.reload();
     await a
       .locator(".order-bubble")
+      .getByText("Only Aashirvaad available today")
+      .waitFor();
+    await a
+      .locator(".order-bubble")
       .filter({ hasText: "Out of stock" })
       .click();
     if (process.env.NEKI_PREVIEW)
       await a.screenshot({ path: join(tmpdir(), "nekiReview.png") });
     await click(a, "Decline");
     await milk.getByRole("button", { name: "Out of stock" }).click();
-    await click(m, "Send for customer approval");
+    await click(m, "Mark out of stock & continue packing");
+    await m.getByText(/Draft stock issues \(1\)/).waitFor();
+    await milk.getByText("Out of stock (draft)").waitFor();
+    await click(m, "Send all for approval");
     await a.locator(".review-change").getByText("₹32 less at pickup").waitFor();
     await click(a, "Approve changes");
     await m.getByRole("button", { name: "Mark ready" }).waitFor();

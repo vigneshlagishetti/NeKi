@@ -21,6 +21,7 @@ import {
   cost,
   terminal,
   unchangedLine,
+  unavailableIds,
   time,
   bill,
 } from "./model";
@@ -29,11 +30,13 @@ export function Items({
   pack,
   issue,
   order,
+  stagedMissing,
 }: {
   lines: Line[];
   pack?: (id: number) => void;
   issue?: (id: number) => void;
   order?: Order;
+  stagedMissing?: number[];
 }) {
   return (
     <div>
@@ -45,9 +48,11 @@ export function Items({
             <small>{amount(l, l.qty)}</small>
           </div>
           <b>{money(cost(l, l.qty))}</b>
-          {order && !unchangedLine(order, l) ? (
+          {stagedMissing?.includes(l.id) ? (
+            <span className="on-hold">Out of stock (draft)</span>
+          ) : order && !unchangedLine(order, l) ? (
             <span className="on-hold">
-              {order.unavailable === l.id ? "Out of stock" : "In review"}
+              {unavailableIds(order).includes(l.id) ? "Out of stock" : "In review"}
             </span>
           ) : pack ? (
             <div className="pack-actions">
@@ -337,6 +342,11 @@ export function Ticket({
   const { act, notice, ask, state } = useApp();
   const [cancelReason, setCancelReason] = useState<string>();
   const [issueId, setIssueId] = useState<number>();
+  const [staged, setStaged] = useState<{
+    missing: number[];
+    lines: Line[];
+    notes: string[];
+  }>();
   const item = o.lines.find((l) => l.id === issueId && !l.packed);
   const failed = o.status === "Cancelled" || o.status === "No-show";
   const [expanded, expand] = useState(false);
@@ -345,6 +355,7 @@ export function Ticket({
   const done = terminal(o),
     ready = o.status === "Ready",
     packing = ["Accepted", "Packing"].includes(o.status);
+  const canIssue = merchant && packing && (!o.proposal || o.by === "Store");
   const send = (op: string, data = {}, after?: () => void) =>
     act({ op, id: o.id, version: o.version, ...data }, after);
   const count = o.lines.filter((l) => l.packed).length;
@@ -453,10 +464,50 @@ export function Ticket({
               </small>
             </>
           )}
+          {merchant && staged && staged.missing.length > 0 && !o.proposal && (
+            <aside className="stack review-change">
+              <b>
+                Draft stock issues ({staged.missing.length}) ·{" "}
+                {o.lines
+                  .filter((l) => staged.missing.includes(l.id))
+                  .map((l) => l.name)
+                  .join(", ")}
+              </b>
+              <small>
+                New total {money(bill(staged.lines))} (held locally until you
+                send for customer approval)
+              </small>
+              <div className="row">
+                <button
+                  type="button"
+                  className="primary grow"
+                  onClick={() =>
+                    send(
+                      "propose",
+                      {
+                        unavailables: staged.missing,
+                        lines: payload(staged.lines),
+                        ...(staged.notes.length
+                          ? { note: staged.notes.join(" · ").slice(0, 140) }
+                          : {}),
+                      },
+                      () => setStaged(undefined),
+                    )
+                  }
+                >
+                  Send all for approval
+                </button>
+                <button type="button" onClick={() => setStaged(undefined)}>
+                  Clear
+                </button>
+              </div>
+            </aside>
+          )}
           <Items
             lines={o.lines}
             order={o}
-            issue={merchant && packing && !o.proposal ? setIssueId : undefined}
+            stagedMissing={staged?.missing}
+            issue={canIssue ? setIssueId : undefined}
             pack={
               merchant && packing && (!o.proposal || state.packDuringReview)
                 ? (id) => send("pack", { product: id })
@@ -473,27 +524,52 @@ export function Ticket({
           </div>
         </>
       )}
-      {merchant && packing && !o.proposal && item && (
+      {canIssue && item && (
         <StockIssue
           key={item.id}
           order={o}
           item={item}
+          baseLines={staged?.lines || (o.by === "Store" ? o.proposal : undefined)}
           close={() => setIssueId(undefined)}
           cancel={() => {
             setIssueId(undefined);
             setCancelReason("Out of stock");
           }}
-          submit={(lines, note) =>
+          stage={
+            !o.proposal
+              ? (lines, note) => {
+                  setStaged((prev) => ({
+                    missing: [...(prev?.missing || []), item.id],
+                    lines,
+                    notes: note ? [...(prev?.notes || []), note] : prev?.notes || [],
+                  }));
+                  setIssueId(undefined);
+                }
+              : undefined
+          }
+          submit={(lines, note) => {
+            const missingAll = staged
+              ? [...staged.missing, item.id]
+              : [item.id];
+            const notesAll = [
+              ...(staged?.notes || []),
+              ...(note ? [note] : []),
+            ]
+              .join(" · ")
+              .slice(0, 140);
             send(
               "propose",
               {
-                unavailable: item.id,
+                unavailables: missingAll,
                 lines: payload(lines),
-                ...(note ? { note } : {}),
+                ...(notesAll ? { note: notesAll } : {}),
               },
-              () => setIssueId(undefined),
-            )
-          }
+              () => {
+                setStaged(undefined);
+                setIssueId(undefined);
+              },
+            );
+          }}
         />
       )}
       {!merchant && !done ? (

@@ -34,6 +34,7 @@ export type Order = {
   proposal?: Line[];
   proposalNote?: string;
   unavailable?: number;
+  unavailables?: number[];
   by?: string;
   slot: number;
   status: string;
@@ -202,6 +203,12 @@ export const terminal = (o: Order) =>
   ["Collected", "Cancelled", "No-show"].includes(o.status);
 export const unchangedLine = (o: Order, line: Line) =>
   !o.proposal || o.proposal.some((p) => p.id === line.id && p.qty === line.qty);
+export const unavailableIds = (o: Order) =>
+  o.unavailables?.length
+    ? o.unavailables
+    : o.unavailable !== undefined
+      ? [o.unavailable]
+      : [];
 export const time = (t: number) =>
   new Date(t).toLocaleString("en-IN", {
     timeZone: "Asia/Kolkata",

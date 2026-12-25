@@ -1,6 +1,15 @@
 import { useState } from "react";
 import { PackageX } from "lucide-react";
-import { amount, bill, cost, Line, loose, money, Order } from "./model";
+import {
+  amount,
+  bill,
+  cost,
+  Line,
+  loose,
+  money,
+  Order,
+  unavailableIds,
+} from "./model";
 import { merchant, Photo, Pop, QuickAddProduct, useApp } from "./shared";
 
 function PriceChange({ order, lines }: { order: Order; lines: Line[] }) {
@@ -32,18 +41,23 @@ function PriceChange({ order, lines }: { order: Order; lines: Line[] }) {
 export function StockIssue({
   order,
   item,
+  baseLines,
   close,
+  stage,
   submit,
   cancel,
 }: {
   order: Order;
   item: Line;
+  baseLines?: Line[];
   close: () => void;
+  stage?: (lines: Line[], note?: string) => void;
   submit: (lines: Line[], note?: string) => void;
   cancel: () => void;
 }) {
   const { state } = useApp();
-  const rest = order.lines.filter((l) => l.id !== item.id);
+  const working = baseLines || order.lines;
+  const rest = working.filter((l) => l.id !== item.id);
   const [replace, setReplace] = useState(!rest.length);
   const [choice, setChoice] = useState("");
   const [quantity, setQuantity] = useState("1");
@@ -53,6 +67,7 @@ export function StockIssue({
       (p) =>
         p.active &&
         p.stock > (p.reserved || 0) &&
+        !working.some((l) => l.id === p.id) &&
         !order.lines.some((l) => l.id === p.id),
     )
     .sort((a, b) => Number(b.cat === item.cat) - Number(a.cat === item.cat));
@@ -177,6 +192,16 @@ export function StockIssue({
           Only this order will change, after the customer approves. Update
           Inventory separately if the shelf is empty.
         </small>
+        {stage && rest.length > 0 && (
+          <button
+            type="button"
+            className="outline"
+            disabled={!lines.length}
+            onClick={() => stage(lines, note.trim() || undefined)}
+          >
+            Mark out of stock &amp; continue packing
+          </button>
+        )}
         <button
           className="primary"
           disabled={!lines.length}
@@ -204,7 +229,8 @@ export function ReviewChange({
   resolve: (approve: boolean) => void;
 }) {
   const answer = order.by === (merchant ? "Shopper" : "Store");
-  const missing = order.lines.find((l) => l.id === order.unavailable);
+  const missingIds = unavailableIds(order);
+  const missingList = order.lines.filter((l) => missingIds.includes(l.id));
   const changes = lines.filter(
     (l) => !order.lines.some((old) => old.id === l.id && old.qty === l.qty),
   );
@@ -215,9 +241,12 @@ export function ReviewChange({
     <aside className="stack review-change">
       <div>
         <b>
-          {missing ? (
+          {missingList.length ? (
             <>
-              <PackageX size={18} /> {missing.name} is out of stock
+              <PackageX size={18} />{" "}
+              {missingList.length === 1
+                ? `${missingList[0].name} is out of stock`
+                : `${missingList.length} items are out of stock`}
             </>
           ) : (
             order.by + " proposed a change"
@@ -231,9 +260,9 @@ export function ReviewChange({
               : "Waiting for the shop’s approval."}
         </small>
         {order.proposalNote && (
-          <small>
-            <b>Shop note:</b> {order.proposalNote}
-          </small>
+          <div className="proposal-note">
+            <b>Message from shop:</b> {order.proposalNote}
+          </div>
         )}
       </div>
       {removed.map((l) => (
@@ -247,7 +276,11 @@ export function ReviewChange({
           <div className="row" key={l.id}>
             <Photo p={l} />
             <div className="grow">
-              {original ? "Update" : missing ? "Replace with" : "Add"}{" "}
+              {original
+                ? "Update"
+                : missingList.length > 0
+                  ? "Replace with"
+                  : "Add"}{" "}
               <b>{l.name}</b>
               <small>
                 {original && amount(l, original.qty) + " → "}
