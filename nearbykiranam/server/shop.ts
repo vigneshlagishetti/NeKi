@@ -1,0 +1,752 @@
+import { randomBytes, randomInt } from "node:crypto";
+import { BadRequestException } from "@nestjs/common";
+import {
+  Product,
+  Order,
+  User,
+  Settings,
+  StaffRole,
+  ListRequest,
+  Line,
+  amount,
+  bill,
+  money,
+  loose,
+  terminal,
+  unchangedLine,
+  cats,
+} from "../src/model";
+export type Shop = {
+  settings: Settings;
+  products: Product[];
+  orders: Order[];
+  requests: ListRequest[];
+};
+export const seedSettings: Settings = {
+  address: "Pooja Kiranam · Main Road",
+  open: 0,
+  close: 24,
+  capacity: 8,
+  paused: false,
+};
+export const token = () => randomBytes(24).toString("hex");
+function issuePass(order: Order) {
+  order.pin ??= String(randomInt(100000, 1000000));
+  order.pass ??= token();
+}
+
+export function backfillPasses(shop: Shop) {
+  const pending = shop.orders.filter(
+    (o) => !terminal(o) && (!o.pin || !o.pass),
+  );
+  pending.forEach(issuePass);
+  return pending.length;
+}
+export function check(value: unknown, msg = "Invalid request"): asserts value {
+  if (!value) throw new BadRequestException(msg);
+}
+export function str(v: unknown, max = 90) {
+  check(
+    typeof v === "string" && v.trim() && v.length <= max,
+    "Check the required text fields",
+  );
+  return v.trim();
+}
+function int(v: number, min = 0, max = 10000000) {
+  check(
+    Number.isSafeInteger(v) && v >= min && v <= max,
+    "Number outside allowed range",
+  );
+  return v;
+}
+export function slots(s: Shop, now = Date.now()) {
+  const { open, close, capacity, paused } = s.settings;
+  if (paused) return [];
+  const result: number[] = [];
+  const start = Math.ceil((now + 900000) / 900000) * 900000;
+  for (
+    let t = start;
+    t < start + 172800000 && result.length < 32;
+    t += 900000
+  ) {
+    const h = new Date(t + 19800000).getUTCHours();
+    if (
+      h >= open &&
+      h < close &&
+      s.orders.filter(
+        (o) => o.slot === t && !["Cancelled", "No-show"].includes(o.status),
+      ).length < capacity
+    )
+      result.push(t);
+  }
+  return result;
+}
+export function held(
+  s: Shop,
+  id: number,
+  except?: Order,
+  exceptReq?: ListRequest,
+) {
+  const get = (ls?: { id: number; qty: number }[]) =>
+    ls?.find((l) => l.id === id)?.qty || 0;
+  const orderHeld = s.orders
+    .filter((o) => !terminal(o) && o !== except)
+    .reduce(
+      (n, o) =>
+        n +
+        Math.max(
+          0,
+          Math.max(get(o.lines), get(o.proposal)) - get(o.preDeducted),
+        ),
+      0,
+    );
+  const requestHeld = s.requests
+    .filter((r) => !r.closed && r.quote && r !== exceptReq)
+    .reduce(
+      (n, r) => n + Math.max(0, get(r.quote) - get(r.allocated)),
+      0,
+    );
+  return orderHeld + requestHeld;
+}
+export function view(s: Shop, staff: boolean, user?: User) {
+  return {
+    packDuringReview: true,
+    user,
+    staff,
+    settings: s.settings,
+    slots: slots(s),
+    products: s.products
+      .filter((p) => staff || p.active)
+      .map((p) => ({
+        ...p,
+        stock: p.stock - (staff ? 0 : held(s, p.id)),
+        reserved: staff ? held(s, p.id) : 0,
+      })),
+    orders: s.orders
+      .filter((o) => staff || user?.phone === o.user.phone)
+      .map((o) =>
+        staff
+          ? { ...o, pin: undefined, pass: undefined, family: undefined }
+          : o,
+      ),
+    requests: s.requests.filter(
+      (r) => !r.closed && (staff || r.user.phone === user?.phone),
+    ),
+  };
+}
+function lines(
+  s: Shop,
+  input: unknown,
+  order?: Order,
+  request?: ListRequest,
+): Line[] {
+  check(
+    Array.isArray(input) && input.length && input.length <= 100,
+    "Choose at least one item",
+  );
+  const seen = new Set();
+  return input.map((i) => {
+    const p = s.products.find((x) => x.id === i?.id);
+    check(p && !seen.has(p.id), "Invalid or duplicate item");
+    seen.add(p.id);
+    const prior = order?.lines.find((x) => x.id === p.id);
+    check(
+      p.active || (prior && i.qty <= prior.qty),
+      "Product is no longer available",
+    );
+    const qty = int(i.qty, 1, loose(p) ? 100000 : 999);
+    const rate = prior?.price ?? p.price;
+    check(rate === i.price, "A price changed. Review your basket again.");
+    const pre =
+      request?.allocated?.find((x) => x.id === p.id)?.qty ??
+      order?.preDeducted?.find((x) => x.id === p.id)?.qty ??
+      0;
+    check(
+      p.stock + pre - held(s, p.id, order, request) >= qty,
+      "Insufficient stock for " + p.name,
+    );
+    return {
+      ...p,
+      price: rate,
+      qty,
+      packed: (prior?.qty === qty && prior.packed) || false,
+    };
+  });
+}
+function reconcilePreDeducted(
+  s: Shop,
+  allocations?: { id: number; qty: number }[],
+  keep?: { id: number; qty: number }[],
+) {
+  if (!allocations?.length) return undefined;
+  const kept: { id: number; qty: number }[] = [];
+  for (const alloc of allocations) {
+    const target = keep?.find((x) => x.id === alloc.id)?.qty || 0;
+    const used = Math.min(alloc.qty, target);
+    const excess = alloc.qty - used;
+    if (excess > 0) s.products[alloc.id].stock += excess;
+    if (used > 0) kept.push({ id: alloc.id, qty: used });
+  }
+  return kept.length ? kept : undefined;
+}
+export type LedgerDraft = {
+  orderId: string;
+  kind: "Capture" | "Refund" | "Counter";
+  method: string;
+  amount: number;
+  status: "Captured" | "Pending" | "Failed" | "Refunded";
+  providerRef: string;
+};
+
+export type CommandHooks = {
+  role?: StaffRole;
+  suspended?: boolean;
+  onLedger?: (entry: LedgerDraft) => void;
+  onRestock?: (productId: number) => void;
+};
+
+const ROLE_OPS: Record<StaffRole, Set<string>> = {
+  Owner: new Set([
+    "settings",
+    "product",
+    "import_products",
+    "deduct",
+    "quote",
+    "dismiss",
+    "accept",
+    "pack",
+    "propose",
+    "resolve",
+    "ready",
+    "verify",
+    "collect",
+    "missed",
+    "cancel",
+  ]),
+  Manager: new Set([
+    "settings",
+    "product",
+    "import_products",
+    "deduct",
+    "quote",
+    "dismiss",
+    "accept",
+    "pack",
+    "propose",
+    "resolve",
+    "ready",
+    "verify",
+    "collect",
+    "missed",
+    "cancel",
+  ]),
+  Packer: new Set([
+    "deduct",
+    "quote",
+    "dismiss",
+    "accept",
+    "pack",
+    "propose",
+    "resolve",
+    "ready",
+  ]),
+  Cashier: new Set(["verify", "collect", "missed"]),
+};
+
+export function canStaffPerform(role: StaffRole, op: string) {
+  return ROLE_OPS[role]?.has(op) ?? false;
+}
+
+export function command(
+  s: Shop,
+  a: any,
+  staff: boolean,
+  u?: User,
+  hooks?: CommandHooks,
+) {
+  const op = a.op;
+  const role: StaffRole = hooks?.role || "Owner";
+  if (staff && op !== "logout" && op !== "login") {
+    check(
+      canStaffPerform(role, op),
+      role + " role is not permitted to perform " + op,
+    );
+  }
+  if (op === "settings" || op === "product" || op === "import_products") {
+    check(staff, "Staff login required");
+    if (op === "settings") {
+      const b = a.settings;
+      s.settings = {
+        open: int(b.open, 0, 23),
+        close: int(b.close, b.open + 1, 24),
+        capacity: int(b.capacity, 1, 100),
+        address: str(b.address),
+        paused: !!b.paused,
+        locality: String(b.locality ?? s.settings.locality ?? "").trim().slice(0, 60),
+        postalCode: String(b.postalCode ?? s.settings.postalCode ?? "").trim().slice(0, 12),
+        settlementUpi: String(b.settlementUpi ?? s.settings.settlementUpi ?? "").trim().slice(0, 60),
+        lat: typeof b.lat === "number" && Number.isFinite(b.lat) ? b.lat : s.settings.lat,
+        lng: typeof b.lng === "number" && Number.isFinite(b.lng) ? b.lng : s.settings.lng,
+      };
+    } else if (op === "import_products") {
+      check(Array.isArray(a.rows) && a.rows.length > 0 && a.rows.length <= 200, "Provide 1 to 200 product rows");
+      let created = 0;
+      let updated = 0;
+      for (const row of a.rows) {
+        const name = str(row.name, 90);
+        const unit = str(row.unit || "1 pack", 20);
+        const barcode = row.barcode ? String(row.barcode).trim().slice(0, 40) : undefined;
+        const price = int(Number(row.price), unit === "kg" ? 500 : 1, 1000000);
+        const stock = int(Number(row.stock || 0), 0);
+        const costPrice =
+          row.costPrice !== undefined && row.costPrice !== ""
+            ? int(Number(row.costPrice), 0, 1000000)
+            : undefined;
+        const cat = int(Number(row.cat || 0), 0, cats.length - 1);
+        const aliases = String(row.aliases || "").slice(0, 150);
+        const existing = s.products.find(
+          (p) =>
+            (barcode && p.barcode && p.barcode === barcode) ||
+            p.name.toLowerCase() === name.toLowerCase(),
+        );
+        if (existing) {
+          const wasZero = existing.stock === 0;
+          if (unit !== existing.unit)
+            check(held(s, existing.id) === 0, "Cannot change unit while held: " + existing.name);
+          const nextStock = int(existing.stock + stock, held(s, existing.id));
+          existing.price = price;
+          existing.stock = nextStock;
+          existing.aliases = aliases || existing.aliases;
+          existing.barcode = barcode || existing.barcode;
+          existing.costPrice = costPrice ?? existing.costPrice;
+          existing.active = row.active === undefined ? existing.active : !!row.active;
+          if (wasZero && nextStock > 0) hooks?.onRestock?.(existing.id);
+          updated++;
+        } else {
+          const id = s.products.length;
+          s.products.push({
+            id,
+            unit,
+            name,
+            aliases,
+            price,
+            stock,
+            active: row.active === undefined ? true : !!row.active,
+            cat,
+            ...(barcode ? { barcode } : {}),
+            ...(costPrice !== undefined ? { costPrice } : {}),
+          });
+          created++;
+        }
+      }
+      return { created, updated };
+    } else {
+      const b = a.product;
+      const id =
+        b.id === -1 ? s.products.length : int(b.id, 0, s.products.length - 1);
+      const prev = s.products[id];
+      if (prev)
+        check(prev.stock === a.previous, "Stock changed. Reload inventory.");
+      const unit = str(b.unit, 20);
+      if (prev && unit !== prev.unit)
+        check(
+          held(s, id) === 0,
+          "Cannot change the unit while this product is held by an order",
+        );
+      const stock = int(b.stock, held(s, id));
+      const barcode = b.barcode ? String(b.barcode).trim().slice(0, 40) : undefined;
+      const costPrice =
+        b.costPrice !== undefined && b.costPrice !== "" && Number(b.costPrice) >= 0
+          ? int(Math.round(Number(b.costPrice)), 0, 1000000)
+          : prev?.costPrice;
+      const lowStockThreshold =
+        b.lowStockThreshold !== undefined && b.lowStockThreshold !== ""
+          ? int(Number(b.lowStockThreshold), 0, 100000)
+          : prev?.lowStockThreshold;
+      const photo = a.removePhoto
+        ? undefined
+        : typeof a.photoVersion === "number"
+          ? a.photoVersion
+          : prev?.photo;
+      s.products[id] = {
+        id,
+        unit,
+        name: str(b.name),
+        aliases: String(b.aliases || "").slice(0, 150),
+        price: int(b.price, unit === "kg" ? 500 : 1, 1000000),
+        stock,
+        active: !!b.active,
+        cat: int(b.cat, 0, cats.length - 1),
+        ...(barcode ? { barcode } : {}),
+        ...(costPrice !== undefined ? { costPrice } : {}),
+        ...(lowStockThreshold !== undefined ? { lowStockThreshold } : {}),
+        ...(photo ? { photo } : {}),
+      };
+      if (prev && prev.stock === 0 && stock > 0) hooks?.onRestock?.(id);
+      return { id };
+    }
+    return {};
+  }
+  check(staff || u, "Sign in to continue");
+  if (op === "deduct") {
+    check(staff, "Staff login required");
+    const p = s.products.find((x) => x.id === a.id);
+    check(p && p.active, "Product not available");
+    const qty = int(a.qty, 1, loose(p) ? 100000 : 999);
+    const avail = p.stock - held(s, p.id);
+    check(
+      avail >= qty,
+      "Only " + amount(p, Math.max(0, avail)) + " available for " + p.name,
+    );
+    const previousStock = p.stock;
+    p.stock -= qty;
+    if (a.request) {
+      const req = s.requests.find((x) => x.id === a.request && !x.closed);
+      check(req, "List request not found");
+      req.allocated ??= [];
+      const existing = req.allocated.find((x) => x.id === p.id);
+      if (existing) existing.qty += qty;
+      else req.allocated.push({ id: p.id, qty });
+    }
+    return {
+      id: p.id,
+      name: p.name,
+      deducted: qty,
+      previousStock,
+      stock: p.stock,
+    };
+  }
+  if (op === "list") {
+    check(u);
+    check(!hooks?.suspended, "This store is temporarily suspended from new requests");
+    const id = token().slice(0, 16);
+    s.requests.unshift({
+      id,
+      user: u,
+      note: str(a.note || "Photo list", 500),
+      photo: !!a.photo,
+      version: 1,
+      closed: false,
+    });
+    return { id };
+  }
+  const r = s.requests.find((x) => x.id === a.request && !x.closed);
+  if (op === "quote" || op === "dismiss") {
+    check(r && r.version === a.rev, "List changed. Please reload.");
+    if (op === "quote") {
+      check(staff);
+      r.quote = lines(s, a.lines, undefined, r);
+      r.allocated = reconcilePreDeducted(s, r.allocated, r.quote);
+    } else {
+      check(staff || u?.phone === r.user.phone);
+      r.allocated = reconcilePreDeducted(s, r.allocated);
+      r.closed = true;
+    }
+    r.version++;
+    return {};
+  }
+  if (op === "checkout") {
+    check(u && !staff);
+    check(!hooks?.suspended, "This store is temporarily suspended from new orders");
+    check(slots(s).includes(a.slot), "Choose another available pickup time");
+    if (a.request) {
+      check(
+        r && r.user.phone === u.phone && r.version === a.rev && r.quote,
+        "This list was updated. Review the new quote.",
+      );
+    }
+    const ls = lines(s, a.lines, undefined, a.request ? r : undefined);
+    let preDeducted: { id: number; qty: number }[] | undefined;
+    if (a.request && r?.quote) {
+      check(
+        r.quote.every((x) =>
+          ls.some(
+            (l) => l.id === x.id && l.qty === x.qty && l.price === x.price,
+          ),
+        ),
+        "Please re-open the quote or unlink it to change items",
+      );
+      preDeducted = reconcilePreDeducted(s, r.allocated, ls);
+      delete r.allocated;
+      r.closed = true;
+    }
+    const total = bill(ls);
+    check(total === a.total && total > 0, "Confirm the new total");
+    check(["Counter", "Demo prepaid"].includes(a.method));
+    const order: Order = {
+      id: "PK" + (1001 + s.orders.length),
+      user: u,
+      lines: ls,
+      ...(preDeducted ? { preDeducted } : {}),
+      total,
+      paid: a.method === "Counter" ? 0 : total,
+      status: "Submitted",
+      created: Date.now(),
+      version: 1,
+      method: a.method,
+      bag: str(a.bag, 40),
+      slot: a.slot,
+      history: [
+        {
+          message:
+            "Order placed · " +
+            money(total) +
+            (a.method === "Counter" ? " due at pickup" : " paid (demo)"),
+          at: Date.now(),
+        },
+      ],
+    };
+    issuePass(order);
+    s.orders.unshift(order);
+    if (order.paid > 0) {
+      hooks?.onLedger?.({
+        orderId: order.id,
+        kind: "Capture",
+        method: order.method,
+        amount: order.paid,
+        status: "Captured",
+        providerRef: "pay_" + order.id + "_" + token().slice(0, 6),
+      });
+    }
+    return { id: order.id };
+  }
+  const o = s.orders.find((x) => x.id === a.id);
+  check(
+    o && (staff || u?.phone === o.user.phone) && !terminal(o),
+    "Order not available",
+  );
+  check(o.version === a.version, "Order changed. Check the latest details.");
+  const packing = ["Submitted", "Packing", "Accepted"].includes(o.status);
+  let event: string;
+  switch (op) {
+    case "cancel":
+    case "missed":
+      check(staff || o.status === "Submitted", "Contact the store to cancel");
+      if (op === "missed")
+        check(
+          staff && o.status === "Ready" && Date.now() > o.slot + 1800000,
+          "Wait until 30 minutes after pickup time",
+        );
+      o.reason = str(a.reason);
+      o.status = op === "missed" ? "No-show" : "Cancelled";
+      o.preDeducted = reconcilePreDeducted(s, o.preDeducted);
+      event =
+        (op === "missed" ? "Pickup missed" : "Order cancelled") +
+        " · " +
+        o.reason;
+      if (o.paid) {
+        event += " · Demo refund " + money(o.paid);
+        hooks?.onLedger?.({
+          orderId: o.id,
+          kind: "Refund",
+          method: o.method,
+          amount: o.paid,
+          status: "Refunded",
+          providerRef: "ref_" + o.id + "_" + token().slice(0, 6),
+        });
+      }
+      o.paid = 0;
+      break;
+    case "accept":
+      check(staff && o.status === "Submitted");
+      o.status = "Accepted";
+      event = "Pooja Kiranam accepted your order";
+      break;
+    case "pack": {
+      check(staff && ["Accepted", "Packing"].includes(o.status));
+      const line = o.lines.find((x) => x.id === a.product);
+      check(line);
+      check(
+        unchangedLine(o, line),
+        "Wait for approval before packing this item",
+      );
+      line.packed = !line.packed;
+      // Approval swaps in the proposed lines. Keep later packing work on both copies.
+      const proposed = o.proposal?.find((x) => x.id === line.id);
+      if (proposed) proposed.packed = line.packed;
+      o.status = "Packing";
+      event =
+        (line.packed ? "Packed " : "Unpacked ") +
+        line.name +
+        " · " +
+        o.lines.filter((l) => l.packed).length +
+        " of " +
+        o.lines.length +
+        " packed";
+      break;
+    }
+    case "propose": {
+      check(packing && !o.proposal);
+      const proposal = lines(s, a.lines, o);
+      check(bill(proposal) > 0, "Choose a positive order total");
+      if (!staff)
+        check(
+          o.lines.every((l) =>
+            proposal.some((x) => x.id === l.id && x.qty >= l.qty),
+          ),
+          "Customers may only add items",
+        );
+      event = staff
+        ? "Review the shop’s proposed changes"
+        : "Extra items requested · Awaiting shop approval";
+      if (a.unavailable !== undefined) {
+        const missing = o.lines.find((l) => l.id === a.unavailable);
+        check(
+          staff &&
+            missing &&
+            !missing.packed &&
+            !proposal.some((l) => l.id === missing.id),
+          "Choose an unpacked item to remove",
+        );
+        check(
+          o.lines.every(
+            (l) =>
+              l === missing ||
+              proposal.some((p) => p.id === l.id && p.qty === l.qty),
+          ) && proposal.length <= o.lines.length,
+          "Change one unavailable item at a time",
+        );
+        const replacement = proposal.find(
+          (p) => !o.lines.some((l) => l.id === p.id),
+        );
+        o.unavailable = missing.id;
+        event =
+          missing.name +
+          " is out of stock · Review " +
+          (replacement ? "replacement with " + replacement.name : "removal");
+      }
+      const proposalNote =
+        typeof a.note === "string" ? a.note.trim().slice(0, 140) : "";
+      o.by = staff ? "Store" : "Shopper";
+      o.proposal = proposal;
+      if (proposalNote) o.proposalNote = proposalNote;
+      else delete o.proposalNote;
+      if (proposalNote) event += " · " + proposalNote;
+      break;
+    }
+    case "resolve":
+      check(o.proposal);
+      if (a.approve) {
+        check((o.by === "Store") !== staff, "Waiting on the other party");
+        const total = bill(o.proposal);
+        check(total > 0 && total === a.total);
+        event = "Changes approved · New total " + money(total);
+        if (o.method === "Demo prepaid") {
+          check(total <= o.total || !staff || o.by === "Shopper");
+          if (total < o.total) {
+            const diff = o.total - total;
+            event += " · Demo refund " + money(diff);
+            hooks?.onLedger?.({
+              orderId: o.id,
+              kind: "Refund",
+              method: o.method,
+              amount: diff,
+              status: "Refunded",
+              providerRef: "ref_" + o.id + "_" + token().slice(0, 6),
+            });
+          }
+          if (total > o.total) {
+            const diff = total - o.total;
+            event += " · Demo charge " + money(diff);
+            hooks?.onLedger?.({
+              orderId: o.id,
+              kind: "Capture",
+              method: o.method,
+              amount: diff,
+              status: "Captured",
+              providerRef: "pay_" + o.id + "_" + token().slice(0, 6),
+            });
+          }
+          o.paid = total;
+        }
+        o.total = total;
+        o.lines = o.proposal;
+        o.preDeducted = reconcilePreDeducted(s, o.preDeducted, o.lines);
+      } else
+        event =
+          (o.by === "Store") === staff
+            ? "Change request withdrawn"
+            : "Change request declined";
+      delete o.by;
+      delete o.unavailable;
+      delete o.proposal;
+      delete o.proposalNote;
+      break;
+    case "ready":
+      check(
+        staff &&
+          o.status === "Packing" &&
+          !o.proposal &&
+          o.lines.every((l) => l.packed),
+      );
+      o.status = "Ready";
+      event = "Ready for pickup · Show your QR or PIN at the counter";
+      break;
+    case "arrival":
+      check(!staff && !o.arrival && !o.atStore);
+      o.arrival = true;
+      event = "The shop knows you’re on your way";
+      break;
+    case "arrived":
+      check(!staff && !o.atStore);
+      o.atStore = true;
+      event = "The shop knows you’ve arrived";
+      break;
+    case "share":
+      check(!staff && o.status === "Ready");
+      o.family = a.revoke ? undefined : token();
+      event = a.revoke
+        ? "Family pickup pass revoked"
+        : "Family pickup pass created";
+      break;
+    case "verify":
+    case "collect":
+      check(staff && o.status === "Ready", "Only ready bags can be collected");
+      check(Date.now() < o.slot + 7200000, "Pickup code expired");
+      check(
+        typeof a.proof === "string" &&
+          !!a.proof &&
+          [o.pin, o.pass, o.family].includes(a.proof.trim()),
+        "Incorrect pickup code",
+      );
+      // Preview is read-only. Collection checks the proof again inside its transaction.
+      if (op === "verify") return {};
+      if (o.paid !== o.total) {
+        check(["Cash", "UPI"].includes(a.receipt), "Confirm the payment first");
+        o.method = a.receipt;
+        o.paid = o.total;
+        hooks?.onLedger?.({
+          orderId: o.id,
+          kind: "Counter",
+          method: o.method,
+          amount: o.paid,
+          status: "Captured",
+          providerRef: "ctr_" + o.id + "_" + token().slice(0, 6),
+        });
+      }
+      for (const l of o.lines) {
+        const p = s.products[l.id];
+        const pre = o.preDeducted?.find((x) => x.id === l.id)?.qty || 0;
+        const need = Math.max(0, l.qty - pre);
+        check(p.stock >= need);
+        p.stock -= need;
+      }
+      delete o.preDeducted;
+      o.status = "Collected";
+      event = "Order collected · " + money(o.paid) + " paid via " + o.method;
+      break;
+    default:
+      check(false, "Unknown action");
+  }
+  if (terminal(o)) {
+    delete o.pin;
+    delete o.family;
+    delete o.pass;
+    delete o.by;
+    delete o.unavailable;
+    delete o.proposal;
+  }
+  o.version++;
+  o.history.push({ message: event, at: Date.now() });
+  return {};
+}

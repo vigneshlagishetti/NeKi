@@ -1,0 +1,8 @@
+node_modules/
+data/
+local-backups/
+dist/
+build/
+.env
+*.log
+*.tsbuildinfo

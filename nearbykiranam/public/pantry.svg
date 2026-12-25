@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="340" viewBox="0 0 420 340" fill="none" stroke="#177854" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+  <!-- Apples, leafy sprigs, a market bag, carrots and citrus. -->
+  <g transform="translate(52 58) rotate(-18)">
+    <path d="M0-8C-20-18-19 6-9 14Q-6 17 0 14Q6 17 9 14C19 6 20-18 0-8ZM0-5Q1-12-4-17M1-12Q2-20 12-20Q10-12 1-12Z"/>
+    <path d="M-9 0Q-10-4-6-5"/>
+  </g>
+  <g id="sprig" transform="translate(190 136) rotate(30)">
+    <path d="M0 18V-9M0-6Q-7-13 0-21Q7-13 0-6ZM0 3Q-12 3-13-10Q-1-8 0 3ZM0 11Q12 11 13-2Q1 0 0 11Z"/>
+  </g>
+  <g transform="translate(331 55) rotate(16)">
+    <path d="M-14-7H14L16 17H-16ZM-7-4V-11A7 7 0 0 1 7-11V-4M-6 4Q0 12 6 4"/>
+  </g>
+  <g transform="translate(90 258) rotate(37)">
+    <path d="M0 20Q-4 20-10-7C-12-19 12-19 10-7Q4 20 0 20ZM-3-15L-8-23M0-15V-26M3-15L8-23M-9-5H-2M7 1H2M-5 7H-1"/>
+  </g>
+  <g transform="translate(293 257) rotate(-25)">
+    <circle r="17"/><circle r="12"/>
+    <path d="M-12 0H12M0-12V12M-8-8L8 8M8-8L-8 8"/>
+  </g>
+  <path d="M184 23V33M179 28H189M368 174V186M362 180H374M22 170H30M26 166V174M196 292V302M191 297H201"/>
+</svg>

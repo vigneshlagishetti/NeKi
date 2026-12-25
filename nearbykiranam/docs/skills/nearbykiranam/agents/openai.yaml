@@ -1,0 +1,4 @@
+interface:
+  display_name: "NearbyKiranam (NeKi)"
+  short_description: "Build and verify NeKi ordering and pickup flows"
+  default_prompt: "Use $nearbykiranam to resume the next unverified POC milestone and test it."
