@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { PGlite } from "@electric-sql/pglite";
+import { createDbClient, DbClient } from "./pg-adapter";
+import { hashPassword, verifyPassword } from "./auth";
 import {
   AuditEntry,
   CustomerProfile,
@@ -33,8 +34,8 @@ export type StoreRecord = {
 export const hashSecret = (v: string) =>
   createHash("sha256").update("neki:" + v).digest("hex");
 
-export async function initDatabase(dataDir: string) {
-  const db = new PGlite(dataDir);
+export async function initDatabase(dataDir: string): Promise<DbClient> {
+  const db = await createDbClient(dataDir);
   await db.exec(`
     create table if not exists shops(
       id text primary key,
@@ -107,13 +108,23 @@ export async function initDatabase(dataDir: string) {
       store_id text not null,
       order_id text,
       customer_phone text not null,
+      created_by_role text not null default 'Customer',
+      target text not null default 'Store',
       subject text not null,
       message text not null,
+      reply text,
       status text not null default 'Open',
       assigned_to text,
       created_at bigint not null,
       updated_at bigint not null
     );
+    alter table support_tickets add column if not exists created_by_role text not null default 'Customer';
+    alter table support_tickets add column if not exists target text not null default 'Store';
+    alter table support_tickets add column if not exists reply text;
+    alter table support_tickets add column if not exists dispute_reason text;
+    alter table support_tickets add column if not exists parent_ticket_id text;
+    alter table support_tickets add column if not exists merchant_hidden boolean not null default false;
+    alter table support_tickets add column if not exists messages_json jsonb not null default '[]'::jsonb;
     create table if not exists audit_logs(
       id text primary key,
       actor_role text not null,
@@ -169,6 +180,29 @@ export async function initDatabase(dataDir: string) {
       product_id int not null,
       image bytea not null,
       primary key(store_id, product_id)
+    );
+    create table if not exists user_sessions(
+      token text primary key,
+      kind text not null,
+      data jsonb not null,
+      expires bigint not null
+    );
+    create table if not exists otp_challenges(
+      id text primary key,
+      target text not null,
+      channel text not null,
+      code_hash text not null,
+      tries int not null default 0,
+      expires bigint not null
+    );
+    create table if not exists customer_accounts(
+      phone text primary key,
+      name text not null,
+      email text unique,
+      password_hash text,
+      supabase_uid text,
+      created_at bigint not null,
+      updated_at bigint not null
     );
   `);
 
@@ -234,7 +268,7 @@ export async function initDatabase(dataDir: string) {
     `insert into store_memberships(id, store_id, phone, name, role, password_hash, active, created_at)
      values($1, 'pooja', '9999999999', 'Pooja Owner', 'Owner', $2, true, $3)
      on conflict(store_id, phone) do update set password_hash=excluded.password_hash where store_memberships.id='mem_pooja_owner'`,
-    ["mem_pooja_owner", hashSecret(staffPw), now],
+    ["mem_pooja_owner", hashPassword(staffPw), now],
   );
 
   return db;
@@ -256,7 +290,7 @@ export function rowToStore(row: any): StoreRecord {
   };
 }
 
-export async function listStores(db: PGlite, includeAll = false) {
+export async function listStores(db: DbClient, includeAll = false) {
   const res = await db.query(
     includeAll
       ? "select * from stores order by created_at asc"
@@ -265,7 +299,7 @@ export async function listStores(db: PGlite, includeAll = false) {
   return res.rows.map(rowToStore);
 }
 
-export async function findStore(db: PGlite, idOrCode: string) {
+export async function findStore(db: DbClient, idOrCode: string) {
   const key = idOrCode.trim();
   const res = await db.query(
     "select * from stores where lower(id)=lower($1) or upper(code)=upper($1) limit 1",
@@ -274,7 +308,7 @@ export async function findStore(db: PGlite, idOrCode: string) {
   return res.rows[0] ? rowToStore(res.rows[0]) : undefined;
 }
 
-export async function saveStoreDoc(db: PGlite, store: StoreRecord) {
+export async function saveStoreDoc(db: DbClient, store: StoreRecord) {
   await db.query(
     `update stores set name=$2, locality=$3, postal_code=$4, lat=$5, lng=$6, status=$7, settlement_upi=$8, doc=$9::jsonb where id=$1`,
     [
@@ -297,7 +331,7 @@ export async function saveStoreDoc(db: PGlite, store: StoreRecord) {
   }
 }
 
-export async function listMembers(db: PGlite, storeId: string): Promise<StaffMember[]> {
+export async function listMembers(db: DbClient, storeId: string): Promise<StaffMember[]> {
   const res = await db.query(
     "select id, store_id, phone, name, role, active, created_at from store_memberships where store_id=$1 order by created_at asc",
     [storeId],
@@ -314,23 +348,30 @@ export async function listMembers(db: PGlite, storeId: string): Promise<StaffMem
 }
 
 export async function authenticateStaff(
-  db: PGlite,
+  db: DbClient,
   storeId: string,
   password: string,
   phone?: string,
 ): Promise<StaffMember | undefined> {
-  const pwHash = hashSecret(password);
   const res = phone
     ? await db.query(
-        "select id, store_id, phone, name, role, active, created_at from store_memberships where store_id=$1 and phone=$2 and password_hash=$3 and active=true limit 1",
-        [storeId, phone, pwHash],
+        "select id, store_id, phone, name, role, password_hash, active, created_at from store_memberships where store_id=$1 and phone=$2 and active=true limit 1",
+        [storeId, phone],
       )
     : await db.query(
-        "select id, store_id, phone, name, role, active, created_at from store_memberships where store_id=$1 and password_hash=$2 and active=true order by created_at asc limit 1",
-        [storeId, pwHash],
+        "select id, store_id, phone, name, role, password_hash, active, created_at from store_memberships where store_id=$1 and active=true order by created_at asc",
+        [storeId],
       );
-  const r: any = res.rows[0];
+  const r: any = res.rows.find((row: any) =>
+    verifyPassword(password, String(row.password_hash || "")),
+  );
   if (!r) return undefined;
+  if (!String(r.password_hash || "").startsWith("scrypt$")) {
+    await db.query(
+      "update store_memberships set password_hash=$2 where id=$1",
+      [r.id, hashPassword(password)],
+    );
+  }
   return {
     id: r.id,
     storeId: r.store_id,
@@ -342,7 +383,7 @@ export async function authenticateStaff(
   };
 }
 
-export async function listApplications(db: PGlite): Promise<PartnerApplication[]> {
+export async function listApplications(db: DbClient): Promise<PartnerApplication[]> {
   const res = await db.query(
     "select * from partner_applications order by created_at desc",
   );
@@ -367,7 +408,7 @@ export async function listApplications(db: PGlite): Promise<PartnerApplication[]
 }
 
 export async function getCustomerProfile(
-  db: PGlite,
+  db: DbClient,
   phone: string,
 ): Promise<CustomerProfile> {
   const res = await db.query(
@@ -387,7 +428,7 @@ export async function getCustomerProfile(
 }
 
 export async function saveCustomerProfile(
-  db: PGlite,
+  db: DbClient,
   profile: CustomerProfile,
 ) {
   await db.query(
@@ -409,7 +450,7 @@ export async function saveCustomerProfile(
 }
 
 export async function listLedger(
-  db: PGlite,
+  db: DbClient,
   storeId?: string,
 ): Promise<LedgerEntry[]> {
   const res = storeId
@@ -434,7 +475,7 @@ export async function listLedger(
 }
 
 export async function recordLedger(
-  db: PGlite,
+  db: DbClient,
   entry: Omit<LedgerEntry, "id" | "createdAt">,
 ) {
   await db.query(
@@ -455,7 +496,7 @@ export async function recordLedger(
 }
 
 export async function getSubscription(
-  db: PGlite,
+  db: DbClient,
   storeId: string,
 ): Promise<Subscription | undefined> {
   const res = await db.query(
@@ -477,7 +518,7 @@ export async function getSubscription(
 }
 
 export async function listBatches(
-  db: PGlite,
+  db: DbClient,
   storeId: string,
 ): Promise<InventoryBatch[]> {
   const res = await db.query(
@@ -499,30 +540,43 @@ export async function listBatches(
 }
 
 export async function listSupportTickets(
-  db: PGlite,
-  filter: { storeId?: string; customerPhone?: string },
+  db: DbClient,
+  filter: { storeId?: string; customerPhone?: string; forMerchant?: boolean },
 ): Promise<SupportTicket[]> {
-  const res = filter.storeId
-    ? await db.query(
-        "select t.*, s.name as store_name from support_tickets t left join stores s on s.id=t.store_id where t.store_id=$1 order by t.updated_at desc",
-        [filter.storeId],
-      )
-    : filter.customerPhone
+  const res =
+    filter.storeId && filter.forMerchant
       ? await db.query(
-          "select t.*, s.name as store_name from support_tickets t left join stores s on s.id=t.store_id where t.customer_phone=$1 order by t.updated_at desc",
-          [filter.customerPhone],
+          "select t.*, s.name as store_name from support_tickets t left join stores s on s.id=t.store_id where t.store_id=$1 and t.status <> 'Disputed' and t.dispute_reason is null and not t.merchant_hidden order by t.updated_at desc",
+          [filter.storeId],
         )
-      : await db.query(
-          "select t.*, s.name as store_name from support_tickets t left join stores s on s.id=t.store_id order by t.updated_at desc",
-        );
+      : filter.storeId
+        ? await db.query(
+            "select t.*, s.name as store_name from support_tickets t left join stores s on s.id=t.store_id where t.store_id=$1 order by t.updated_at desc",
+            [filter.storeId],
+          )
+        : filter.customerPhone
+          ? await db.query(
+              "select t.*, s.name as store_name from support_tickets t left join stores s on s.id=t.store_id where t.customer_phone=$1 and t.created_by_role='Customer' order by t.updated_at desc",
+              [filter.customerPhone],
+            )
+          : await db.query(
+              "select t.*, s.name as store_name from support_tickets t left join stores s on s.id=t.store_id order by t.updated_at desc",
+            );
   return res.rows.map((r: any) => ({
     id: r.id,
     storeId: r.store_id,
     storeName: r.store_name ?? undefined,
     orderId: r.order_id ?? undefined,
+    parentTicketId: r.parent_ticket_id ?? undefined,
     customerPhone: r.customer_phone,
+    createdByRole: r.created_by_role || "Customer",
+    target: r.target || "Store",
+    merchantHidden: Boolean(r.merchant_hidden),
     subject: r.subject,
     message: r.message,
+    reply: r.reply ?? undefined,
+    disputeReason: r.dispute_reason ?? undefined,
+    messages: Array.isArray(r.messages_json) ? r.messages_json : [],
     status: r.status,
     assignedTo: r.assigned_to ?? undefined,
     createdAt: Number(r.created_at),
@@ -530,7 +584,7 @@ export async function listSupportTickets(
   }));
 }
 
-export async function listAudits(db: PGlite, limit = 100): Promise<AuditEntry[]> {
+export async function listAudits(db: DbClient, limit = 100): Promise<AuditEntry[]> {
   const res = await db.query(
     "select * from audit_logs order by created_at desc limit $1",
     [limit],
@@ -548,7 +602,7 @@ export async function listAudits(db: PGlite, limit = 100): Promise<AuditEntry[]>
 }
 
 export async function listRestockAlerts(
-  db: PGlite,
+  db: DbClient,
   storeId: string,
   customerPhone: string,
 ): Promise<RestockAlert[]> {

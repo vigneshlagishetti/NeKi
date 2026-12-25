@@ -371,11 +371,23 @@ function mergeOcrStrings(texts: string[]): string {
   return out.join(" ").trim();
 }
 
-async function runWindowsOcrTagged(pngPaths: string[]): Promise<string[]> {
+async function runWindowsOcrTagged(
+  pngPaths: string[],
+  preserveLines = false,
+): Promise<string[]> {
   if (process.platform !== "win32" || !pngPaths.length) return [];
   const pathList = pngPaths
     .map((p) => "'" + p.replace(/'/g, "''") + "'")
     .join(",");
+  const emitLines = preserveLines
+    ? `
+      foreach ($ln in $result.Lines) {
+        $t = ($ln.Text -replace '[\\r\\n]+', ' ').Trim()
+        if ($t) { Write-Output ("$idx:::" + $t) }
+      }`
+    : `
+      $single = ($result.Text -replace '[\\r\\n]+', ' ').Trim()
+      Write-Output ("$idx:::" + $single)`;
   const script = `
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1' })[0]
@@ -399,8 +411,7 @@ if ($engine) {
       $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
       $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
       $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-      $single = ($result.Text -replace '[\\r\\n]+', ' ').Trim()
-      Write-Output ("$idx:::" + $single)
+      ${emitLines}
     } finally {
       $fs.Dispose()
     }
@@ -414,17 +425,18 @@ if ($engine) {
     ["-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
     { timeout: 18000 },
   );
-  const results = pngPaths.map(() => "");
+  const buckets: string[][] = pngPaths.map(() => []);
   for (const line of stdout.split(/\r?\n/)) {
     const sep = line.indexOf(":::");
     if (sep > 0) {
       const idx = Number(line.slice(0, sep));
-      if (Number.isInteger(idx) && idx >= 0 && idx < results.length) {
-        results[idx] = line.slice(sep + 3).trim();
+      if (Number.isInteger(idx) && idx >= 0 && idx < buckets.length) {
+        const piece = line.slice(sep + 3).trim();
+        if (piece) buckets[idx].push(piece);
       }
     }
   }
-  return results;
+  return buckets.map((b) => b.join(preserveLines ? "\n" : " ").trim());
 }
 
 function draftFromAiJson(
@@ -505,7 +517,11 @@ async function runGeminiVision(
   const data: any = await res.json();
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
   if (!text) return undefined;
-  return draftFromAiJson(JSON.parse(text), products, "Gemini Vision AI");
+  const cleaned = String(text)
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/```\s*$/, "")
+    .trim();
+  return draftFromAiJson(JSON.parse(cleaned), products, "Gemini Vision AI");
 }
 
 async function runOpenAiVision(
@@ -844,4 +860,99 @@ export async function scanProductInput(
 
   const raw = [input.text, input.barcode].filter(Boolean).join(" ").trim();
   return analyzePacketText(raw, products, input.barcode, "Packet Text Agent");
+}
+
+export async function scanListPhoto(
+  imageDataUrl: string,
+): Promise<{ text: string; engine: string }> {
+  const match = imageDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+  if (!match) throw new Error("Unsupported image format");
+  const mimeType = match[1];
+  const base64 = match[2];
+  const buf = Buffer.from(base64, "base64");
+
+  // 1. Cloud Vision AI if configured in .env
+  const geminiKey = process.env.GEMINI_API_KEY;
+  if (geminiKey) {
+    try {
+      const normalizedJpeg = await sharp(buf)
+        .rotate()
+        .resize({ width: 1600, withoutEnlargement: true })
+        .jpeg({ quality: 88 })
+        .toBuffer();
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  {
+                    text: "Extract ONLY real grocery, food, or household items and quantities from this handwritten or printed shopping list photo, one item per plain text line (no bullets, no markdown). Neglect prices, price-per-unit lines (e.g. 0.60 each, 3.82/lb), section headings (Important, Item, Price, Good Prices), store slogans, website URLs, watermarks, and copyright footers.",
+                  },
+                  {
+                    inlineData: {
+                      mimeType: "image/jpeg",
+                      data: normalizedJpeg.toString("base64"),
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+          signal: AbortSignal.timeout(15000),
+        },
+      );
+      if (res.ok) {
+        const data: any = await res.json();
+        const rawTxt = String(
+          data?.candidates?.[0]?.content?.parts?.[0]?.text || "",
+        )
+          .replace(/```[\s\S]*?```/g, (m) => m.replace(/```[a-z]*\n?/gi, ""))
+          .split(/\r?\n/)
+          .map((l) => l.replace(/^\s*(?:[-*•]+|\d+[.)])\s*/, "").trim())
+          .filter(Boolean)
+          .join("\n");
+        if (rawTxt) return { text: rawTxt, engine: "Gemini Vision" };
+      }
+    } catch {
+      // fall through to local OCR
+    }
+  }
+
+  // 2. Upscaled high-contrast multi-pass Windows WinRT OCR preserving line breaks
+  const id = randomUUID();
+  const files = [
+    join(tmpdir(), `neki-list-${id}-hi.png`),
+    join(tmpdir(), `neki-list-${id}-neg.png`),
+  ];
+  try {
+    const meta = await sharp(buf).rotate().metadata();
+    const targetW = Math.min(2000, Math.max(1500, meta.width || 1500));
+    const norm = await sharp(buf)
+      .rotate()
+      .resize({ width: targetW })
+      .greyscale()
+      .normalize()
+      .sharpen()
+      .png()
+      .toBuffer();
+    await Promise.all([
+      sharp(norm).toFile(files[0]),
+      sharp(norm).negate().normalize().toFile(files[1]),
+    ]);
+    const outputs = await runWindowsOcrTagged(files, true);
+    const best =
+      outputs
+        .filter(Boolean)
+        .sort((a, b) => scoreOcrText(b) - scoreOcrText(a))[0] || "";
+    return {
+      text: best,
+      engine: best ? "Windows Multi-Contrast OCR" : "none",
+    };
+  } finally {
+    await Promise.all(files.map((f) => unlink(f).catch(() => {})));
+  }
 }

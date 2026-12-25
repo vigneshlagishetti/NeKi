@@ -8,9 +8,10 @@ import {
   loose,
   money,
   Order,
+  StockProposal,
   unavailableIds,
 } from "./model";
-import { merchant, Photo, Pop, QuickAddProduct, useApp } from "./shared";
+import { merchant, Photo, Pop, QuickAddProduct, WeightInput, useApp } from "./shared";
 
 function PriceChange({ order, lines }: { order: Order; lines: Line[] }) {
   const total = bill(lines);
@@ -51,8 +52,8 @@ export function StockIssue({
   item: Line;
   baseLines?: Line[];
   close: () => void;
-  stage?: (lines: Line[], note?: string) => void;
-  submit: (lines: Line[], note?: string) => void;
+  stage?: (lines: Line[], note?: string, replacement?: Line) => void;
+  submit: (lines: Line[], note?: string, replacement?: Line) => void;
   cancel: () => void;
 }) {
   const { state } = useApp();
@@ -79,13 +80,18 @@ export function StockIssue({
         loose(product) ? 100000 : 999,
       )
     : 0;
+  const chosenReplacement =
+    replace &&
+    product &&
+    Number.isSafeInteger(qty) &&
+    qty > 0 &&
+    qty <= limit &&
+    cost(product, qty) > 0
+      ? { ...product, qty, packed: false }
+      : undefined;
   const lines = replace
-    ? product &&
-      Number.isSafeInteger(qty) &&
-      qty > 0 &&
-      qty <= limit &&
-      cost(product, qty) > 0
-      ? [...rest, { ...product, qty, packed: false }]
+    ? chosenReplacement
+      ? [...rest, chosenReplacement]
       : []
     : rest;
   return (
@@ -146,23 +152,37 @@ export function StockIssue({
                   </select>
                 </label>
                 {product && (
-                  <label>
-                    {loose(product) ? "Weight in grams" : "Quantity"}
-                    <input
-                      type="number"
-                      min="1"
-                      step="1"
-                      max={limit}
-                      value={quantity}
-                      onChange={(e) => setQuantity(e.target.value)}
-                    />
+                  <div className="stack">
+                    {loose(product) ? (
+                      <div className="stack">
+                        <small>Weight (kg &amp; g)</small>
+                        <WeightInput
+                          value={Number(quantity) || 0}
+                          onChange={(grams) => setQuantity(String(grams))}
+                          max={limit}
+                          gramsAriaLabel="Replacement weight in grams"
+                        />
+                      </div>
+                    ) : (
+                      <label>
+                        Quantity
+                        <input
+                          type="number"
+                          min="1"
+                          step="1"
+                          max={limit}
+                          value={quantity}
+                          onChange={(e) => setQuantity(e.target.value)}
+                        />
+                      </label>
+                    )}
                     <small>
                       {amount(product, limit)} available{" "}
                       {lines.length
                         ? "· " + money(cost(product, qty))
                         : "· Check the quantity"}
                     </small>
-                  </label>
+                  </div>
                 )}
               </>
             ) : (
@@ -197,7 +217,9 @@ export function StockIssue({
             type="button"
             className="outline"
             disabled={!lines.length}
-            onClick={() => stage(lines, note.trim() || undefined)}
+            onClick={() =>
+              stage(lines, note.trim() || undefined, chosenReplacement)
+            }
           >
             Mark out of stock &amp; continue packing
           </button>
@@ -205,7 +227,9 @@ export function StockIssue({
         <button
           className="primary"
           disabled={!lines.length}
-          onClick={() => submit(lines, note.trim() || undefined)}
+          onClick={() =>
+            submit(lines, note.trim() || undefined, chosenReplacement)
+          }
         >
           Send for customer approval
         </button>
@@ -222,21 +246,30 @@ export function StockIssue({
 export function ReviewChange({
   order,
   lines,
+  singleProposal,
   resolve,
 }: {
   order: Order;
   lines: Line[];
+  singleProposal?: StockProposal;
   resolve: (approve: boolean) => void;
 }) {
   const answer = order.by === (merchant ? "Shopper" : "Store");
-  const missingIds = unavailableIds(order);
+  const missingIds = singleProposal
+    ? [singleProposal.missingId]
+    : unavailableIds(order);
   const missingList = order.lines.filter((l) => missingIds.includes(l.id));
-  const changes = lines.filter(
-    (l) => !order.lines.some((old) => old.id === l.id && old.qty === l.qty),
-  );
-  const removed = order.lines.filter(
-    (l) => !lines.some((next) => next.id === l.id),
-  );
+  const changes = singleProposal
+    ? singleProposal.replacement
+      ? [singleProposal.replacement]
+      : []
+    : lines.filter(
+        (l) => !order.lines.some((old) => old.id === l.id && old.qty === l.qty),
+      );
+  const removed = singleProposal
+    ? order.lines.filter((l) => l.id === singleProposal.missingId)
+    : order.lines.filter((l) => !lines.some((next) => next.id === l.id));
+  const noteText = singleProposal ? singleProposal.note : order.proposalNote;
   return (
     <aside className="stack review-change">
       <div>
@@ -254,14 +287,14 @@ export function ReviewChange({
         </b>
         <small>
           {answer
-            ? "Review the changes before approving."
+            ? "Review this change before approving."
             : merchant
               ? "Waiting for the customer’s approval."
               : "Waiting for the shop’s approval."}
         </small>
-        {order.proposalNote && (
+        {noteText && (
           <div className="proposal-note">
-            <b>Message from shop:</b> {order.proposalNote}
+            <b>Message from shop:</b> {noteText}
           </div>
         )}
       </div>

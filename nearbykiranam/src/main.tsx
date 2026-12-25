@@ -134,10 +134,9 @@ function App() {
 
   useEffect(() => {
     refresh();
-    const qs = storeRef.current
-      ? "?store=" + encodeURIComponent(storeRef.current)
-      : "";
-    const stream = new EventSource("/api/events" + qs);
+    const params = new URLSearchParams({ role: roleHeader });
+    if (storeRef.current) params.set("store", storeRef.current);
+    const stream = new EventSource("/api/events?" + params.toString());
     const update = () => {
       if (!document.hidden && !lock.current) refresh();
     };
@@ -189,6 +188,7 @@ function App() {
         import_products: "Catalog import complete",
         quote: "Quote sent to the shopper",
         list: "List sent · Check My orders for the quote",
+        list_text: "Photo text extracted and matched to shop stock",
         dismiss: "Request closed",
         logout: "Signed out",
         set_home_store: "Home Store updated",
@@ -220,6 +220,35 @@ function App() {
       B(false);
     }
   }
+
+  const [oauthPending, setOauthPending] = useState<{
+    accessToken: string;
+    name: string;
+    email?: string;
+    phone: string;
+  }>();
+
+  useEffect(() => {
+    if (location.pathname !== "/auth/callback") return;
+    const params = new URLSearchParams(location.hash.replace(/^#/, ""));
+    const accessToken = params.get("access_token");
+    if (!accessToken) {
+      history.replaceState(null, "", "/");
+      return;
+    }
+    act({ op: "login", authType: "oauth", accessToken }, (res) => {
+      if (res?.needsPhone) {
+        setOauthPending({
+          accessToken,
+          name: res.suggestedName || "",
+          email: res.email,
+          phone: "",
+        });
+      } else {
+        history.replaceState(null, "", "/");
+      }
+    });
+  }, []);
 
   const toast = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -297,6 +326,67 @@ function App() {
                       Go back
                     </button>
                   </div>
+                </Pop>
+              )}
+              {oauthPending && (
+                <Pop
+                  title="Finish Google sign-in"
+                  close={() => {
+                    setOauthPending(undefined);
+                    history.replaceState(null, "", "/");
+                  }}
+                >
+                  <form
+                    className="stack"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      act(
+                        {
+                          op: "login",
+                          authType: "oauth",
+                          accessToken: oauthPending.accessToken,
+                          name: oauthPending.name,
+                          phone: oauthPending.phone,
+                        },
+                        (res) => {
+                          if (!res?.needsPhone) {
+                            setOauthPending(undefined);
+                            history.replaceState(null, "", "/");
+                          }
+                        },
+                      );
+                    }}
+                  >
+                    <small>
+                      Signed in{oauthPending.email ? ` as ${oauthPending.email}` : ""}. Enter your mobile number once so shops can verify your pickup pass.
+                    </small>
+                    <label>
+                      Your name
+                      <input
+                        required
+                        maxLength={60}
+                        value={oauthPending.name}
+                        onChange={(e) =>
+                          setOauthPending({ ...oauthPending, name: e.target.value })
+                        }
+                      />
+                    </label>
+                    <label>
+                      10-digit mobile number
+                      <input
+                        type="tel"
+                        required
+                        pattern="[6-9][0-9]{9}"
+                        maxLength={10}
+                        placeholder="e.g. 9876543210"
+                        value={oauthPending.phone}
+                        onChange={(e) =>
+                          setOauthPending({ ...oauthPending, phone: e.target.value })
+                        }
+                      />
+                    </label>
+                    <button className="primary">Complete sign-in</button>
+                  </form>
                 </Pop>
               )}
             </Context.Provider>

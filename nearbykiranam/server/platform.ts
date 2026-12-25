@@ -1,4 +1,5 @@
-import { PGlite } from "@electric-sql/pglite";
+import type { DbClient } from "./pg-adapter";
+import { hashPassword } from "./auth";
 import {
   LedgerEntry,
   StaffRole,
@@ -8,7 +9,6 @@ import {
 } from "../src/model";
 import {
   findStore,
-  hashSecret,
   listBatches,
   listLedger,
   listMembers,
@@ -62,7 +62,7 @@ export function toStoreSummary(
 }
 
 export async function discoverStores(
-  db: PGlite,
+  db: DbClient,
   options: { query?: string; lat?: number; lng?: number; includeAll?: boolean },
 ) {
   const rows = await listStores(db, options.includeAll);
@@ -91,7 +91,7 @@ export async function discoverStores(
   return summaries;
 }
 
-export async function applyPartner(db: PGlite, body: any) {
+export async function applyPartner(db: DbClient, body: any) {
   const shopName = str(body.shopName, 80);
   const ownerName = str(body.ownerName, 60);
   const phone = str(body.phone, 15);
@@ -131,7 +131,7 @@ export async function applyPartner(db: PGlite, body: any) {
 }
 
 export async function writeAudit(
-  db: PGlite,
+  db: DbClient,
   entry: {
     actorRole: string;
     actorId: string;
@@ -158,7 +158,7 @@ export async function writeAudit(
 }
 
 export async function approveApplication(
-  db: PGlite,
+  db: DbClient,
   appId: string,
   adminId: string,
   ownerPassword?: string,
@@ -220,7 +220,7 @@ export async function approveApplication(
       storeId,
       app.phone,
       app.owner_name,
-      hashSecret(pw),
+      hashPassword(pw),
       now,
     ],
   );
@@ -245,7 +245,7 @@ export async function approveApplication(
 }
 
 export async function rejectApplication(
-  db: PGlite,
+  db: DbClient,
   appId: string,
   adminId: string,
   reason: string,
@@ -267,7 +267,7 @@ export async function rejectApplication(
 }
 
 export async function setStoreStatus(
-  db: PGlite,
+  db: DbClient,
   storeId: string,
   status: StoreStatus,
   reason: string,
@@ -292,7 +292,7 @@ export async function setStoreStatus(
 }
 
 export async function upsertMember(
-  db: PGlite,
+  db: DbClient,
   storeId: string,
   body: any,
 ) {
@@ -322,7 +322,7 @@ export async function upsertMember(
     if (password) {
       await db.query(
         "update store_memberships set name=$3, role=$4, active=$5, password_hash=$6 where id=$1 and store_id=$2",
-        [existing.id, storeId, name, role, active, hashSecret(password)],
+        [existing.id, storeId, name, role, active, hashPassword(password)],
       );
     } else {
       await db.query(
@@ -336,13 +336,13 @@ export async function upsertMember(
   await db.query(
     `insert into store_memberships(id, store_id, phone, name, role, password_hash, active, created_at)
      values($1,$2,$3,$4,$5,$6,$7,$8)`,
-    [id, storeId, phone, name, role, hashSecret(password!), active, Date.now()],
+    [id, storeId, phone, name, role, hashPassword(password!), active, Date.now()],
   );
   return { id };
 }
 
 export async function addInventoryBatch(
-  db: PGlite,
+  db: DbClient,
   store: StoreRecord,
   body: any,
 ) {
@@ -376,7 +376,7 @@ export async function addInventoryBatch(
 }
 
 export async function updateSubscription(
-  db: PGlite,
+  db: DbClient,
   storeId: string,
   action: string,
   planName?: string,
@@ -409,52 +409,324 @@ export async function updateSubscription(
   return { status, failedAttempts: failed };
 }
 
+async function forwardToDevChannel(payload: Record<string, unknown>) {
+  console.warn("[ADMIN/DEV-TICKET]", JSON.stringify(payload));
+  const webhook = process.env.DEV_WEBHOOK_URL;
+  if (webhook) {
+    fetch(webhook, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(4000),
+    }).catch(() => {});
+  }
+}
+
 export async function createSupportTicket(
-  db: PGlite,
+  db: DbClient,
   storeId: string,
   customerPhone: string,
   body: any,
+  createdByRole: "Customer" | "Merchant" | "Admin" = "Customer",
 ) {
   const subject = str(body.subject, 90);
   const message = str(body.message, 400);
   const orderId = body.orderId ? String(body.orderId).trim().slice(0, 20) : null;
+  const parentTicketId = body.parentTicketId
+    ? String(body.parentTicketId).trim().slice(0, 20)
+    : null;
+  const requestedTarget = ["Store", "Admin", "Developers"].includes(
+    String(body.target),
+  )
+    ? String(body.target)
+    : "Store";
+  const target = createdByRole === "Admin" ? "Store" : requestedTarget;
+  const merchantHidden = createdByRole === "Customer" && target !== "Store";
   const now = Date.now();
   const id = "TKT" + token().slice(0, 6).toUpperCase();
+  const initialMsg = {
+    id: "MSG" + token().slice(0, 6).toUpperCase(),
+    senderRole: createdByRole,
+    senderName:
+      createdByRole === "Admin"
+        ? "Platform Admin"
+        : createdByRole === "Merchant"
+          ? "Shop"
+          : "Customer",
+    text: message,
+    at: now,
+  };
   await db.query(
-    `insert into support_tickets(id, store_id, order_id, customer_phone, subject, message, status, created_at, updated_at)
-     values($1,$2,$3,$4,$5,$6,'Open',$7,$7)`,
-    [id, storeId, orderId, customerPhone, subject, message, now],
+    `insert into support_tickets(id, store_id, order_id, parent_ticket_id, customer_phone, created_by_role, target, merchant_hidden, subject, message, messages_json, status, created_at, updated_at)
+     values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,'Open',$12,$12)`,
+    [
+      id,
+      storeId,
+      orderId,
+      parentTicketId,
+      customerPhone,
+      createdByRole,
+      target,
+      merchantHidden,
+      subject,
+      message,
+      JSON.stringify([initialMsg]),
+      now,
+    ],
   );
-  return { id };
+  if (target !== "Store" || createdByRole === "Admin") {
+    await writeAudit(db, {
+      actorRole: createdByRole,
+      actorId: customerPhone,
+      storeId,
+      action:
+        createdByRole === "Admin" ? "admin_to_merchant_ticket" : "forward_ticket",
+      target: id,
+      reason:
+        createdByRole === "Admin"
+          ? `Admin sent issue to merchant: ${subject}`
+          : `Ticket routed to ${target}: ${subject}`,
+    });
+    if (target === "Developers") {
+      await forwardToDevChannel({ id, storeId, createdByRole, target, subject, message });
+    }
+  }
+  return { id, target, merchantHidden };
 }
 
 export async function updateSupportTicket(
-  db: PGlite,
+  db: DbClient,
   ticketId: string,
   body: any,
   actorId: string,
   actorRole: string,
 ) {
-  const status = str(body.status, 20);
-  check(["Open", "In review", "Resolved"].includes(status), "Invalid ticket status");
-  const res = await db.query(
-    "update support_tickets set status=$2, assigned_to=$3, updated_at=$4 where id=$1 returning store_id",
-    [ticketId, status, body.assignedTo ? String(body.assignedTo).slice(0, 60) : actorId, Date.now()],
+  const existing = await db.query<{
+    store_id: string;
+    status: string;
+    target: string;
+    created_by_role: string;
+    merchant_hidden: boolean;
+    dispute_reason: string | null;
+    subject: string;
+    message: string;
+    reply: string | null;
+    messages_json: any[];
+  }>(
+    "select store_id, status, target, created_by_role, merchant_hidden, dispute_reason, subject, message, reply, messages_json from support_tickets where id=$1",
+    [ticketId],
   );
-  check(res.rows.length > 0, "Ticket not found");
+  check(existing.rows.length > 0, "Ticket not found");
+  const cur = existing.rows[0];
+  const isAdminActor = actorRole === "PlatformAdmin";
+  if (!isAdminActor) {
+    check(
+      cur.status !== "Disputed" && !cur.dispute_reason && !cur.merchant_hidden,
+      "Customer disputes are handled exclusively by Admin",
+    );
+  }
+  const status = body.status ? str(body.status, 20) : cur.status;
+  check(
+    ["Open", "In review", "Disputed", "Resolved"].includes(status),
+    "Invalid ticket status",
+  );
+  const nextTarget = body.target
+    ? String(body.target)
+    : cur.target || "Store";
+  check(
+    ["Store", "Admin", "Developers"].includes(nextTarget),
+    "Invalid ticket route",
+  );
+  const cleanReply =
+    body.reply !== undefined
+      ? String(body.reply).trim().slice(0, 300) || null
+      : undefined;
+  const reply = cleanReply !== undefined ? cleanReply : cur.reply;
+  const existingMsgs = Array.isArray(cur.messages_json) ? cur.messages_json : [];
+  const nextMsgs =
+    cleanReply
+      ? [
+          ...existingMsgs,
+          {
+            id: "MSG" + token().slice(0, 6).toUpperCase(),
+            senderRole: isAdminActor ? "Admin" : "Merchant",
+            senderName: isAdminActor ? "Platform Admin" : "Shop",
+            text: cleanReply,
+            at: Date.now(),
+          },
+        ]
+      : existingMsgs;
+  await db.query(
+    "update support_tickets set status=$2, target=$3, reply=$4, messages_json=$5::jsonb, assigned_to=$6, updated_at=$7 where id=$1",
+    [
+      ticketId,
+      status,
+      nextTarget,
+      reply,
+      JSON.stringify(nextMsgs),
+      body.assignedTo ? String(body.assignedTo).slice(0, 60) : actorId,
+      Date.now(),
+    ],
+  );
+  const escalated = nextTarget !== cur.target;
   await writeAudit(db, {
     actorRole,
     actorId,
-    storeId: String((res.rows[0] as any).store_id),
-    action: "update_ticket",
+    storeId: String(cur.store_id),
+    action: escalated ? "forward_ticket" : "update_ticket",
     target: ticketId,
-    reason: "Status set to " + status,
+    reason: escalated
+      ? `Forwarded to ${nextTarget} (${status})`
+      : "Status set to " + status,
   });
-  return {};
+  if (escalated && nextTarget === "Developers") {
+    await forwardToDevChannel({
+      id: ticketId,
+      storeId: cur.store_id,
+      forwardedBy: actorRole,
+      target: nextTarget,
+      subject: cur.subject,
+      message: cur.message,
+      reply,
+    });
+  }
+  return { storeId: cur.store_id };
+}
+
+export async function replySupportTicket(
+  db: DbClient,
+  ticketId: string,
+  text: string,
+  actorId: string,
+  senderRole: "Customer" | "Merchant" | "Admin",
+  storeIdFilter?: string,
+) {
+  const existing = await db.query<{
+    store_id: string;
+    customer_phone: string;
+    created_by_role: string;
+    status: string;
+    target: string;
+    merchant_hidden: boolean;
+    dispute_reason: string | null;
+    messages_json: any[];
+  }>(
+    "select store_id, customer_phone, created_by_role, status, target, merchant_hidden, dispute_reason, messages_json from support_tickets where id=$1",
+    [ticketId],
+  );
+  check(existing.rows.length > 0, "Ticket not found");
+  const cur = existing.rows[0];
+  if (senderRole === "Customer") {
+    check(
+      cur.customer_phone === actorId && cur.created_by_role === "Customer",
+      "Only the ticket creator can reply",
+    );
+  } else if (senderRole === "Merchant") {
+    check(cur.store_id === storeIdFilter, "Wrong store");
+    check(
+      cur.status !== "Disputed" && !cur.dispute_reason && !cur.merchant_hidden,
+      "Customer disputes are handled exclusively by Admin",
+    );
+  }
+  const cleanText = str(text, 300);
+  const now = Date.now();
+  const nextMsgs = [
+    ...(Array.isArray(cur.messages_json) ? cur.messages_json : []),
+    {
+      id: "MSG" + token().slice(0, 6).toUpperCase(),
+      senderRole,
+      senderName:
+        senderRole === "Admin"
+          ? "Platform Admin"
+          : senderRole === "Merchant"
+            ? "Shop"
+            : "Customer",
+      text: cleanText,
+      at: now,
+    },
+  ];
+  // Reopen resolved conversation when customer follows up with Admin or Shop
+  let nextStatus = cur.status;
+  if (senderRole === "Customer" && cur.status === "Resolved") {
+    nextStatus = cur.dispute_reason ? "Disputed" : "Open";
+  } else if (senderRole === "Admin" && cur.status === "Open") {
+    nextStatus = "In review";
+  } else if (
+    senderRole === "Merchant" &&
+    cur.created_by_role === "Admin" &&
+    cur.status === "Open"
+  ) {
+    nextStatus = "In review";
+  }
+  await db.query(
+    "update support_tickets set reply=$2, messages_json=$3::jsonb, status=$4, updated_at=$5 where id=$1",
+    [ticketId, cleanText, JSON.stringify(nextMsgs), nextStatus, now],
+  );
+  return { storeId: cur.store_id, status: nextStatus };
+}
+
+export async function disputeSupportTicket(
+  db: DbClient,
+  ticketId: string,
+  customerPhone: string,
+  reason: string,
+) {
+  const existing = await db.query<{
+    store_id: string;
+    customer_phone: string;
+    status: string;
+    target: string;
+    subject: string;
+    messages_json: any[];
+  }>(
+    "select store_id, customer_phone, status, target, subject, messages_json from support_tickets where id=$1",
+    [ticketId],
+  );
+  check(existing.rows.length > 0, "Ticket not found");
+  const cur = existing.rows[0];
+  check(
+    cur.customer_phone === customerPhone,
+    "Only the ticket creator can raise a dispute",
+  );
+  const cleanReason = str(reason || "Customer says issue is not resolved", 250);
+  const nextTarget =
+    cur.target === "Developers" ? "Developers" : "Admin";
+  const now = Date.now();
+  const nextMsgs = [
+    ...(Array.isArray(cur.messages_json) ? cur.messages_json : []),
+    {
+      id: "MSG" + token().slice(0, 6).toUpperCase(),
+      senderRole: "Customer",
+      senderName: "Customer (Dispute)",
+      text: cleanReason,
+      at: now,
+    },
+  ];
+  await db.query(
+    "update support_tickets set status='Disputed', target=$2, merchant_hidden=true, dispute_reason=$3, messages_json=$4::jsonb, updated_at=$5 where id=$1",
+    [ticketId, nextTarget, cleanReason, JSON.stringify(nextMsgs), now],
+  );
+  await writeAudit(db, {
+    actorRole: "Customer",
+    actorId: customerPhone,
+    storeId: String(cur.store_id),
+    action: "dispute_ticket",
+    target: ticketId,
+    reason: `Disputed ticket -> ${nextTarget} (Admin only): ${cleanReason}`,
+  });
+  await forwardToDevChannel({
+    id: ticketId,
+    storeId: cur.store_id,
+    event: "customer_dispute",
+    target: nextTarget,
+    subject: cur.subject,
+    disputeReason: cleanReason,
+  });
+  return { storeId: cur.store_id, target: nextTarget };
 }
 
 export async function auditedInspectStore(
-  db: PGlite,
+  db: DbClient,
   adminId: string,
   storeId: string,
   reason: string,

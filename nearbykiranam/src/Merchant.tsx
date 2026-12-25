@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Camera } from "lucide-react";
-import { Brand, Auth, Photo, Pop, QR, useApp } from "./shared";
+import { Brand, Auth, Photo, Pop, QR, WeightInput, cache, useApp } from "./shared";
 import { Requests, Ticket } from "./Orders";
 import { LiveUpdate, useOrderUpdates } from "./Tracking";
 import { evaluateEntry } from "./ListAvailability";
@@ -50,7 +50,7 @@ function InventoryEntry() {
 
   return (
     <div className="card stack">
-      <b>Quick stock check &amp; update</b>
+      <b>Quick stock update</b>
       <form
         className="row item-entry"
         onSubmit={(e) => {
@@ -78,7 +78,8 @@ function InventoryEntry() {
           {entryChecks.map((item, index) => (
             <div
               className={
-                "availability-row " + (item.available ? "in-stock" : "out-stock")
+                "availability-row " +
+                (item.available ? "in-stock" : "out-stock")
               }
               key={item.id + "-inv-" + index}
             >
@@ -131,7 +132,9 @@ function CsvImportModal({ close }: { close: () => void }) {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean)
-    .filter((line, idx) => !(idx === 0 && line.toLowerCase().startsWith("name,")))
+    .filter(
+      (line, idx) => !(idx === 0 && line.toLowerCase().startsWith("name,")),
+    )
     .map((line) => {
       const [name, unit, priceInr, stock, barcode, costInr, aliases] = line
         .split(",")
@@ -345,11 +348,7 @@ function ProductPhotoPicker({
             </label>
           </div>
           {(photo || (product.photo && !removed)) && (
-            <button
-              type="button"
-              className="cancel-link"
-              onClick={onRemove}
-            >
+            <button type="button" className="cancel-link" onClick={onRemove}>
               Remove custom photo
             </button>
           )}
@@ -358,11 +357,7 @@ function ProductPhotoPicker({
       {cameraOn && (
         <div className="stack">
           <video muted playsInline ref={videoRef} />
-          <button
-            type="button"
-            className="primary"
-            onClick={capturePhoto}
-          >
+          <button type="button" className="primary" onClick={capturePhoto}>
             Snap photo
           </button>
         </div>
@@ -414,7 +409,9 @@ function ScanStockModal({
     const sampleCanvas = document.createElement("canvas");
     sampleCanvas.width = 32;
     sampleCanvas.height = 32;
-    const sampleCtx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+    const sampleCtx = sampleCanvas.getContext("2d", {
+      willReadFrequently: true,
+    });
     const Detector = (window as any).BarcodeDetector;
     const detector = Detector ? new Detector() : undefined;
 
@@ -539,7 +536,10 @@ function ScanStockModal({
     try {
       const mergedPayload =
         appendBack && rawText
-          ? { ...payload, text: [rawText, payload.text].filter(Boolean).join(" ") }
+          ? {
+              ...payload,
+              text: [rawText, payload.text].filter(Boolean).join(" "),
+            }
           : payload;
       const r = await fetch("/api/scan-product", {
         method: "POST",
@@ -556,9 +556,9 @@ function ScanStockModal({
       }
       const detected = Boolean(
         d.confident &&
-          d.name &&
-          d.name !== "Scanned Item" &&
-          (d.rawText || d.barcode),
+        d.name &&
+        d.name !== "Scanned Item" &&
+        (d.rawText || d.barcode),
       );
       if (autoMode && !detected) {
         setAutoNote(
@@ -645,8 +645,7 @@ function ScanStockModal({
       setQty("1");
       if (usedCameraRef.current) setCameraOn(true);
     };
-    const photoPayload =
-      keepPhoto && preview ? { photo: preview } : {};
+    const photoPayload = keepPhoto && preview ? { photo: preview } : {};
     if (matched && !addNew) {
       act(
         {
@@ -698,8 +697,7 @@ function ScanStockModal({
             className="outline"
             onClick={() => setCameraOn(!cameraOn)}
           >
-            <Camera size={16} />{" "}
-            {cameraOn ? "Stop camera" : "Use live camera"}
+            <Camera size={16} /> {cameraOn ? "Stop camera" : "Use live camera"}
           </button>
           <label
             className="outline"
@@ -981,7 +979,13 @@ function BatchModal({
         <div className="row">
           <label className="grow">
             Cost price (₹ / unit)
-            <input name="costPrice" type="number" min="0.01" step="0.01" required />
+            <input
+              name="costPrice"
+              type="number"
+              min="0.01"
+              step="0.01"
+              required
+            />
           </label>
           <label className="grow">
             Quantity (g for kg)
@@ -998,15 +1002,368 @@ function BatchModal({
   );
 }
 
+function MerchantTickets({
+  canManage,
+  te,
+}: {
+  canManage: boolean;
+  te: boolean;
+}) {
+  const { state: s, act, notice } = useApp();
+  const [filter, setFilter] = useState("All");
+  const [subject, setSubject] = useState("");
+  const [message, setMessage] = useState("");
+  const [replies, setReplies] = useState<Record<string, string>>({});
+  const tickets = (s.tickets || []).filter(
+    (t) =>
+      t.status !== "Disputed" && !t.disputeReason && !t.merchantHidden,
+  );
+  const fromAdminCount = tickets.filter(
+    (t) => t.createdByRole === "Admin" && t.status !== "Resolved",
+  ).length;
+  const visible = tickets.filter((t) =>
+    filter === "Open"
+      ? t.status !== "Resolved" && t.createdByRole !== "Admin"
+      : filter === "From Admin"
+        ? t.createdByRole === "Admin"
+        : filter === "Sent to Admin"
+          ? t.createdByRole === "Merchant" ||
+            t.target === "Admin" ||
+            t.target === "Developers"
+          : filter === "Resolved"
+            ? t.status === "Resolved"
+            : true,
+  );
+
+  return (
+    <div className="stack">
+      <div className="row tabs">
+        {["All", "Open", "From Admin", "Sent to Admin", "Resolved"].map((f) => (
+          <button
+            key={f}
+            type="button"
+            className={filter === f ? "outline" : ""}
+            onClick={() => setFilter(f)}
+          >
+            {f === "From Admin" && fromAdminCount
+              ? `From Admin (${fromAdminCount})`
+              : f}
+          </button>
+        ))}
+      </div>
+      <div className="board">
+        {visible.map((t) => {
+          const isFromAdmin = t.createdByRole === "Admin";
+          const thread =
+            t.messages && t.messages.length > 0
+              ? t.messages
+              : [
+                  {
+                    id: "m0",
+                    senderRole: (t.createdByRole || "Customer") as
+                      | "Customer"
+                      | "Merchant"
+                      | "Admin",
+                    senderName: isFromAdmin
+                      ? "Platform Admin"
+                      : t.createdByRole === "Merchant"
+                        ? "Shop"
+                        : "Customer",
+                    text: t.message,
+                    at: t.createdAt,
+                  },
+                  ...(t.reply
+                    ? [
+                        {
+                          id: "mr",
+                          senderRole: (t.target === "Admin" ||
+                          t.target === "Developers"
+                            ? "Admin"
+                            : "Merchant") as "Admin" | "Merchant",
+                          senderName:
+                            t.target === "Admin" || t.target === "Developers"
+                              ? "Platform Admin"
+                              : "Shop",
+                          text: t.reply,
+                          at: t.updatedAt,
+                        },
+                      ]
+                    : []),
+                ];
+          return (
+            <div
+              key={t.id}
+              className={
+                "card stack ticket-card " +
+                (isFromAdmin
+                  ? "route-from-admin"
+                  : t.target === "Developers" || t.target === "Admin"
+                    ? "route-admin"
+                    : "")
+              }
+            >
+              <div className="row between wrap">
+                <b>
+                  {t.id} · {t.subject}
+                </b>
+                <div className="row wrap">
+                  <span
+                    className={
+                      "inv-badge " +
+                      (isFromAdmin
+                        ? "tile-indigo-pill"
+                        : t.target === "Developers" || t.target === "Admin"
+                          ? "blue-tint"
+                          : "ok")
+                    }
+                  >
+                    {isFromAdmin
+                      ? "From Admin"
+                      : t.target === "Developers" || t.target === "Admin"
+                        ? "Sent to Admin"
+                        : "Customer"}
+                  </span>
+                  <span
+                    className={
+                      "inv-badge " +
+                      (t.status === "Resolved"
+                        ? "ok"
+                        : t.status === "In review"
+                          ? "blue-tint"
+                          : "low")
+                    }
+                  >
+                    {t.status}
+                  </span>
+                </div>
+              </div>
+              <small>
+                {isFromAdmin
+                  ? "Platform Admin -> Shop"
+                  : t.createdByRole === "Merchant"
+                    ? "Reported by shop"
+                    : "Customer"}{" "}
+                · {t.customerPhone}
+                {t.orderId ? " · Order #" + t.orderId : ""} ·{" "}
+                {time(t.updatedAt)}
+              </small>
+              <div className="ticket-thread">
+                {thread.map((m) => (
+                  <div
+                    key={m.id}
+                    className={
+                      "ticket-msg " +
+                      (m.senderRole === "Admin"
+                        ? "role-admin"
+                        : m.senderRole === "Merchant"
+                          ? "role-merchant"
+                          : "role-customer")
+                    }
+                  >
+                    <b>
+                      {m.senderRole === "Admin"
+                        ? "Admin"
+                        : m.senderRole === "Merchant"
+                          ? "Shop"
+                          : "Customer"}
+                      :
+                    </b>{" "}
+                    <span>{m.text}</span>
+                  </div>
+                ))}
+              </div>
+              {canManage && t.status !== "Resolved" && (
+                <>
+                  <input
+                    placeholder={
+                      isFromAdmin
+                        ? "Write reply back to Admin..."
+                        : "Write reply to customer or note for Admin..."
+                    }
+                    maxLength={250}
+                    value={replies[t.id] || ""}
+                    onChange={(e) =>
+                      setReplies((prev) => ({
+                        ...prev,
+                        [t.id]: e.target.value,
+                      }))
+                    }
+                  />
+                  <div className="row wrap">
+                    <button
+                      type="button"
+                      className="outline"
+                      onClick={() => {
+                        const text = (replies[t.id] || "").trim();
+                        if (!text) return;
+                        act(
+                          { op: "reply_ticket", id: t.id, message: text },
+                          () => {
+                            setReplies((prev) => ({ ...prev, [t.id]: "" }));
+                            notice(
+                              isFromAdmin
+                                ? "Reply sent to Admin"
+                                : "Reply sent to customer",
+                            );
+                          },
+                        );
+                      }}
+                    >
+                      {isFromAdmin ? "Reply to Admin" : "Send reply"}
+                    </button>
+                    {t.status === "Open" && (
+                      <button
+                        type="button"
+                        className="outline blue-tint"
+                        onClick={() =>
+                          act(
+                            {
+                              op: "update_ticket",
+                              id: t.id,
+                              status: "In review",
+                              ...(replies[t.id]?.trim()
+                                ? { reply: replies[t.id].trim() }
+                                : {}),
+                            },
+                            () =>
+                              setReplies((prev) => ({
+                                ...prev,
+                                [t.id]: "",
+                              })),
+                          )
+                        }
+                      >
+                        In review
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() =>
+                        act(
+                          {
+                            op: "update_ticket",
+                            id: t.id,
+                            status: "Resolved",
+                            ...(replies[t.id]?.trim()
+                              ? { reply: replies[t.id].trim() }
+                              : {}),
+                          },
+                          () =>
+                            setReplies((prev) => ({ ...prev, [t.id]: "" })),
+                        )
+                      }
+                    >
+                      Resolve
+                    </button>
+                    {!isFromAdmin &&
+                      t.target !== "Admin" &&
+                      t.target !== "Developers" && (
+                        <button
+                          type="button"
+                          className="outline amber-tint"
+                          onClick={() =>
+                            act(
+                              {
+                                op: "update_ticket",
+                                id: t.id,
+                                status: "In review",
+                                target: "Admin",
+                                ...(replies[t.id]?.trim()
+                                  ? { reply: replies[t.id].trim() }
+                                  : {}),
+                              },
+                              () => {
+                                setReplies((prev) => ({
+                                  ...prev,
+                                  [t.id]: "",
+                                }));
+                                notice("Forwarded to Admin");
+                              },
+                            )
+                          }
+                        >
+                          Forward to Admin
+                        </button>
+                      )}
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })}
+        {!visible.length && (
+          <aside>
+            {te
+              ? "ఈ విభాగంలో టికెట్లు లేవు."
+              : "No support tickets right now."}
+          </aside>
+        )}
+      </div>
+
+      <form
+        className="card stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          act(
+            { op: "create_ticket", subject, message, target: "Admin" },
+            () => {
+              setSubject("");
+              setMessage("");
+              notice("Issue forwarded live to Admin");
+            },
+          );
+        }}
+      >
+        <b>
+          {te
+            ? "సమస్యను అడ్మిన్‌కు పంపండి"
+            : "Report issue to Admin"}
+        </b>
+        <small>
+          Anything beyond the shop (payments, app bugs, technical or account
+          issues) is sent live to Admin.
+        </small>
+        <label>
+          Subject
+          <input
+            required
+            maxLength={90}
+            placeholder="e.g. Scanner issue, payment mismatch, stock sync problem"
+            value={subject}
+            onChange={(e) => setSubject(e.target.value)}
+          />
+        </label>
+        <label>
+          Details
+          <textarea
+            required
+            rows={3}
+            maxLength={400}
+            placeholder="Describe what happened so Admin can check immediately..."
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+          />
+        </label>
+        <button className="primary">Send to Admin</button>
+      </form>
+    </div>
+  );
+}
+
 export default function Merchant() {
   const { state: s, act, notice } = useApp();
   const { notification, dismiss } = useOrderUpdates(false);
   const role: StaffRole = s.staffRole || "Owner";
   const canManageCatalog = role === "Owner" || role === "Manager";
   const canQuote = role !== "Cashier";
+  const [lang, setLang] = cache<"en" | "te">("neki:lang", "en");
+  const te = lang === "te";
   const [page, V] = useState("Queue"),
     [q, Q] = useState(""),
     [product, B] = useState<Product & { reserved?: number }>(),
+    [modalUnit, setModalUnit] = useState("1 pack"),
+    [modalStock, setModalStock] = useState(0),
     [editPhoto, setEditPhoto] = useState(""),
     [removePhoto, setRemovePhoto] = useState(false),
     [showImport, setShowImport] = useState(false),
@@ -1017,6 +1374,8 @@ export default function Merchant() {
   function openProductModal(p: Product & { reserved?: number }) {
     setEditPhoto("");
     setRemovePhoto(false);
+    setModalUnit(p.unit);
+    setModalStock(p.stock);
     B(p);
   }
   const orders = s.orders.filter((o) =>
@@ -1063,17 +1422,21 @@ export default function Merchant() {
   const storeCode = s.store?.code || "PK1001";
   const storeName = s.store?.name || "Pooja Kiranam";
   const storeUrl = location.origin + "/store/" + storeCode;
+  const openTicketsCount = (s.tickets || []).filter(
+    (t) => t.status !== "Resolved",
+  ).length;
   const tabs = [
     "Queue",
     ...(canQuote ? ["Lists"] : []),
-    ...(canManageCatalog ? ["Inventory", "Settings"] : []),
+    ...(canManageCatalog ? ["Inventory"] : []),
+    "Tickets",
+    ...(canManageCatalog ? ["Settings"] : []),
     "Reports",
     ...(role === "Owner" ? ["Team"] : []),
   ];
   const lowStockItems = s.products.filter(
     (p) =>
-      p.active &&
-      p.stock <= (p.lowStockThreshold ?? (loose(p) ? 1000 : 3)),
+      p.active && p.stock <= (p.lowStockThreshold ?? (loose(p) ? 1000 : 3)),
   );
   const expiringBatches = (s.batches || []).filter((b) => {
     const ms = Date.parse(b.expiryDate);
@@ -1089,20 +1452,40 @@ export default function Merchant() {
           dismiss={dismiss}
           open={() => {
             dismiss();
-            V(notification.list ? "Lists" : "Queue");
-            F("All");
-            Q(notification.list ? "" : notification.id);
+            if (notification.ticket) {
+              V("Tickets");
+              Q("");
+            } else {
+              V(notification.list ? "Lists" : "Queue");
+              F("All");
+              Q(notification.list ? "" : notification.id);
+            }
             window.scrollTo(0, 0);
           }}
         />
       )}
-      <div className="row between">
+      <div className="row between wrap">
         <Brand />
-        <div className="row">
-          <a href={s.store ? "/store/" + storeCode : "/"}>Shop view ↗</a>
-          <a href="/admin">Admin ↗</a>
+        <div className="row wrap">
+          <div className="order-filters" role="group" aria-label="Language">
+            {(["en", "te"] as const).map((code) => (
+              <button
+                key={code}
+                type="button"
+                aria-pressed={lang === code}
+                onClick={() => setLang(code)}
+              >
+                {code === "en" ? "EN" : "తెలుగు"}
+              </button>
+            ))}
+          </div>
+          <a href={s.store ? "/store/" + storeCode : "/"}>
+            {te ? "షాప్ చూడండి ↗" : "Shop view ↗"}
+          </a>
           {s.staff && (
-            <button onClick={() => act({ op: "logout" })}>Sign out</button>
+            <button onClick={() => act({ op: "logout" })}>
+              {te ? "సైన్ అవుట్" : "Sign out"}
+            </button>
           )}
         </div>
       </div>
@@ -1112,21 +1495,64 @@ export default function Merchant() {
         </div>
       ) : (
         <>
-          <div className="row between">
+          <div className="stack">
             <div>
               <h1>{storeName}</h1>
               <small>
-                Merchant workspace · {storeCode} · {s.staffName || "Staff"} ({role})
+                Merchant workspace · {storeCode} · {s.staffName || "Staff"}
               </small>
             </div>
-            <span className="pill">{s.store?.status || "Approved"}</span>
+            <div className="stat-strip">
+              <button
+                type="button"
+                className={
+                  "stat-tile tile-blue" +
+                  (orders.filter((o) => !terminal(o)).length > 0
+                    ? " urgent"
+                    : "")
+                }
+                onClick={() => {
+                  V("Queue");
+                  F("Active");
+                }}
+              >
+                <strong>{orders.filter((o) => !terminal(o)).length}</strong>
+                <span>{te ? "కొత్త / యాక్టివ్ ఆర్డర్లు" : "Active orders"}</span>
+              </button>
+              {canQuote && (
+                <button
+                  type="button"
+                  className={
+                    "stat-tile tile-indigo" +
+                    (s.requests.filter((r) => !r.quote).length > 0
+                      ? " urgent"
+                      : "")
+                  }
+                  onClick={() => V("Lists")}
+                >
+                  <strong>{s.requests.filter((r) => !r.quote).length}</strong>
+                  <span>{te ? "ధర చెప్పాల్సిన లిస్ట్‌లు" : "Lists to price"}</span>
+                </button>
+              )}
+              {canManageCatalog && (
+                <button
+                  type="button"
+                  className={
+                    "stat-tile" + (lowStockItems.length > 0 ? " warn" : "")
+                  }
+                  onClick={() => V("Inventory")}
+                >
+                  <strong>{lowStockItems.length}</strong>
+                  <span>{te ? "తక్కువ / ఖాళీ సరుకు" : "Low / out of stock"}</span>
+                </button>
+              )}
+            </div>
           </div>
           {s.store?.status === "Suspended" && (
             <aside className="stock-warning">
-              <b>Store suspended from new orders</b>
+              <b>Store paused from new orders</b>
               <span>
-                Existing orders, packing, pickups, and customer refunds continue
-                to work normally.
+                Existing orders and customer pickups continue normally.
               </span>
             </aside>
           )}
@@ -1140,11 +1566,51 @@ export default function Merchant() {
                   Q("");
                 }}
               >
-                {t}
-                {t === "Lists" && " (" + s.requests.length + ")"}
+                {t === "Queue"
+                  ? (te ? "ఆర్డర్లు" : "Orders") +
+                    (orders.filter((o) => !terminal(o)).length
+                      ? " (" + orders.filter((o) => !terminal(o)).length + ")"
+                      : "")
+                  : t === "Lists"
+                    ? (te ? "షాపింగ్ లిస్ట్‌లు" : "Shopping lists") +
+                      (s.requests.length ? " (" + s.requests.length + ")" : "")
+                    : t === "Inventory"
+                      ? te
+                        ? "సరుకు"
+                        : "Inventory"
+                      : t === "Tickets"
+                        ? (te ? "టికెట్లు" : "Tickets") +
+                          (openTicketsCount ? " (" + openTicketsCount + ")" : "")
+                      : t === "Settings"
+                        ? te
+                          ? "సెట్టింగ్స్"
+                          : "Settings"
+                        : t === "Reports"
+                          ? te
+                            ? "లెక్కలు"
+                            : "Reports"
+                          : t === "Team"
+                            ? te
+                              ? "సిబ్బంది"
+                              : "Team"
+                            : t}
               </button>
             ))}
           </nav>
+          {page === "Queue" && (
+            <small className="workflow-help">
+              {te
+                ? "ఆర్డర్ వచ్చినప్పుడు Accept నొక్కి, ప్యాక్ చేసి, సిద్ధం చేయండి."
+                : "Tap Accept, pack each item, then tap Mark ready."}
+            </small>
+          )}
+          {page === "Lists" && (
+            <small className="workflow-help">
+              {te
+                ? "కస్టమర్ లిస్ట్ తెరిచి, సరుకులు ఎంచుకొని ధర పంపండి."
+                : "Open a customer's list, pick available items, and send the price."}
+            </small>
+          )}
           {["Inventory", "Queue"].includes(page) && (
             <input
               placeholder={
@@ -1199,27 +1665,18 @@ export default function Merchant() {
               {!s.requests.length && <p>No open requests.</p>}
             </div>
           )}
+          {page === "Tickets" && (
+            <>
+              <small className="workflow-help">
+                {te
+                  ? "కస్టమర్ టికెట్లు లైవ్‌లో వస్తాయి. పరిష్కరించలేని లేదా సాంకేతిక సమస్యలను Admin కు పంపవచ్చు."
+                  : "Live customer support tickets. Escalate unresolved or technical issues to Admin."}
+              </small>
+              <MerchantTickets canManage={canManageCatalog} te={te} />
+            </>
+          )}
           {page === "Inventory" && (
             <>
-              <InventoryEntry />
-              {(lowStockItems.length > 0 || expiringBatches.length > 0) && (
-                <aside className="stock-warning">
-                  {lowStockItems.length > 0 && (
-                    <span>
-                      Low / out of stock:{" "}
-                      {lowStockItems.map((p) => p.name).join(", ")}
-                    </span>
-                  )}
-                  {expiringBatches.length > 0 && (
-                    <span>
-                      Batches expiring soon:{" "}
-                      {expiringBatches
-                        .map((b) => b.batchCode + " (" + b.expiryDate + ")")
-                        .join(", ")}
-                    </span>
-                  )}
-                </aside>
-              )}
               <div className="row" style={{ flexWrap: "wrap" }}>
                 <button
                   type="button"
@@ -1260,6 +1717,22 @@ export default function Merchant() {
                   Import CSV
                 </button>
               </div>
+              <InventoryEntry />
+              {lowStockItems.length > 0 && (
+                <small className="workflow-help">
+                  Out / low stock: {lowStockItems.map((p) => p.name).join(", ")}
+                </small>
+              )}
+              {expiringBatches.length > 0 && (
+                <aside className="stock-warning">
+                  <span>
+                    Batches expiring soon:{" "}
+                    {expiringBatches
+                      .map((b) => b.batchCode + " (" + b.expiryDate + ")")
+                      .join(", ")}
+                  </span>
+                </aside>
+              )}
               {showScan && (
                 <ScanStockModal
                   products={s.products}
@@ -1281,58 +1754,88 @@ export default function Merchant() {
                     .toLowerCase()
                     .includes(q.toLowerCase()),
                 )
-                .map((p) => (
-                  <div key={p.id} className="row item">
-                    <Photo p={p} />
-                    <div className="grow">
-                      <b>{p.name}</b>
-                      <small>
-                        {money(p.price)} / {p.unit} ·{" "}
-                        {p.active ? "Listed" : "Hidden"}
-                        {p.barcode ? " · Barcode " + p.barcode : ""}
-                        {p.costPrice !== undefined
-                          ? " · Cost " + money(p.costPrice)
-                          : ""}
-                      </small>
-                    </div>
-                    <small>
-                      {p.stock}
-                      {loose(p) ? " g" : ""} stock
-                      <br />
-                      {p.reserved} held
-                      {p.quoted ? (
-                        <>
-                          <br />
-                          {p.quoted} quoted
-                        </>
-                      ) : null}
-                    </small>
-                    <button
-                      className="outline"
-                      onClick={() => openProductModal(p)}
+                .map((p) => {
+                  const low =
+                    p.stock > 0 &&
+                    p.stock <= (p.lowStockThreshold ?? (loose(p) ? 1000 : 3));
+                  return (
+                    <div
+                      key={p.id}
+                      className={
+                        "row item" +
+                        (p.stock === 0 ? " item-out" : low ? " item-low" : "")
+                      }
                     >
-                      Edit
-                    </button>
-                  </div>
-                ))}
-              {(s.batches || []).length > 0 && (
-                <div className="card stack">
-                  <b>Recorded expiry batches</b>
-                  {(s.batches || []).slice(0, 12).map((b) => {
-                    const p = s.products.find((x) => x.id === b.productId);
-                    return (
-                      <div key={b.id} className="row between">
-                        <span>
-                          <b>{p?.name || "#" + b.productId}</b> · {b.batchCode} ·{" "}
-                          {b.supplier}
-                        </span>
+                      <Photo p={p} />
+                      <div className="grow">
+                        <b>{p.name}</b>
                         <small>
-                          +{b.qty} · Cost {money(b.costPrice)} · Exp {b.expiryDate}
+                          {money(p.price)} / {p.unit}
+                          {!p.active ? " · Hidden" : ""}
+                          {p.barcode ? " · #" + p.barcode : ""}
                         </small>
                       </div>
-                    );
-                  })}
-                </div>
+                      <small>
+                        {loose(p) ? amount(p, p.stock) + " · " : ""}
+                        {p.stock}
+                        {loose(p) ? " g" : ""} stock
+                        <span
+                          className={
+                            "inv-badge " +
+                            (p.stock === 0 ? "out" : low ? "low" : "ok")
+                          }
+                        >
+                          {p.stock === 0
+                            ? "Out"
+                            : low
+                              ? "Low"
+                              : "In stock"}
+                        </span>
+                        {(p.reserved || 0) > 0 && (
+                          <>
+                            <br />
+                            {p.reserved} in orders
+                          </>
+                        )}
+                        {p.quoted ? (
+                          <>
+                            <br />
+                            {p.quoted} quoted
+                          </>
+                        ) : null}
+                      </small>
+                      <button
+                        className="outline"
+                        onClick={() => openProductModal(p)}
+                      >
+                        Edit
+                      </button>
+                    </div>
+                  );
+                })}
+              {(s.batches || []).length > 0 && (
+                <details className="original-list-text">
+                  <summary>
+                    Supplier batches ({(s.batches || []).length})
+                  </summary>
+                  <div className="card stack">
+                    {(s.batches || []).slice(0, 12).map((b) => {
+                      const p = s.products.find((x) => x.id === b.productId);
+                      return (
+                        <div key={b.id} className="row between">
+                          <span>
+                            <b>{p?.name || "#" + b.productId}</b> · {b.batchCode}{" "}
+                            · {b.supplier}
+                          </span>
+                          <small>
+                            +{b.qty} · Cost {money(b.costPrice)} · Exp{" "}
+                            {b.expiryDate}
+                          </small>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </details>
               )}
             </>
           )}
@@ -1405,13 +1908,21 @@ export default function Merchant() {
                     maxLength={20}
                     readOnly={Boolean(product.reserved)}
                     placeholder="e.g. 500 ml, 1 pack, or kg"
-                    defaultValue={product.unit}
+                    value={modalUnit}
+                    onChange={(e) => {
+                      const nextUnit = e.currentTarget.value;
+                      setModalUnit(nextUnit);
+                      if (nextUnit !== product.unit) {
+                        setModalStock(0);
+                      }
+                    }}
                   />
                 </label>
                 <small>
                   Pack size for display &amp; pricing (use <b>kg</b> for loose
                   goods counted in grams). Put how many packets you have in{" "}
-                  <b>On hand</b> below.
+                  <b>On hand</b> below. Changing the unit resets stock so you
+                  can enter a count in the new unit.
                 </small>
                 <label>
                   Price in ₹
@@ -1424,14 +1935,28 @@ export default function Merchant() {
                     defaultValue={product.price / 100}
                   />
                 </label>
+                {modalUnit.trim() === "kg" && (
+                  <div className="stack">
+                    <small>Weight stock (kg &amp; g)</small>
+                    <WeightInput
+                      value={modalStock}
+                      onChange={setModalStock}
+                      gramsAriaLabel="Modal grams"
+                    />
+                  </div>
+                )}
                 <label>
-                  On hand · stock quantity (packets/pcs, or grams for kg)
+                  On hand · stock quantity (
+                  {modalUnit.trim() === "kg" ? "total grams" : "packets / pcs"})
                   <input
                     required
                     name="stock"
                     type="number"
                     min="0"
-                    defaultValue={product.stock}
+                    value={modalStock}
+                    onChange={(e) =>
+                      setModalStock(Math.max(0, Number(e.target.value) || 0))
+                    }
                   />
                 </label>
                 <label>
@@ -1575,66 +2100,54 @@ export default function Merchant() {
                 <button className="primary">Save settings</button>
               </form>
               {role === "Owner" && s.subscription && (
-                <div className="card stack">
-                  <div className="row between">
-                    <b>Software subscription · {s.subscription.planName}</b>
-                    <span className="pill">{s.subscription.status}</span>
+                <details className="original-list-text">
+                  <summary>
+                    Plan · {s.subscription.planName} ({s.subscription.status})
+                  </summary>
+                  <div className="card stack">
+                    <div className="row between">
+                      <b>{s.subscription.planName}</b>
+                      <span className="pill">{s.subscription.status}</span>
+                    </div>
+                    <small>{money(s.subscription.monthlyFee)}/month</small>
+                    <div className="row">
+                      <button
+                        type="button"
+                        className="primary"
+                        onClick={() =>
+                          act({ op: "update_subscription", action: "activate" })
+                        }
+                      >
+                        Renew plan
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          act({ op: "update_subscription", action: "cancel" })
+                        }
+                      >
+                        Cancel plan
+                      </button>
+                    </div>
                   </div>
-                  <small>
-                    {money(s.subscription.monthlyFee)}/month · Failed attempts:{" "}
-                    {s.subscription.failedAttempts}. Billing is strictly
-                    isolated from grocery payouts and never blocks pickup or
-                    refunds.
-                  </small>
-                  <div className="row">
-                    <button
-                      type="button"
-                      className="primary"
-                      onClick={() =>
-                        act({ op: "update_subscription", action: "activate" })
-                      }
-                    >
-                      Activate / Renew
-                    </button>
-                    <button
-                      type="button"
-                      className="outline"
-                      onClick={() =>
-                        act({
-                          op: "update_subscription",
-                          action: "simulate_failure",
-                        })
-                      }
-                    >
-                      Simulate billing failure
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        act({ op: "update_subscription", action: "cancel" })
-                      }
-                    >
-                      Cancel plan
-                    </button>
-                  </div>
-                </div>
+                </details>
               )}
             </div>
           )}
           {page === "Reports" && (
             <div className="stack">
               <div className="card stack">
-                <h2>Today's orders · IST</h2>
-                <strong>Collected sales {sum()}</strong>
+                <h2>Today's sales</h2>
+                <strong>Collected {sum()}</strong>
                 {["Cash", "UPI", "Demo prepaid"].map((m) => (
                   <div key={m}>
                     {m} · {sum(m)}
                   </div>
                 ))}
-                <span>{totals.length} collected today by order date</span>
-                <h3>All time &amp; margins</h3>
+                <span>{totals.length} orders picked up today</span>
+                <h3>Summary</h3>
                 <span>
-                  Open dues{" "}
+                  Pending pickup total{" "}
                   {money(
                     s.orders
                       .filter((o) => !terminal(o))
@@ -1647,49 +2160,34 @@ export default function Merchant() {
                 </span>
                 <span>
                   {s.orders.filter((o) => o.status === "Cancelled").length}{" "}
-                  cancellations
+                  cancelled orders
                 </span>
                 <span>
-                  Cancelled or missed prepaid refunds (demo){" "}
-                  {money(
-                    s.orders
-                      .filter(
-                        (o) =>
-                          terminal(o) &&
-                          o.status !== "Collected" &&
-                          o.method === "Demo prepaid",
-                      )
-                      .reduce((n, o) => n + o.total, 0),
-                  )}
-                </span>
-                <span>
-                  Cost-based margin (SKUs with cost entered):{" "}
+                  Profit (on items with cost entered):{" "}
                   {collectedWithCost.length
-                    ? `${money(marginRevenue - marginCost)} on ${money(marginRevenue)} revenue`
-                    : "Enter cost prices or batches to calculate margins"}
+                    ? `${money(marginRevenue - marginCost)} on ${money(marginRevenue)} sales`
+                    : "Add cost prices in Inventory to see profit"}
                 </span>
               </div>
               {s.statement && (
                 <div className="card stack">
                   <div className="row between">
-                    <h2>Settlement statement</h2>
+                    <h2>Payment summary</h2>
                     {canManageCatalog && (
                       <a className="outline" href="/api/export">
-                        Export CSV
+                        Download CSV
                       </a>
                     )}
                   </div>
-                  <span>Online captures: {money(s.statement.captures)}</span>
-                  <span>Counter receipts: {money(s.statement.counter)}</span>
-                  <span>Refunds issued: {money(s.statement.refunds)}</span>
+                  <span>Online payments: {money(s.statement.captures)}</span>
+                  <span>Cash / UPI at shop: {money(s.statement.counter)}</span>
+                  <span>Refunds: {money(s.statement.refunds)}</span>
                   <strong>
-                    Net settlement: {money(s.statement.netSettlement)}
+                    Net total: {money(s.statement.netSettlement)}
                   </strong>
                   {s.statement.exceptions.length > 0 && (
                     <div className="stack">
-                      <b>
-                        Exception queue ({s.statement.exceptions.length})
-                      </b>
+                      <b>Needs check ({s.statement.exceptions.length})</b>
                       {s.statement.exceptions.map((ex) => (
                         <div key={ex.id} className="row between">
                           <span>
@@ -1711,39 +2209,17 @@ export default function Merchant() {
                       ))}
                     </div>
                   )}
-                  {(s.ledger || []).slice(0, 10).map((l) => (
-                    <small key={l.id}>
-                      {time(l.createdAt)} · {l.orderId} · {l.kind} · {l.method} ·{" "}
-                      {money(l.amount)} · {l.status} ({l.providerRef})
-                    </small>
-                  ))}
-                </div>
-              )}
-              {(s.tickets || []).length > 0 && (
-                <div className="card stack">
-                  <b>Store support tickets</b>
-                  {(s.tickets || []).map((t) => (
-                    <div key={t.id} className="row between">
-                      <span>
-                        <b>{t.id}</b> · {t.subject} ({t.status})
-                      </span>
-                      {canManageCatalog && t.status !== "Resolved" && (
-                        <button
-                          type="button"
-                          className="outline"
-                          onClick={() =>
-                            act({
-                              op: "update_ticket",
-                              id: t.id,
-                              status: "Resolved",
-                            })
-                          }
-                        >
-                          Mark resolved
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                  {(s.ledger || []).length > 0 && (
+                    <details className="original-list-text">
+                      <summary>Recent transactions</summary>
+                      {(s.ledger || []).slice(0, 10).map((l) => (
+                        <small key={l.id}>
+                          {time(l.createdAt)} · {l.orderId} · {l.kind} ·{" "}
+                          {l.method} · {money(l.amount)} · {l.status}
+                        </small>
+                      ))}
+                    </details>
+                  )}
                 </div>
               )}
             </div>

@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Check, ScanLine, Share2, CircleX } from "lucide-react";
 import { OrderSteps, updatesFor } from "./Tracking";
 import { StockIssue, ReviewChange } from "./StockIssue";
+import { ListAvailability } from "./ListAvailability";
+import { readShoppingListPhoto } from "./ocr";
 import { downloadOrderReceiptPdf } from "./receiptPdf";
 import {
   useApp,
@@ -15,6 +17,7 @@ import {
 } from "./shared";
 import {
   Order,
+  ListRequest,
   Line,
   money,
   amount,
@@ -52,7 +55,9 @@ export function Items({
             <span className="on-hold">Out of stock (draft)</span>
           ) : order && !unchangedLine(order, l) ? (
             <span className="on-hold">
-              {unavailableIds(order).includes(l.id) ? "Out of stock" : "In review"}
+              {unavailableIds(order).includes(l.id)
+                ? "Out of stock"
+                : "In review"}
             </span>
           ) : pack ? (
             <div className="pack-actions">
@@ -84,54 +89,251 @@ export function Requests({
   review?: (id: string) => void;
   manageInventory?: () => void;
 }) {
-  const { state, act, ask } = useApp();
+  const { state, act, ask, notice } = useApp();
   const [edit, E] = useState("");
+  const [photoScans, setPhotoScans] = useState<
+    Record<string, { busy: boolean; progress: number; error?: boolean }>
+  >({});
+  async function scanPhoto(request: ListRequest) {
+    setPhotoScans((current) => ({
+      ...current,
+      [request.id]: { busy: true, progress: 0 },
+    }));
+    try {
+      const response = await fetch("/api/photo/" + request.id);
+      if (!response.ok) throw new Error("Photo could not be opened");
+      const blob = await response.blob();
+      const file = new File([blob], "shopping-list-photo", {
+        type: blob.type || "image/jpeg",
+      });
+      const text = (await readShoppingListPhoto(file, ({ progress }) =>
+        setPhotoScans((current) => ({
+          ...current,
+          [request.id]: { busy: true, progress },
+        })),
+      ))
+        .replace(/\r/g, "")
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .join("\n")
+        .slice(0, 5000);
+      if (!text) throw new Error("No readable text found");
+      let saved = false;
+      await act(
+        {
+          op: "list_text",
+          request: request.id,
+          rev: request.version,
+          note: text,
+        },
+        () => {
+          saved = true;
+          setPhotoScans((current) => ({
+            ...current,
+            [request.id]: { busy: false, progress: 1 },
+          }));
+        },
+      );
+      if (!saved)
+        setPhotoScans((current) => ({
+          ...current,
+          [request.id]: { busy: false, progress: 0, error: true },
+        }));
+    } catch {
+      setPhotoScans((current) => ({
+        ...current,
+        [request.id]: { busy: false, progress: 0, error: true },
+      }));
+      notice("Could not read this photo. Open it or prepare the quote manually.", true);
+    }
+  }
   return (
     <>
       {state.requests.map((r) => (
-        <div className="card stack" key={r.id}>
-          <b>
+        <Fragment key={r.id}>
+          <div
+            className={
+              "card stack request-card " +
+              (r.quote ? "quote-ready" : "quote-pending")
+            }
+          >
+          <div className="row between wrap">
+            <b>
+              {merchant
+                ? r.user.name + " · " + r.user.phone
+                : r.quote
+                  ? "Your list is priced"
+                  : "Waiting for shop review"}
+            </b>
+            <span className={"inv-badge " + (r.quote ? "ok" : "low")}>
+              {merchant
+                ? r.quote
+                  ? "Price sent"
+                  : "New list"
+                : r.quote
+                  ? "Quote ready"
+                  : "Sent to shop"}
+            </span>
+          </div>
+          <small>
             {merchant
-              ? r.user.name + " · " + r.user.phone
-              : r.quote
-                ? "Your list is priced"
-                : "Waiting for shop review"}
-          </b>
-          <span>{r.note}</span>
-          {r.photo && (
-            <a href={"/api/photo/" + r.id} target="_blank" rel="noreferrer">
-              <img
-                className="listphoto"
-                src={"/api/photo/" + r.id}
-                alt="Open grocery list"
-              />
-            </a>
-          )}
-          {r.quote && (
-            <>
-              {merchant && (
-                <small className="stock-available">
-                  Quoted · Stock held temporarily until customer approves
+              ? r.photo
+                ? r.photoScanned
+                  ? "Photo shopping list"
+                  : "Photo list · scan needed"
+                : "Typed shopping list"
+              : "Your list"}
+          </small>
+          {r.photo && merchant && !r.photoScanned && (
+            <div className="photo-scan-action">
+              {photoScans[r.id]?.busy ? (
+                <div className="ocr-status" aria-live="polite">
+                  <span>Reading photo and checking the shop catalogue…</span>
+                  <progress value={photoScans[r.id].progress} max={1} />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="outline"
+                  onClick={() => scanPhoto(r)}
+                >
+                  {photoScans[r.id]?.error
+                    ? "Try reading photo again"
+                    : "Read photo text and match stock"}
+                </button>
+              )}
+              {photoScans[r.id]?.error && (
+                <small className="ocr-status warning">
+                  Could not read the photo. You can open it below and prepare a
+                  quote manually.
                 </small>
               )}
+            </div>
+          )}
+          {r.quote && (!r.photo || r.photoScanned) && (
+            <div className="quote-highlight stack">
+              <div className="row between wrap">
+                <b>
+                  {merchant
+                    ? `Quoted items (${r.quote.length})`
+                    : `Quoted items (${r.quote.length})`}
+                </b>
+                <strong className="quote-total">{money(bill(r.quote))}</strong>
+              </div>
               <Items lines={r.quote} />
+              {!merchant && (
+                <button className="primary" onClick={() => review?.(r.id)}>
+                  Review basket · {money(bill(r.quote))}
+                </button>
+              )}
+            </div>
+          )}
+          {r.note !== "Photo list" && (
+            <>
+              {(!r.photo || r.photoScanned) &&
+                (r.quote ? (
+                  <details className="original-list-text">
+                    <summary>View stock match details</summary>
+                    <ListAvailability note={r.note} products={state.products} />
+                  </details>
+                ) : (
+                  <ListAvailability note={r.note} products={state.products} />
+                ))}
+              <details className="original-list-text">
+                <summary>
+                  {r.photoScanned
+                    ? merchant
+                      ? "View extracted photo text"
+                      : "View scanned list text"
+                    : r.photo
+                      ? merchant
+                        ? "View customer's note (photo not scanned yet)"
+                        : "View your note"
+                      : "View list text"}
+                </summary>
+                <div className="request-note">{r.note}</div>
+              </details>
             </>
           )}
-          {merchant ? (
-            <button className="outline" onClick={() => E(r.id)}>
-              {r.quote ? "Update quote" : "Prepare quote"}
-            </button>
-          ) : (
-            r.quote && (
-              <button className="primary" onClick={() => review?.(r.id)}>
-                Review basket · {money(bill(r.quote))}
-              </button>
-            )
+          {r.customerNote && (
+            <details className="original-list-text">
+              <summary>Customer's note (kept separate from photo text)</summary>
+              <div className="request-note">{r.customerNote}</div>
+            </details>
           )}
+          {r.photo && !r.photoScanned && (
+            <small className="list-photo-hint">
+              {merchant
+                ? "This note is separate from the photo. Read the photo first to check its items against stock."
+                : "The shop has not read this photo yet. Your note is kept separate from the photo text."}
+            </small>
+          )}
+          {r.photo && (
+            <details className="original-list-photo">
+              <summary>
+                {merchant
+                  ? "Photo attached · view reference"
+                  : "View uploaded list photo"}
+              </summary>
+              <small>
+                Original photo is kept for review; extracted text is matched to
+                stock.
+              </small>
+              <a href={"/api/photo/" + r.id} target="_blank" rel="noreferrer">
+                <img
+                  className="listphoto"
+                  src={"/api/photo/" + r.id}
+                  alt={
+                    merchant
+                      ? "Customer's original list photo"
+                      : "Open grocery list"
+                  }
+                />
+              </a>
+            </details>
+          )}
+          {r.quote && r.photo && !r.photoScanned ? (
+            <small className="list-photo-hint">
+              This older quote is hidden until the photo is read. Reading the
+              photo clears this quote so the shop can price the extracted items.
+            </small>
+          ) : null}
+          {merchant &&
+          (!r.photo || r.photoScanned || photoScans[r.id]?.error) ? (
+            <button
+              className={r.quote ? "outline" : "primary"}
+              onClick={() => E(r.id)}
+            >
+              {photoScans[r.id]?.error && !r.photoScanned
+                ? "Prepare quote manually from photo"
+                : r.quote
+                  ? "Update quote"
+                  : "Prepare quote"}
+            </button>
+          ) : null}
+          <button
+            className="cancel-link"
+            onClick={() => {
+              ask(
+                r.quote && !merchant
+                  ? "Decline this quote?"
+                  : "Close this request?",
+                r.quote
+                  ? "This list quote will be closed and items will return to stock."
+                  : "This shopping list will be closed.",
+                r.quote && !merchant ? "Decline quote" : "Close list",
+                () => act({ op: "dismiss", request: r.id, rev: r.version }),
+              );
+            }}
+          >
+            {r.quote && !merchant ? "Decline quote" : "Close list"}
+          </button>
+          </div>
           {edit === r.id && (
-            <Pop title="Price this list" close={() => E("")}>
+            <Pop title="Match and price list" close={() => E("")}>
               <EditItems
-                initial={r.quote || []}
+                initial={r.photo && !r.photoScanned ? [] : r.quote || []}
                 requestId={r.id}
                 allocated={r.allocated}
                 note={r.note}
@@ -153,25 +355,7 @@ export function Requests({
               />
             </Pop>
           )}
-          <button
-            onClick={() => {
-              ask(
-                r.quote && !merchant ? "Decline this quote?" : "Close this request?",
-                r.quote
-                  ? "Any temporarily held stock will return to store inventory immediately."
-                  : "The shopping list will leave both queues.",
-                r.quote && !merchant ? "Decline quote" : "Close request",
-                () => act({ op: "dismiss", request: r.id, rev: r.version }),
-              );
-            }}
-          >
-            {r.quote && !merchant
-              ? "Decline quote & release hold"
-              : r.quote
-                ? "Release hold & close"
-                : "Close request"}
-          </button>
-        </div>
+        </Fragment>
       ))}
     </>
   );
@@ -224,6 +408,7 @@ function VerifyPickup({ o }: { o: Order }) {
             Complete pickup
           </button>
           <button
+            className="cancel-link"
             onClick={() => {
               setProof("");
               setVerified(false);
@@ -342,11 +527,14 @@ export function Ticket({
   const { act, notice, ask, state } = useApp();
   const [cancelReason, setCancelReason] = useState<string>();
   const [issueId, setIssueId] = useState<number>();
-  const [staged, setStaged] = useState<{
-    missing: number[];
-    lines: Line[];
-    notes: string[];
-  }>();
+  const [staged, setStaged] = useState<
+    {
+      missingId: number;
+      missingName: string;
+      replacement?: Line;
+      note?: string;
+    }[]
+  >([]);
   const item = o.lines.find((l) => l.id === issueId && !l.packed);
   const failed = o.status === "Cancelled" || o.status === "No-show";
   const [expanded, expand] = useState(false);
@@ -355,10 +543,49 @@ export function Ticket({
   const done = terminal(o),
     ready = o.status === "Ready",
     packing = ["Accepted", "Packing"].includes(o.status);
+  const hasPendingProposals = Boolean(
+    o.proposal || (o.stockProposals && o.stockProposals.length > 0),
+  );
   const canIssue = merchant && packing && (!o.proposal || o.by === "Store");
   const send = (op: string, data = {}, after?: () => void) =>
     act({ op, id: o.id, version: o.version, ...data }, after);
   const count = o.lines.filter((l) => l.packed).length;
+  const stagedLines = [
+    ...o.lines.filter(
+      (l) =>
+        !staged.some((s) => s.missingId === l.id) &&
+        !o.stockProposals?.some((sp) => sp.missingId === l.id),
+    ),
+    ...staged.map((s) => s.replacement).filter((x): x is Line => Boolean(x)),
+    ...(o.stockProposals
+      ?.map((sp) => sp.replacement)
+      .filter((x): x is Line => Boolean(x)) || []),
+  ];
+  function submitStockIssues(
+    items: {
+      missingId: number;
+      missingName: string;
+      replacement?: Line;
+      note?: string;
+    }[],
+  ) {
+    send(
+      "propose",
+      {
+        stockIssues: items.map((s) => ({
+          missingId: s.missingId,
+          ...(s.replacement
+            ? { replacement: payload([s.replacement])[0] }
+            : {}),
+          ...(s.note ? { note: s.note } : {}),
+        })),
+      },
+      () => {
+        setStaged([]);
+        setIssueId(undefined);
+      },
+    );
+  }
   return (
     <article className="card stack ticket" data-status={o.status}>
       <div className="row between">
@@ -382,6 +609,27 @@ export function Ticket({
               ? " · On the way"
               : "")}
       </small>
+      {o.stockProposals?.map((sp) => {
+        const nextForSp = [
+          ...o.lines.filter((l) => l.id !== sp.missingId),
+          ...(sp.replacement ? [sp.replacement] : []),
+        ];
+        return (
+          <ReviewChange
+            key={sp.id}
+            order={o}
+            lines={nextForSp}
+            singleProposal={sp}
+            resolve={(approve) =>
+              send("resolve", {
+                proposalId: sp.id,
+                approve,
+                total: bill(nextForSp),
+              })
+            }
+          />
+        );
+      })}
       {o.proposal && (
         <ReviewChange
           order={o}
@@ -464,40 +712,26 @@ export function Ticket({
               </small>
             </>
           )}
-          {merchant && staged && staged.missing.length > 0 && !o.proposal && (
+          {merchant && staged.length > 0 && !o.proposal && (
             <aside className="stack review-change">
               <b>
-                Draft stock issues ({staged.missing.length}) ·{" "}
-                {o.lines
-                  .filter((l) => staged.missing.includes(l.id))
-                  .map((l) => l.name)
-                  .join(", ")}
+                Draft stock issues ({staged.length}) ·{" "}
+                {staged.map((s) => s.missingName).join(", ")}
               </b>
               <small>
-                New total {money(bill(staged.lines))} (held locally until you
-                send for customer approval)
+                Mark any other out-of-stock items below, then send all together
+                for separate customer approval ({money(bill(stagedLines))}{" "}
+                estimated).
               </small>
               <div className="row">
                 <button
                   type="button"
                   className="primary grow"
-                  onClick={() =>
-                    send(
-                      "propose",
-                      {
-                        unavailables: staged.missing,
-                        lines: payload(staged.lines),
-                        ...(staged.notes.length
-                          ? { note: staged.notes.join(" · ").slice(0, 140) }
-                          : {}),
-                      },
-                      () => setStaged(undefined),
-                    )
-                  }
+                  onClick={() => submitStockIssues(staged)}
                 >
                   Send all for approval
                 </button>
-                <button type="button" onClick={() => setStaged(undefined)}>
+                <button type="button" onClick={() => setStaged([])}>
                   Clear
                 </button>
               </div>
@@ -506,15 +740,17 @@ export function Ticket({
           <Items
             lines={o.lines}
             order={o}
-            stagedMissing={staged?.missing}
+            stagedMissing={staged.map((s) => s.missingId)}
             issue={canIssue ? setIssueId : undefined}
             pack={
-              merchant && packing && (!o.proposal || state.packDuringReview)
+              merchant &&
+              packing &&
+              (!hasPendingProposals || state.packDuringReview)
                 ? (id) => send("pack", { product: id })
                 : undefined
             }
           />
-          <div className="row between">
+          <div className="row between total-strip">
             <b>
               {failed
                 ? "Original total"
@@ -529,7 +765,7 @@ export function Ticket({
           key={item.id}
           order={o}
           item={item}
-          baseLines={staged?.lines || (o.by === "Store" ? o.proposal : undefined)}
+          baseLines={stagedLines}
           close={() => setIssueId(undefined)}
           cancel={() => {
             setIssueId(undefined);
@@ -537,44 +773,36 @@ export function Ticket({
           }}
           stage={
             !o.proposal
-              ? (lines, note) => {
-                  setStaged((prev) => ({
-                    missing: [...(prev?.missing || []), item.id],
-                    lines,
-                    notes: note ? [...(prev?.notes || []), note] : prev?.notes || [],
-                  }));
+              ? (_lines, note, replacement) => {
+                  setStaged((prev) => [
+                    ...prev,
+                    {
+                      missingId: item.id,
+                      missingName: item.name,
+                      replacement,
+                      note,
+                    },
+                  ]);
                   setIssueId(undefined);
                 }
               : undefined
           }
-          submit={(lines, note) => {
-            const missingAll = staged
-              ? [...staged.missing, item.id]
-              : [item.id];
-            const notesAll = [
-              ...(staged?.notes || []),
-              ...(note ? [note] : []),
-            ]
-              .join(" · ")
-              .slice(0, 140);
-            send(
-              "propose",
+          submit={(_lines, note, replacement) =>
+            submitStockIssues([
+              ...staged,
               {
-                unavailables: missingAll,
-                lines: payload(lines),
-                ...(notesAll ? { note: notesAll } : {}),
+                missingId: item.id,
+                missingName: item.name,
+                replacement,
+                note,
               },
-              () => {
-                setStaged(undefined);
-                setIssueId(undefined);
-              },
-            );
-          }}
+            ])
+          }
         />
       )}
       {!merchant && !done ? (
         <div className="ticket-actions">
-          {!ready && !o.proposal && (
+          {!ready && !hasPendingProposals && (
             <button className="outline" onClick={() => E(true)}>
               Add forgotten items
             </button>
@@ -594,7 +822,7 @@ export function Ticket({
       ) : (
         !done &&
         !ready &&
-        !o.proposal && (
+        !hasPendingProposals && (
           <button className="outline" onClick={() => E(true)}>
             Suggest a replacement
           </button>
@@ -625,11 +853,14 @@ export function Ticket({
           Accept order
         </button>
       )}
-      {merchant && packing && count === o.lines.length && !o.proposal && (
-        <button className="primary" onClick={() => send("ready")}>
-          Mark ready
-        </button>
-      )}
+      {merchant &&
+        packing &&
+        count === o.lines.length &&
+        !hasPendingProposals && (
+          <button className="primary" onClick={() => send("ready")}>
+            Mark ready
+          </button>
+        )}
       {ready &&
         (merchant ? (
           <>

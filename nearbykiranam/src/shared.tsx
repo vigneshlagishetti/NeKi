@@ -30,6 +30,7 @@ import {
   loose,
   amount,
   money,
+  bill,
 } from "./model";
 export const merchant = location.pathname === "/merchant";
 export const isAdmin = location.pathname === "/admin";
@@ -70,6 +71,15 @@ export type State = {
   applications?: PartnerApplication[];
   audits?: AuditEntry[];
   defaultAdminPassword?: boolean;
+  auth?: {
+    demoOtp: boolean;
+    smsOtp: boolean;
+    emailOtp: boolean;
+    googleOAuth: boolean;
+    passwordAuth: boolean;
+    storageMode: "supabase" | "database";
+    dbMode: "postgres" | "pglite";
+  };
 };
 export type Data = {
   state: State;
@@ -173,31 +183,92 @@ export function Pop({
 }
 export function Auth({ after }: { after?: () => void }) {
   const { state, act, selectStore } = useApp();
+  const caps = state.auth;
+  const otpAvailable = !caps || caps.demoOtp || caps.smsOtp;
+  const [authMode, setAuthMode] = useState<"otp" | "password" | "email">(
+    otpAvailable ? "otp" : "password",
+  );
+  const [registerMode, setRegisterMode] = useState(false);
   const [code, setCode] = useState("");
+  const [otpSent, setOtpSent] = useState(false);
+  const [emailSent, setEmailSent] = useState(false);
   const [name, N] = useState(""),
     [phone, P] = useState(""),
+    [email, E] = useState(""),
     [password, S] = useState(""),
     [staffLogin, setStaffLogin] = useState(false),
     [storePick, setStorePick] = useState(state.store?.id || "pooja");
+
+  const isCustomer = !merchant && !isAdmin;
+
   return (
     <form
       className="stack"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!merchant && !isAdmin && !code)
-          act({ op: "otp", phone }, (r) => setCode(r.code));
-        else
+        if (isCustomer) {
+          if (authMode === "password") {
+            act(
+              {
+                op: "login",
+                authType: "password",
+                register: registerMode,
+                name,
+                phone,
+                password,
+              },
+              after,
+            );
+            return;
+          }
+          if (authMode === "email") {
+            if (!emailSent) {
+              act({ op: "email_otp", email }, () => setEmailSent(true));
+            } else {
+              act(
+                {
+                  op: "login",
+                  authType: "email_otp",
+                  email,
+                  code: password,
+                  phone,
+                  name,
+                },
+                after,
+              );
+            }
+            return;
+          }
+          if (!otpSent && !code) {
+            act({ op: "otp", phone }, (r) => {
+              setOtpSent(true);
+              if (r?.code) setCode(r.code);
+            });
+            return;
+          }
           act(
             {
               op: "login",
               name,
-              phone: merchant && !staffLogin ? "" : phone,
+              phone,
               password,
               code: password,
-              ...(merchant ? { store: storePick } : {}),
             },
             after,
           );
+          return;
+        }
+        act(
+          {
+            op: "login",
+            name,
+            phone: merchant && !staffLogin ? "" : phone,
+            password,
+            code: password,
+            ...(merchant ? { store: storePick } : {}),
+          },
+          after,
+        );
       }}
     >
       {isAdmin ? (
@@ -266,40 +337,201 @@ export function Auth({ after }: { after?: () => void }) {
       ) : (
         <>
           <p>Sign in to order from {state.store?.name || "Pooja Kiranam"}.</p>
-          <label>
-            Your name
-            <input
-              required
-              maxLength={60}
-              value={name}
-              onChange={(e) => N(e.target.value)}
-            />
-          </label>
-          <label>
-            Mobile number
-            <input
-              type="tel"
-              required
-              pattern="[6-9][0-9]{9}"
-              placeholder="10-digit demo number"
-              maxLength={10}
-              value={phone}
-              onChange={(e) => {
-                P(e.target.value);
-                setCode("");
+          <div className="row tabs">
+            {otpAvailable && (
+              <button
+                type="button"
+                className={authMode === "otp" ? "outline" : ""}
+                onClick={() => {
+                  setAuthMode("otp");
+                  S("");
+                }}
+              >
+                Mobile OTP
+              </button>
+            )}
+            <button
+              type="button"
+              className={authMode === "password" ? "outline" : ""}
+              onClick={() => {
+                setAuthMode("password");
+                S("");
               }}
-            />
-          </label>
-          {code ? (
-            <aside>
-              Demo code <strong>{code}</strong> · No SMS sent
-            </aside>
-          ) : (
-            <small>Local simulation. Use a fictional number.</small>
+            >
+              Mobile + PIN
+            </button>
+            {caps?.emailOtp && (
+              <button
+                type="button"
+                className={authMode === "email" ? "outline" : ""}
+                onClick={() => {
+                  setAuthMode("email");
+                  S("");
+                }}
+              >
+                Email OTP
+              </button>
+            )}
+          </div>
+
+          {authMode === "password" && (
+            <>
+              <div className="row wrap">
+                <button
+                  type="button"
+                  className={!registerMode ? "outline blue-tint" : ""}
+                  onClick={() => setRegisterMode(false)}
+                >
+                  Existing account
+                </button>
+                <button
+                  type="button"
+                  className={registerMode ? "outline blue-tint" : ""}
+                  onClick={() => setRegisterMode(true)}
+                >
+                  Create account
+                </button>
+              </div>
+              {registerMode && (
+                <label>
+                  Your name
+                  <input
+                    required
+                    maxLength={60}
+                    value={name}
+                    onChange={(e) => N(e.target.value)}
+                  />
+                </label>
+              )}
+              <label>
+                Mobile number
+                <input
+                  type="tel"
+                  required
+                  pattern="[6-9][0-9]{9}"
+                  placeholder="10-digit mobile number"
+                  maxLength={10}
+                  value={phone}
+                  onChange={(e) => P(e.target.value)}
+                />
+              </label>
+              <label>
+                PIN or password
+                <input
+                  type="password"
+                  required
+                  minLength={4}
+                  maxLength={64}
+                  placeholder="4+ characters"
+                  autoComplete={
+                    registerMode ? "new-password" : "current-password"
+                  }
+                  value={password}
+                  onChange={(e) => S(e.target.value)}
+                />
+              </label>
+            </>
+          )}
+
+          {authMode === "email" && (
+            <>
+              <label>
+                Your name
+                <input
+                  required
+                  maxLength={60}
+                  value={name}
+                  onChange={(e) => N(e.target.value)}
+                />
+              </label>
+              <label>
+                Mobile number (for shop pickup pass)
+                <input
+                  type="tel"
+                  required
+                  pattern="[6-9][0-9]{9}"
+                  placeholder="10-digit mobile number"
+                  maxLength={10}
+                  value={phone}
+                  onChange={(e) => P(e.target.value)}
+                />
+              </label>
+              <label>
+                Email address
+                <input
+                  type="email"
+                  required
+                  placeholder="you@example.com"
+                  value={email}
+                  onChange={(e) => {
+                    E(e.target.value);
+                    setEmailSent(false);
+                  }}
+                />
+              </label>
+              {emailSent && (
+                <label>
+                  Email verification code
+                  <input
+                    type="text"
+                    required
+                    autoComplete="one-time-code"
+                    placeholder="6-digit code from your email"
+                    value={password}
+                    onChange={(e) => S(e.target.value)}
+                  />
+                </label>
+              )}
+            </>
+          )}
+
+          {authMode === "otp" && (
+            <>
+              <label>
+                Your name
+                <input
+                  required
+                  maxLength={60}
+                  value={name}
+                  onChange={(e) => N(e.target.value)}
+                />
+              </label>
+              <label>
+                Mobile number
+                <input
+                  type="tel"
+                  required
+                  pattern="[6-9][0-9]{9}"
+                  placeholder={
+                    caps?.smsOtp ? "10-digit mobile number" : "10-digit demo number"
+                  }
+                  maxLength={10}
+                  value={phone}
+                  onChange={(e) => {
+                    P(e.target.value);
+                    setCode("");
+                    setOtpSent(false);
+                  }}
+                />
+              </label>
+              {code ? (
+                <aside>
+                  Demo code <strong>{code}</strong> · No SMS sent
+                </aside>
+              ) : otpSent ? (
+                <aside>Verification code sent to +91 {phone}</aside>
+              ) : (
+                <small>
+                  {caps?.smsOtp
+                    ? "We will send a 6-digit verification code via SMS."
+                    : "Local simulation. Use a fictional number."}
+                </small>
+              )}
+            </>
           )}
         </>
       )}
-      {(merchant || isAdmin || code) && (
+      {(merchant || isAdmin || (authMode === "otp" && (otpSent || code))) && (
         <label>
           {merchant || isAdmin ? "Password" : "Verification code"}
           <input
@@ -318,14 +550,35 @@ export function Auth({ after }: { after?: () => void }) {
           ? "Open platform admin"
           : merchant
             ? "Open dashboard"
-            : code
-              ? "Verify & continue"
-              : "Get demo code"}
+            : authMode === "password"
+              ? registerMode
+                ? "Create account & continue"
+                : "Sign in"
+              : authMode === "email"
+                ? emailSent
+                  ? "Verify email & continue"
+                  : "Send email code"
+                : otpSent || code
+                  ? "Verify & continue"
+                  : caps?.smsOtp
+                    ? "Send SMS code"
+                    : "Get demo code"}
       </button>
-      {code && (
-        <button type="button" onClick={() => setCode("")}>
+      {isCustomer && authMode === "otp" && (otpSent || code) && (
+        <button
+          type="button"
+          onClick={() => {
+            setCode("");
+            setOtpSent(false);
+          }}
+        >
           Change number or resend
         </button>
+      )}
+      {isCustomer && caps?.googleOAuth && (
+        <a className="outline auth-google-btn" href="/api/auth/google">
+          Continue with Google
+        </a>
       )}
     </form>
   );
@@ -384,21 +637,21 @@ export function QuickAddProduct({
   const [priceInr, setPriceInr] = useState("");
   const [stock, setStock] = useState("10");
   const [cat, setCat] = useState(1);
+  const boxRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (startOpen) {
       setOpen(true);
       if (initialName) setName(initialName);
+      requestAnimationFrame(() =>
+        boxRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }),
+      );
     }
   }, [initialName, startOpen]);
 
   if (!open) {
     return (
-      <button
-        type="button"
-        className="outline"
-        onClick={() => setOpen(true)}
-      >
+      <button type="button" className="outline" onClick={() => setOpen(true)}>
         <Plus size={16} /> Add unlisted brand / item
       </button>
     );
@@ -441,7 +694,7 @@ export function QuickAddProduct({
   }
 
   return (
-    <div className="card stack">
+    <div className="card stack" ref={boxRef}>
       <div className="row between">
         <b>Quick add brand / item to inventory</b>
         <button
@@ -511,6 +764,72 @@ export function QuickAddProduct({
   );
 }
 
+export function WeightInput({
+  value,
+  onChange,
+  gramsAriaLabel,
+  kgAriaLabel = "Kilograms",
+  disabled,
+  max,
+  gramsRef,
+}: {
+  value: number;
+  onChange: (grams: number) => void;
+  gramsAriaLabel: string;
+  kgAriaLabel?: string;
+  disabled?: boolean;
+  max?: number;
+  gramsRef?: (el: HTMLInputElement | null) => void;
+}) {
+  const safe = Math.max(0, Math.round(value || 0));
+  const kg = Math.floor(safe / 1000);
+  const g = safe % 1000;
+  return (
+    <div className="weight-inputs">
+      <div className="weight-box">
+        <input
+          aria-label={kgAriaLabel}
+          type="number"
+          min="0"
+          step="any"
+          placeholder="0"
+          value={kg || ""}
+          disabled={disabled}
+          onChange={(e) => {
+            const raw = e.target.value;
+            const nextKg = raw === "" ? 0 : Math.max(0, Number(raw));
+            if (!Number.isFinite(nextKg)) return;
+            const total = Math.round(nextKg * 1000) + g;
+            onChange(max !== undefined ? Math.min(max, total) : total);
+          }}
+        />
+        <span>kg</span>
+      </div>
+      <div className="weight-box">
+        <input
+          ref={gramsRef}
+          aria-label={gramsAriaLabel}
+          type="number"
+          min="0"
+          step="1"
+          placeholder="0"
+          value={g || ""}
+          disabled={disabled}
+          onChange={(e) => {
+            const raw = e.target.value;
+            const nextG =
+              raw === "" ? 0 : Math.max(0, Math.round(Number(raw)));
+            if (!Number.isFinite(nextG)) return;
+            const total = kg * 1000 + nextG;
+            onChange(max !== undefined ? Math.min(max, total) : total);
+          }}
+        />
+        <span>g</span>
+      </div>
+    </div>
+  );
+}
+
 export function EditItems({
   initial,
   requestId,
@@ -543,6 +862,8 @@ export function EditItems({
   const [restockItem, setRestockItem] = useState<Product | undefined>();
   const [restockQty, setRestockQty] = useState("10");
   const [addDraft, setAddDraft] = useState<{ name: string; seq: number }>();
+  const [skippedUnknowns, setSkippedUnknowns] = useState<string[]>([]);
+  const topInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
   const inputRefs = useRef<Record<number, HTMLInputElement | null>>({});
   const searchRef = useRef<HTMLInputElement>(null);
   const products = state.products
@@ -565,15 +886,28 @@ export function EditItems({
         (forOrder ? initial.find((l) => l.id === p.id)?.qty || 0 : 0),
     );
   const isLocked = (id: number) => locked && initial.some((l) => l.id === id);
-  const inventory = products.map((p) => ({ ...p, stock: available(p) }));
+  const inventory = products.map((p) => ({
+    ...p,
+    stock: available(p),
+    reserved: 0,
+  }));
   const { matches, entryChecks, unknownEntries } = evaluateEntry(
     query,
     inventory,
   );
   const noteAnalysis = note?.trim() ? checkItems(note, inventory) : undefined;
-  const blocked = matches.filter(
-    (p) => merchant && available(p) === 0 && allocatedQty(p.id) === 0,
+  const matchableNoteItems = noteAnalysis?.checks.filter(
+    (c) =>
+      c.available &&
+      !c.needsCheck &&
+      !isLocked(c.id) &&
+      (c.required !== undefined || !loose(c.product)),
   );
+  const blocked = query.trim()
+    ? matches.filter(
+        (p) => merchant && available(p) === 0 && allocatedQty(p.id) === 0,
+      )
+    : [];
   const overStock = ls.some(
     (l) =>
       l.qty >
@@ -604,8 +938,9 @@ export function EditItems({
     const next = { ...b };
     let count = 0;
     for (const c of noteAnalysis.checks) {
-      if (!c.available || isLocked(c.id)) continue;
-      const qty = c.required ?? (loose(c.product) ? 500 : 1);
+      if (!c.available || c.needsCheck || isLocked(c.id)) continue;
+      const qty = c.required ?? (loose(c.product) ? undefined : 1);
+      if (qty === undefined) continue;
       if (qty > available(c.product)) continue;
       next[c.id] = qty;
       count++;
@@ -647,92 +982,252 @@ export function EditItems({
     clearQuery: boolean,
     unknownLabel: string,
   ) {
+    const activeUnknowns =
+      prefix === "note"
+        ? unknowns.filter((u) => !skippedUnknowns.includes(u))
+        : unknowns;
+    const renderUnknownRow = (item: string, index: number) => (
+      <div
+        className="availability-row needs-check"
+        key={prefix + "-unknown-" + index}
+      >
+        <span>{item}</span>
+        <div className="row wrap">
+          <strong>{unknownLabel}</strong>
+          {merchant && (requestId || forOrder) && (
+            <>
+              <button
+                type="button"
+                className="outline blue-tint enter-btn"
+                onClick={() =>
+                  setAddDraft((prev) => ({
+                    name: item,
+                    seq: (prev?.seq || 0) + 1,
+                  }))
+                }
+              >
+                + Add to inventory
+              </button>
+              <button
+                type="button"
+                className="outline amber-tint enter-btn"
+                onClick={() => {
+                  searchRef.current?.focus();
+                  searchRef.current?.scrollIntoView({ block: "nearest" });
+                }}
+              >
+                Swap item
+              </button>
+              {prefix === "note" && (
+                <button
+                  type="button"
+                  className="cancel-link enter-btn"
+                  onClick={() =>
+                    setSkippedUnknowns((prev) =>
+                      prev.includes(item) ? prev : [...prev, item],
+                    )
+                  }
+                >
+                  Skip
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    );
     return (
       <>
         {checks.map((item, index) => {
-          const qty = item.required ?? (loose(item.product) ? undefined : 1);
-          const entered = !clearQuery && qty !== undefined && b[item.id] === qty;
+          const qty = item.needsCheck
+            ? undefined
+            : (item.required ?? (loose(item.product) ? undefined : 1));
+          const currentVal = b[item.id] || 0;
+          const isEntered = !clearQuery && currentVal > 0;
+          const maxQty =
+            available(item.product) + allocatedQty(item.id);
           return (
             <div
               className={
                 "availability-row " +
-                (item.available ? "in-stock" : "out-stock")
+                (item.needsCheck
+                  ? "needs-check"
+                  : item.available
+                    ? "in-stock"
+                    : "out-stock") +
+                (isEntered ? " is-entered" : "")
               }
               key={item.id + "-" + prefix + "-" + index}
             >
               <span>
                 {item.name}
                 {item.required !== undefined &&
+                  !Number.isNaN(item.required) &&
                   " · " + amount(item.product, item.required)}
+                {isEntered && (
+                  <small className="stock-available" style={{ fontWeight: 750 }}>
+                    ✓ Entered · {amount(item.product, currentVal)}
+                  </small>
+                )}
+                {item.matchedFrom && (
+                  <small style={{ display: "block", fontWeight: 400 }}>
+                    Matched from “{item.matchedFrom}”
+                  </small>
+                )}
               </span>
               <div className="row wrap">
                 <strong>{item.status}</strong>
-                {item.available && !isLocked(item.id) && (
-                  <button
-                    type="button"
-                    className="outline enter-btn"
-                    onClick={() => enterItem(item.product, qty, clearQuery)}
-                  >
-                    {entered
-                      ? "Entered"
-                      : qty !== undefined
+                {item.available &&
+                  !item.needsCheck &&
+                  !isLocked(item.id) &&
+                  (prefix === "note" &&
+                  (isEntered || (loose(item.product) && qty === undefined)) ? (
+                    loose(item.product) ? (
+                      <>
+                        <WeightInput
+                          value={currentVal}
+                          onChange={(grams) =>
+                            B((prev) => ({ ...prev, [item.id]: grams }))
+                          }
+                          kgAriaLabel={"List kg " + item.id}
+                          gramsAriaLabel={"List g " + item.id}
+                          max={merchant ? maxQty : undefined}
+                        />
+                        {isEntered && (
+                          <button
+                            type="button"
+                            className="cancel-link enter-btn"
+                            title="Clear item"
+                            onClick={() =>
+                              B((prev) => ({ ...prev, [item.id]: 0 }))
+                            }
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <div className="inline-stepper">
+                          <button
+                            type="button"
+                            aria-label="Decrease quantity"
+                            onClick={() =>
+                              B((prev) => ({
+                                ...prev,
+                                [item.id]: Math.max(0, currentVal - 1),
+                              }))
+                            }
+                          >
+                            -
+                          </button>
+                          <input
+                            ref={(el) => {
+                              topInputRefs.current[item.id] = el;
+                            }}
+                            aria-label={"List qty " + item.id}
+                            type="number"
+                            min="0"
+                            max={merchant ? maxQty : undefined}
+                            value={currentVal || ""}
+                            onChange={(e) => {
+                              const next = Math.max(
+                                0,
+                                Math.round(Number(e.target.value) || 0),
+                              );
+                              B((prev) => ({
+                                ...prev,
+                                [item.id]: merchant
+                                  ? Math.min(maxQty, next)
+                                  : next,
+                              }));
+                            }}
+                          />
+                          <button
+                            type="button"
+                            aria-label="Increase quantity"
+                            onClick={() =>
+                              B((prev) => ({
+                                ...prev,
+                                [item.id]: merchant
+                                  ? Math.min(maxQty, currentVal + 1)
+                                  : currentVal + 1,
+                              }))
+                            }
+                          >
+                            +
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          className="outline enter-btn"
+                          onClick={() => {
+                            topInputRefs.current[item.id]?.focus();
+                            topInputRefs.current[item.id]?.select();
+                          }}
+                        >
+                          Edit
+                        </button>
+                      </>
+                    )
+                  ) : (
+                    <button
+                      type="button"
+                      className="outline enter-btn"
+                      onClick={() => enterItem(item.product, qty, clearQuery)}
+                    >
+                      {qty !== undefined
                         ? "Enter " + amount(item.product, qty)
                         : "Enter qty"}
-                  </button>
-                )}
-                {!item.available && merchant && (requestId || forOrder) && (
-                  <button
-                    type="button"
-                    className="outline enter-btn"
-                    onClick={() => {
-                      setRestockItem(item.product);
-                      setRestockQty(loose(item.product) ? "1000" : "10");
-                    }}
-                  >
-                    Restock
-                  </button>
-                )}
+                    </button>
+                  ))}
+                {!item.available &&
+                  !item.needsCheck &&
+                  merchant &&
+                  (requestId || forOrder) && (
+                    <button
+                      type="button"
+                      className="outline enter-btn"
+                      onClick={() => {
+                        const stockProduct = products.find(
+                          (product) => product.id === item.id,
+                        );
+                        if (!stockProduct) return;
+                        setRestockItem(stockProduct);
+                        setRestockQty(loose(stockProduct) ? "1000" : "10");
+                      }}
+                    >
+                      Restock
+                    </button>
+                  )}
               </div>
             </div>
           );
         })}
-        {unknowns.map((item, index) => (
-          <div
-            className="availability-row out-stock"
-            key={prefix + "-unknown-" + index}
-          >
-            <span>{item}</span>
-            <div className="row wrap">
-              <strong>{unknownLabel}</strong>
-              {merchant && (requestId || forOrder) && (
-                <>
-                  <button
-                    type="button"
-                    className="outline enter-btn"
-                    onClick={() =>
-                      setAddDraft((prev) => ({
-                        name: item,
-                        seq: (prev?.seq || 0) + 1,
-                      }))
-                    }
-                  >
-                    Add item
-                  </button>
-                  <button
-                    type="button"
-                    className="outline enter-btn"
-                    onClick={() => {
-                      searchRef.current?.focus();
-                      searchRef.current?.scrollIntoView({ block: "nearest" });
-                    }}
-                  >
-                    Substitute
-                  </button>
-                </>
+        {prefix === "note" && unknowns.length > 2 ? (
+          <details className="original-list-text amber-summary">
+            <summary>
+              {activeUnknowns.length} items not in your shop (tap to add or
+              swap)
+              {skippedUnknowns.length > 0 &&
+                ` · ${skippedUnknowns.length} skipped`}
+            </summary>
+            <div className="stack">
+              {activeUnknowns.map(renderUnknownRow)}
+              {skippedUnknowns.length > 0 && (
+                <button
+                  type="button"
+                  className="linklike"
+                  onClick={() => setSkippedUnknowns([])}
+                >
+                  Show {skippedUnknowns.length} skipped items
+                </button>
               )}
             </div>
-          </div>
-        ))}
+          </details>
+        ) : (
+          activeUnknowns.map(renderUnknownRow)
+        )}
       </>
     );
   }
@@ -742,25 +1237,33 @@ export function EditItems({
       {noteAnalysis && (
         <aside className="list-availability quote-note">
           <div className="row between wrap">
-            <b>Requested items</b>
-            {merchant &&
-              noteAnalysis.checks.some((c) => c.available && !isLocked(c.id)) && (
-                <button
-                  type="button"
-                  className="outline enter-btn"
-                  onClick={applyAllAvailable}
-                >
-                  Apply available items
-                </button>
-              )}
+            <b>From customer's list</b>
+            {merchant && (matchableNoteItems?.length ?? 0) > 0 && (
+              <button
+                type="button"
+                className="outline enter-btn"
+                onClick={applyAllAvailable}
+              >
+                Add {matchableNoteItems!.length} matched item
+                {matchableNoteItems!.length === 1 ? "" : "s"}
+              </button>
+            )}
           </div>
-          <small>{note}</small>
+          {note &&
+            (note.length > 70 || note.includes("\n") ? (
+              <details className="original-list-text">
+                <summary>View raw list text</summary>
+                <div className="request-note">{note}</div>
+              </details>
+            ) : (
+              <small>{note}</small>
+            ))}
           {renderCheckRows(
             noteAnalysis.checks,
             noteAnalysis.unknown,
             "note",
             false,
-            "Not in inventory",
+            "Not matched · Shop will confirm",
           )}
         </aside>
       )}
@@ -776,16 +1279,27 @@ export function EditItems({
               Cancel
             </button>
           </div>
-          <div className="row">
-            <label className="grow">
-              Add {loose(restockItem) ? "grams" : "packets / units"}
-              <input
-                type="number"
-                min="1"
-                value={restockQty}
-                onChange={(e) => setRestockQty(e.target.value)}
-              />
-            </label>
+          <div className="row wrap">
+            {loose(restockItem) ? (
+              <div className="stack grow">
+                <small>Add stock (kg &amp; g)</small>
+                <WeightInput
+                  value={Number(restockQty) || 0}
+                  onChange={(grams) => setRestockQty(String(grams))}
+                  gramsAriaLabel="Restock grams"
+                />
+              </div>
+            ) : (
+              <label className="grow">
+                Add packets / units
+                <input
+                  type="number"
+                  min="1"
+                  value={restockQty}
+                  onChange={(e) => setRestockQty(e.target.value)}
+                />
+              </label>
+            )}
             <button type="button" className="primary" onClick={saveRestock}>
               Save stock
             </button>
@@ -797,7 +1311,7 @@ export function EditItems({
         onSubmit={(e) => {
           e.preventDefault();
           const firstAvailable = entryChecks.find(
-            (c) => c.available && !isLocked(c.id),
+            (c) => c.available && !c.needsCheck && !isLocked(c.id),
           );
           if (!firstAvailable) return;
           const qty =
@@ -816,7 +1330,9 @@ export function EditItems({
             setEnteredNote("");
           }}
         />
-        {entryChecks.some((c) => c.available && !isLocked(c.id)) && (
+        {entryChecks.some(
+          (c) => c.available && !c.needsCheck && !isLocked(c.id),
+        ) && (
           <button type="submit" className="outline enter-btn">
             Enter
           </button>
@@ -829,20 +1345,42 @@ export function EditItems({
             unknownEntries,
             "entry",
             true,
-            "Out of stock · Not in inventory",
+            "Not matched · Shop will confirm",
           )}
         </div>
       )}
       {enteredNote && <small className="stock-available">{enteredNote}</small>}
+      <small>
+        <b>Shop items</b> ({matches.length}
+        {ls.length ? ` · ${ls.length} selected first` : ""}) — type qty or
+        weight (kg / g)
+      </small>
       <div className="choices">
-        {matches.map((p) => {
+        {[...matches]
+          .sort(
+            (x, y) =>
+              Number((b[y.id] || 0) > 0) - Number((b[x.id] || 0) > 0),
+          )
+          .map((p) => {
           const avail = available(p);
           const pre = allocatedQty(p.id);
           const maxQty = avail + pre;
+          const isSelected = (b[p.id] || 0) > 0;
           return (
-            <label key={p.id} className="row between">
+            <div
+              key={p.id}
+              className={
+                "row between choice-row" + (isSelected ? " is-entered" : "")
+              }
+            >
+              <Photo p={p} />
               <span className="grow">
-                {p.name} · {money(p.price)} / {p.unit}
+                <b>{p.name}</b> · {money(p.price)} / {p.unit}
+                {isSelected && (
+                  <span className="inv-badge ok">
+                    ✓ {amount(p, b[p.id])}
+                  </span>
+                )}
                 <small
                   className={
                     avail || pre ? "stock-available" : "stock-unavailable"
@@ -857,20 +1395,33 @@ export function EditItems({
                       : "Out of stock"}
                 </small>
               </span>
-              <input
-                ref={(el) => {
-                  inputRefs.current[p.id] = el;
-                }}
-                aria-label={p.name}
-                type="number"
-                placeholder={loose(p) ? "grams" : "qty"}
-                min="0"
-                value={b[p.id] || ""}
-                onChange={(e) => B({ ...b, [p.id]: +e.target.value })}
-                max={merchant ? maxQty : undefined}
-                disabled={isLocked(p.id) || (maxQty === 0 && !b[p.id])}
-              />
-            </label>
+              {loose(p) ? (
+                <WeightInput
+                  value={b[p.id] || 0}
+                  onChange={(grams) => B({ ...b, [p.id]: grams })}
+                  gramsAriaLabel={p.name}
+                  max={merchant ? maxQty : undefined}
+                  disabled={isLocked(p.id) || (maxQty === 0 && !b[p.id])}
+                  gramsRef={(el) => {
+                    inputRefs.current[p.id] = el;
+                  }}
+                />
+              ) : (
+                <input
+                  ref={(el) => {
+                    inputRefs.current[p.id] = el;
+                  }}
+                  aria-label={p.name}
+                  type="number"
+                  placeholder="qty"
+                  min="0"
+                  value={b[p.id] || ""}
+                  onChange={(e) => B({ ...b, [p.id]: +e.target.value })}
+                  max={merchant ? maxQty : undefined}
+                  disabled={isLocked(p.id) || (maxQty === 0 && !b[p.id])}
+                />
+              )}
+            </div>
           );
         })}
       </div>
@@ -890,6 +1441,19 @@ export function EditItems({
           </button>
         </aside>
       )}
+      {ls.length > 0 && (
+        <aside className="selected-strip">
+          <div className="row between wrap">
+            <b>
+              Selected ({ls.length} {ls.length === 1 ? "item" : "items"})
+            </b>
+            <strong>{money(bill(ls))}</strong>
+          </div>
+          <small>
+            {ls.map((l) => `${l.name} (${amount(l, l.qty)})`).join(" · ")}
+          </small>
+        </aside>
+      )}
       {merchant && (requestId || forOrder) && (
         <QuickAddProduct
           key={addDraft?.seq || 0}
@@ -906,13 +1470,6 @@ export function EditItems({
           }}
         />
       )}
-      {merchant && requestId && (
-        <aside className="stock-available">
-          <b>Virtual stock hold:</b> Sending this quote holds items temporarily
-          without cutting shelf stock. Stock is permanently cut only after the
-          customer approves &amp; picks up, and auto-releases if declined.
-        </aside>
-      )}
       {withNote && (
         <label>
           Note to shopper (optional)
@@ -924,14 +1481,17 @@ export function EditItems({
           />
         </label>
       )}
-      <button
-        type="button"
-        disabled={!ls.length || overStock}
-        className="primary"
-        onClick={() => send(ls, proposalNote.trim() || undefined)}
-      >
-        Send for approval · {ls.length} items
-      </button>
+      <div className="modal-sticky-cta">
+        <button
+          type="button"
+          disabled={!ls.length || overStock}
+          className="primary"
+          onClick={() => send(ls, proposalNote.trim() || undefined)}
+        >
+          Send for approval · {ls.length} items
+          {ls.length > 0 ? " (" + money(bill(ls)) + ")" : ""}
+        </button>
+      </div>
     </div>
   );
 }

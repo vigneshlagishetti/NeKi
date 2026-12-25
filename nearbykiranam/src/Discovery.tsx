@@ -113,7 +113,7 @@ export function StoreDiscovery({ close }: { close: () => void }) {
                       : "Closed"}
                 </small>
               </div>
-              <small>
+              <small className="store-meta">
                 <MapPin size={13} /> {st.locality} · {st.postalCode} ·{" "}
                 {st.address}
                 {st.distanceKm !== undefined ? ` · ${st.distanceKm} km` : ""}
@@ -156,23 +156,37 @@ export function StoreDiscovery({ close }: { close: () => void }) {
 }
 
 export function SupportPanel() {
-  const { state, act } = useApp();
+  const { state, act, notice } = useApp();
   const [subject, setSubject] = useState("");
   const [message, setMessage] = useState("");
   const [orderId, setOrderId] = useState("");
+  const [target, setTarget] = useState<"Store" | "Admin">("Store");
+  const [disputingId, setDisputingId] = useState("");
+  const [disputeReason, setDisputeReason] = useState("");
+  const [replies, setReplies] = useState<Record<string, string>>({});
   const tickets = state.tickets || [];
 
   return (
     <div className="stack">
       {!state.user ? (
-        <aside>Sign in to open a support ticket with this store or platform support.</aside>
+        <aside>
+          Sign in to open a support ticket with this store. If the shop
+          doesn't resolve your issue, you can raise a dispute directly with
+          Admin.
+        </aside>
       ) : (
         <form
           className="stack"
           onSubmit={(e) => {
             e.preventDefault();
             act(
-              { op: "create_ticket", subject, message, orderId },
+              {
+                op: "create_ticket",
+                subject,
+                message,
+                orderId: target === "Store" ? orderId : "",
+                target,
+              },
               () => {
                 setSubject("");
                 setMessage("");
@@ -182,25 +196,45 @@ export function SupportPanel() {
           }}
         >
           <label>
-            Order reference (optional)
+            Send to
             <select
-              value={orderId}
-              onChange={(e) => setOrderId(e.target.value)}
+              value={target}
+              onChange={(e) => {
+                const next = e.target.value as "Store" | "Admin";
+                setTarget(next);
+                if (next === "Admin") setOrderId("");
+              }}
             >
-              <option value="">General store question</option>
-              {state.orders.map((o) => (
-                <option key={o.id} value={o.id}>
-                  #{o.id} · {o.status}
-                </option>
-              ))}
+              <option value="Store">
+                {state.store?.name || "This shop"} (Shop / Order issue)
+              </option>
+              <option value="Admin">
+                Platform Admin directly (General / App issue)
+              </option>
             </select>
           </label>
+          {target === "Store" && (
+            <label>
+              Order reference (optional)
+              <select
+                value={orderId}
+                onChange={(e) => setOrderId(e.target.value)}
+              >
+                <option value="">General question for {state.store?.name || "this shop"}</option>
+                {state.orders.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    #{o.id} · {o.status}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label>
             Subject
             <input
               required
               maxLength={90}
-              placeholder="Missing item, refund or pickup question"
+              placeholder="Missing item, refund or technical question"
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
             />
@@ -220,22 +254,300 @@ export function SupportPanel() {
       )}
       {tickets.length > 0 && (
         <div className="stack">
-          <b>Your tickets</b>
-          {tickets.map((t) => (
-            <div key={t.id} className="card stack">
-              <div className="row between">
-                <b>
-                  {t.id} · {t.subject}
-                </b>
-                <span className="pill">{t.status}</span>
+          <b>Your tickets (live updates)</b>
+          {tickets.map((t) => {
+            const isAdminDirect =
+              t.status === "Disputed" ||
+              t.target === "Admin" ||
+              t.target === "Developers";
+            const thread =
+              t.messages && t.messages.length > 0
+                ? t.messages
+                : [
+                    {
+                      id: "m0",
+                      senderRole: "Customer" as const,
+                      senderName: "You",
+                      text: t.message,
+                      at: t.createdAt,
+                    },
+                    ...(t.disputeReason
+                      ? [
+                          {
+                            id: "md",
+                            senderRole: "Customer" as const,
+                            senderName: "Dispute",
+                            text: t.disputeReason,
+                            at: t.updatedAt,
+                          },
+                        ]
+                      : []),
+                    ...(t.reply
+                      ? [
+                          {
+                            id: "mr",
+                            senderRole: (isAdminDirect ? "Admin" : "Merchant") as
+                              | "Admin"
+                              | "Merchant",
+                            senderName: isAdminDirect ? "Platform Admin" : "Shop",
+                            text: t.reply,
+                            at: t.updatedAt,
+                          },
+                        ]
+                      : []),
+                  ];
+            return (
+              <div
+                key={t.id}
+                className={
+                  "card stack ticket-card " +
+                  (t.status === "Disputed" ? "status-disputed" : "")
+                }
+              >
+                <div className="row between wrap">
+                  <b>
+                    {t.id} · {t.subject}
+                  </b>
+                  <div className="row wrap">
+                    {isAdminDirect && (
+                      <span className="inv-badge tile-indigo-pill">
+                        {t.status === "Disputed"
+                          ? "Direct with Admin"
+                          : "Admin only"}
+                      </span>
+                    )}
+                    <span
+                      className={
+                        "inv-badge " +
+                        (t.status === "Resolved"
+                          ? "ok"
+                          : t.status === "Disputed"
+                            ? "out"
+                            : t.status === "In review"
+                              ? "blue-tint"
+                              : "low")
+                      }
+                    >
+                      {t.status}
+                    </span>
+                  </div>
+                </div>
+                <small>
+                  {isAdminDirect
+                    ? "Direct Admin channel · Shop is not in this conversation"
+                    : t.storeName || t.storeId}
+                  {t.orderId ? " · #" + t.orderId : ""}
+                </small>
+                <div className="ticket-thread">
+                  {thread.map((m) => (
+                    <div
+                      key={m.id}
+                      className={
+                        "ticket-msg " +
+                        (m.senderRole === "Admin"
+                          ? "role-admin"
+                          : m.senderRole === "Merchant"
+                            ? "role-merchant"
+                            : "role-customer")
+                      }
+                    >
+                      <b>
+                        {m.senderRole === "Customer"
+                          ? "You"
+                          : m.senderRole === "Admin"
+                            ? "Admin"
+                            : t.storeName || "Shop"}
+                        :
+                      </b>{" "}
+                      <span>{m.text}</span>
+                    </div>
+                  ))}
+                </div>
+                {isAdminDirect ? (
+                  <div className="stack">
+                    <form
+                      className="row wrap"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const text = (replies[t.id] || "").trim();
+                        if (!text) return;
+                        act(
+                          { op: "reply_ticket", id: t.id, message: text },
+                          () => {
+                            setReplies((prev) => ({ ...prev, [t.id]: "" }));
+                            notice("Sent directly to Admin");
+                          },
+                        );
+                      }}
+                    >
+                      <input
+                        maxLength={300}
+                        placeholder="Message Admin directly..."
+                        value={replies[t.id] || ""}
+                        onChange={(e) =>
+                          setReplies((prev) => ({
+                            ...prev,
+                            [t.id]: e.target.value,
+                          }))
+                        }
+                      />
+                      <button type="submit" className="primary">
+                        Send to Admin
+                      </button>
+                    </form>
+                    {t.status !== "Disputed" &&
+                      !t.merchantHidden &&
+                      (disputingId === t.id ? (
+                        <form
+                          className="stack"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            act(
+                              {
+                                op: "dispute_ticket",
+                                id: t.id,
+                                reason:
+                                  disputeReason.trim() ||
+                                  "Not resolved — escalate dispute to Admin only",
+                              },
+                              () => {
+                                setDisputingId("");
+                                setDisputeReason("");
+                                notice("Dispute sent directly to Admin");
+                              },
+                            );
+                          }}
+                        >
+                          <input
+                            maxLength={250}
+                            placeholder="Why isn't this resolved? (e.g. refund or item still missing)"
+                            value={disputeReason}
+                            onChange={(e) => setDisputeReason(e.target.value)}
+                          />
+                          <div className="row wrap">
+                            <button
+                              type="submit"
+                              className="primary destructive"
+                            >
+                              Raise dispute &amp; notify Admin
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDisputingId("");
+                                setDisputeReason("");
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <button
+                          type="button"
+                          className="outline amber-tint"
+                          onClick={() => {
+                            setDisputingId(t.id);
+                            setDisputeReason("");
+                          }}
+                        >
+                          Not resolved? Raise dispute
+                        </button>
+                      ))}
+                  </div>
+                ) : (
+                  <>
+                    {t.status !== "Resolved" && (
+                      <form
+                        className="row wrap"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const text = (replies[t.id] || "").trim();
+                          if (!text) return;
+                          act(
+                            { op: "reply_ticket", id: t.id, message: text },
+                            () =>
+                              setReplies((prev) => ({ ...prev, [t.id]: "" })),
+                          );
+                        }}
+                      >
+                        <input
+                          maxLength={300}
+                          placeholder="Reply to shop..."
+                          value={replies[t.id] || ""}
+                          onChange={(e) =>
+                            setReplies((prev) => ({
+                              ...prev,
+                              [t.id]: e.target.value,
+                            }))
+                          }
+                        />
+                        <button type="submit" className="outline">
+                          Send reply
+                        </button>
+                      </form>
+                    )}
+                    {disputingId === t.id ? (
+                      <form
+                        className="stack"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          act(
+                            {
+                              op: "dispute_ticket",
+                              id: t.id,
+                              reason:
+                                disputeReason.trim() ||
+                                "Not resolved by shop — escalated to Admin",
+                            },
+                            () => {
+                              setDisputingId("");
+                              setDisputeReason("");
+                              notice("Dispute sent directly to Admin");
+                            },
+                          );
+                        }}
+                      >
+                        <input
+                          maxLength={250}
+                          placeholder="Why isn't this resolved? (e.g. refund or item still missing)"
+                          value={disputeReason}
+                          onChange={(e) => setDisputeReason(e.target.value)}
+                        />
+                        <div className="row wrap">
+                          <button type="submit" className="primary destructive">
+                            Raise dispute &amp; notify Admin
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDisputingId("");
+                              setDisputeReason("");
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        className="outline amber-tint"
+                        onClick={() => {
+                          setDisputingId(t.id);
+                          setDisputeReason("");
+                        }}
+                      >
+                        {t.status === "Resolved"
+                          ? "Not resolved? Raise dispute"
+                          : "Shop didn't resolve? Raise dispute to Admin"}
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
-              <small>
-                {t.storeName || t.storeId}
-                {t.orderId ? " · #" + t.orderId : ""}
-              </small>
-              <p>{t.message}</p>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -251,7 +563,7 @@ export function PartnerApplyPage() {
         <Brand />
         <a href="/">Back to stores ↗</a>
       </div>
-      <div className="card stack">
+      <div className="card stack partner-card">
         <Store size={32} />
         <h1>Partner with NearbyKiranam</h1>
         <p>

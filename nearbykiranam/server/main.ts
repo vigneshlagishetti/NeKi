@@ -13,11 +13,27 @@ import {
   BadRequestException,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
-import { PGlite } from "@electric-sql/pglite";
 import { resolve } from "node:path";
-import { createHash, randomInt } from "node:crypto";
+import { createHash } from "node:crypto";
 import sharp from "sharp";
 import { StaffRole, StoreStatus, User } from "../src/model";
+import { DbClient } from "./pg-adapter";
+import { deleteMedia, getMedia, putMedia } from "./storage";
+import {
+  buildSupabaseGoogleAuthUrl,
+  deleteSession,
+  getAuthCapabilities,
+  getSession,
+  issueMobileOtp,
+  issueSessionToken,
+  registerOrLoginCustomerPassword,
+  saveSession,
+  sendSupabaseEmailOtp,
+  Session,
+  verifyMobileOtp,
+  verifySupabaseEmailOtp,
+  verifySupabaseJwt,
+} from "./auth";
 import {
   backfillPasses,
   command,
@@ -54,37 +70,26 @@ import {
   auditedInspectStore,
   computeStatement,
   createSupportTicket,
+  disputeSupportTicket,
   discoverStores,
   rejectApplication,
+  replySupportTicket,
   setStoreStatus,
   toStoreSummary,
   updateSubscription,
   updateSupportTicket,
   upsertMember,
 } from "./platform";
-import { scanProductInput } from "./scanner";
+import { scanListPhoto, scanProductInput } from "./scanner";
 
 process.loadEnvFile &&
   require("node:fs").existsSync(".env") &&
   process.loadEnvFile(".env");
 
-type Session = {
-  kind: "customer" | "merchant" | "admin";
-  user?: User;
-  storeId?: string;
-  memberId?: string;
-  staffName?: string;
-  staffRole?: StaffRole;
-  adminId?: string;
-  expires: number;
-};
-
 const listeners = new Set<{ storeId: string; res: Response }>();
-let db: PGlite;
+let db: DbClient;
 const defaultStaffPassword = process.env.NEKI_STAFF_PASSWORD || "neki-demo";
 const adminPassword = process.env.NEKI_ADMIN_PASSWORD || "neki-admin";
-const sessions = new Map<string, Session>();
-const otps = new Map<string, { code: string; until: number; tries: number }>();
 const attempts = new Map<string, number[]>();
 let revision = Date.now();
 
@@ -104,8 +109,35 @@ function cookieValue(req: Request, name: string) {
   );
 }
 
-function identity(req: Request) {
-  const roleHeader = String(req.headers["x-neki"] || "customer");
+function setSessionCookie(
+  req: Request,
+  res: Response,
+  name: string,
+  sessionId: string,
+) {
+  const isHttps =
+    req.secure || req.headers["x-forwarded-proto"] === "https";
+  res.cookie(name, sessionId, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: isHttps,
+    maxAge: 43200000,
+  });
+}
+
+function resolveOrigin(req: Request) {
+  const configured = (process.env.PUBLIC_ORIGIN || "").trim();
+  if (configured) return configured.replace(/\/$/, "");
+  const proto =
+    (typeof req.headers["x-forwarded-proto"] === "string"
+      ? req.headers["x-forwarded-proto"].split(",")[0].trim()
+      : "") || req.protocol;
+  const host = req.get("host") || "127.0.0.1:" + (process.env.PORT || 3177);
+  return `${proto}://${host}`;
+}
+
+async function identity(req: Request, roleOverride?: string) {
+  const roleHeader = String(roleOverride || req.headers["x-neki"] || "customer");
   const mode =
     roleHeader === "admin"
       ? "admin"
@@ -119,7 +151,7 @@ function identity(req: Request) {
         ? "neki_staff"
         : "neki_user";
   const key = cookieValue(req, cookie);
-  const session = sessions.get(key);
+  const session = await getSession(db, key);
   const valid =
     session && session.expires > Date.now() && session.kind === mode;
   return {
@@ -189,7 +221,9 @@ async function resolveTargetStore(
 @Controller("api")
 class Api {
   @Get("events") async events(@Req() req: Request, @Res() res: Response) {
-    const { staff, admin, user, storeId } = identity(req);
+    const queryRole =
+      typeof req.query.role === "string" ? req.query.role : undefined;
+    const { staff, admin, user, storeId } = await identity(req, queryRole);
     let scopeStore = "all";
     if (staff && storeId) scopeStore = storeId;
     else if (!admin) {
@@ -210,7 +244,20 @@ class Api {
   }
 
   @Get("health") health() {
-    return { ok: true, app: "nearbykiranam", mode: "platform" };
+    return {
+      ok: true,
+      app: "nearbykiranam",
+      mode: "platform",
+      db: db?.kind || "starting",
+    };
+  }
+
+  @Get("auth/google") googleAuth(@Req() req: Request, @Res() res: Response) {
+    try {
+      return res.redirect(buildSupabaseGoogleAuthUrl(resolveOrigin(req)));
+    } catch (err: any) {
+      throw new BadRequestException(err?.message || "Google sign-in unavailable");
+    }
   }
 
   @Get("stores") async stores(@Req() req: Request) {
@@ -228,11 +275,21 @@ class Api {
     return applyPartner(db, body);
   }
 
+  @Post("scan-list") async scanList(@Req() req: Request, @Body() body: any) {
+    limit((req.ip || "local") + "scan-list", 30);
+    check(typeof body?.image === "string" && body.image.length < 4500000);
+    try {
+      return await scanListPhoto(body.image);
+    } catch (err: any) {
+      throw new BadRequestException(err?.message || "Could not read list");
+    }
+  }
+
   @Post("scan-product") async scanProduct(
     @Req() req: Request,
     @Body() body: any,
   ) {
-    const id = identity(req);
+    const id = await identity(req);
     check(id.staff && id.storeId, "Staff login required");
     check(
       id.staffRole === "Owner" || id.staffRole === "Manager",
@@ -257,7 +314,8 @@ class Api {
   }
 
   @Get("state") async state(@Req() req: Request) {
-    const id = identity(req);
+    const id = await identity(req);
+    const authCaps = getAuthCapabilities(db.kind);
     if (id.mode === "admin") {
       const tag = fingerprint([revision, "admin", id.admin].join("-"));
       if (req.query.tag === tag) return { unchanged: true };
@@ -265,6 +323,7 @@ class Api {
         return {
           admin: false,
           defaultAdminPassword: adminPassword === "neki-admin",
+          auth: authCaps,
           tag,
         };
       }
@@ -285,6 +344,7 @@ class Api {
         ledger,
         statement: computeStatement(ledger),
         defaultAdminPassword: adminPassword === "neki-admin",
+        auth: authCaps,
         tag,
       };
     }
@@ -317,6 +377,7 @@ class Api {
           store: summary,
           stores: await discoverStores(db, { includeAll: true }),
           tag,
+          auth: authCaps,
           defaultPassword: defaultStaffPassword === "neki-demo",
         };
       }
@@ -326,7 +387,7 @@ class Api {
           listBatches(db, store.id),
           listLedger(db, store.id),
           getSubscription(db, store.id),
-          listSupportTickets(db, { storeId: store.id }),
+          listSupportTickets(db, { storeId: store.id, forMerchant: true }),
         ]);
       return {
         ...base,
@@ -341,6 +402,7 @@ class Api {
         subscription,
         tickets,
         tag,
+        auth: authCaps,
         defaultPassword: defaultStaffPassword === "neki-demo",
       };
     }
@@ -374,12 +436,13 @@ class Api {
       })),
       tickets,
       tag,
+      auth: authCaps,
       defaultPassword: defaultStaffPassword === "neki-demo",
     };
   }
 
   @Get("export") async exportCsv(@Req() req: Request, @Res() res: Response) {
-    const id = identity(req);
+    const id = await identity(req);
     check(id.staff && id.storeId, "Staff login required");
     check(
       id.staffRole === "Owner" || id.staffRole === "Manager",
@@ -416,13 +479,10 @@ class Api {
   ) {
     const productId = Number(productIdRaw);
     check(Number.isSafeInteger(productId) && productId >= 0);
-    const data = await db.query<{ image: Uint8Array }>(
-      "select image from product_photos where store_id=$1 and product_id=$2",
-      [storeId, productId],
-    );
-    check(data.rows[0]);
+    const image = await getMedia(db, "product", storeId, String(productId));
+    check(image);
     res.setHeader("Cache-Control", "public, max-age=86400");
-    res.type("image/webp").send(Buffer.from(data.rows[0].image));
+    res.type("image/webp").send(image);
   }
 
   @Get("photo/:id") async photo(
@@ -431,22 +491,22 @@ class Api {
     @Res() res: Response,
   ) {
     const staffKey = cookieValue(req, "neki_staff");
-    const staffSession = staffKey ? sessions.get(staffKey) : undefined;
+    const staffSession = await getSession(db, staffKey);
     const validStaff =
       staffSession &&
       staffSession.expires > Date.now() &&
       staffSession.kind === "merchant" &&
       staffSession.storeId;
     const userKey = cookieValue(req, "neki_user");
-    const userSession = userKey ? sessions.get(userKey) : undefined;
+    const userSession = await getSession(db, userKey);
     const validUser =
       userSession &&
       userSession.expires > Date.now() &&
       userSession.kind === "customer"
         ? userSession.user
         : undefined;
-    const data = await db.query<{ image: Uint8Array; store_id: string }>(
-      "select image, store_id from photos where id=$1",
+    const data = await db.query<{ store_id: string }>(
+      "select store_id from photos where id=$1",
       [photoId],
     );
     check(data.rows[0]);
@@ -460,7 +520,9 @@ class Api {
         ((validStaff && staffSession!.storeId === store.id) ||
           (validUser && reqItem.user.phone === validUser.phone)),
     );
-    res.type("image/webp").send(Buffer.from(data.rows[0].image));
+    const image = await getMedia(db, "list", store.id, photoId);
+    check(image);
+    res.type("image/webp").send(image);
   }
 
   @Post("action") async act(
@@ -468,7 +530,7 @@ class Api {
     @Res({ passthrough: true }) res: Response,
     @Body() a: any,
   ) {
-    const id = identity(req);
+    const id = await identity(req);
     check(
       a &&
         typeof a.op === "string" &&
@@ -479,35 +541,35 @@ class Api {
     const ip = req.ip || "local";
 
     if (a.op === "logout") {
-      sessions.delete(id.key);
+      await deleteSession(db, id.key);
       res.clearCookie(id.cookie);
       return {};
     }
 
     if (a.op === "otp") {
-      check(
-        id.mode === "customer" &&
-          typeof a.phone === "string" &&
-          /^[6-9]\d{9}$/.test(a.phone),
-        "Enter a valid 10-digit Indian mobile number",
-      );
+      check(id.mode === "customer");
       limit(ip + "otp", 15);
-      const code = String(randomInt(100000, 1000000));
-      otps.set(a.phone, { code, until: Date.now() + 300000, tries: 0 });
-      return { code };
+      return issueMobileOtp(db, a.phone);
+    }
+
+    if (a.op === "email_otp") {
+      check(id.mode === "customer");
+      limit(ip + "email_otp", 15);
+      await sendSupabaseEmailOtp(a.email);
+      return { sent: true };
     }
 
     if (a.op === "login") {
-      const sessionId = token();
-      sessions.delete(id.key);
+      const sessionId = issueSessionToken();
+      let sessionData: Session;
       if (id.mode === "admin") {
         limit(ip + "admin_portal", 12);
         check(adminPassword === a.password, "Wrong platform admin password");
-        sessions.set(sessionId, {
+        sessionData = {
           kind: "admin",
           adminId: "platform-admin",
           expires: Date.now() + 43200000,
-        });
+        };
       } else if (id.mode === "merchant") {
         limit(ip + "admin", 12);
         const store = await resolveTargetStore(req, a.store);
@@ -518,36 +580,55 @@ class Api {
           a.phone ? String(a.phone).trim() : undefined,
         );
         check(member, "Wrong staff credentials for " + store.name);
-        sessions.set(sessionId, {
+        sessionData = {
           kind: "merchant",
           storeId: store.id,
           memberId: member.id,
           staffName: member.name,
           staffRole: member.role,
           expires: Date.now() + 43200000,
-        });
+        };
       } else {
-        const otp = otps.get(a.phone);
-        check(
-          otp &&
-            otp.until > Date.now() &&
-            ++otp.tries <= 5 &&
-            otp.code === a.code,
-          "Invalid or expired verification code",
-        );
-        const person = { phone: a.phone, name: str(a.name, 60) };
-        otps.delete(a.phone);
-        sessions.set(sessionId, {
+        limit(ip + "customer_login", 20);
+        let person: User;
+        if (a.authType === "password") {
+          person = await registerOrLoginCustomerPassword(db, {
+            phone: a.phone,
+            name: a.name,
+            password: a.password,
+            register: Boolean(a.register),
+          });
+        } else if (a.authType === "email_otp") {
+          person = await verifySupabaseEmailOtp(db, {
+            email: a.email,
+            code: a.code || a.password,
+            phone: a.phone,
+            name: a.name,
+          });
+        } else if (a.authType === "oauth") {
+          const verified = await verifySupabaseJwt(
+            db,
+            String(a.accessToken || ""),
+            a.phone,
+            a.name,
+          );
+          if (verified.needsPhone || !verified.user) {
+            return verified;
+          }
+          person = verified.user;
+        } else {
+          await verifyMobileOtp(db, a.phone, a.code);
+          person = { phone: a.phone, name: str(a.name, 60) };
+        }
+        sessionData = {
           kind: "customer",
           user: person,
           expires: Date.now() + 43200000,
-        });
+        };
       }
-      res.cookie(id.cookie, sessionId, {
-        httpOnly: true,
-        sameSite: "strict",
-        maxAge: 43200000,
-      });
+      await deleteSession(db, id.key);
+      await saveSession(db, sessionId, sessionData);
+      setSessionCookie(req, res, id.cookie, sessionId);
       return {};
     }
 
@@ -575,13 +656,34 @@ class Api {
           str(a.reason, 150),
         );
       } else if (a.op === "update_ticket") {
-        result = await updateSupportTicket(
+        const resTicket = await updateSupportTicket(
           db,
           str(a.id, 40),
           a,
           id.adminId!,
           "PlatformAdmin",
         );
+        if (resTicket?.storeId) notifyStore(String(resTicket.storeId));
+      } else if (a.op === "reply_ticket") {
+        const resTicket = await replySupportTicket(
+          db,
+          str(a.id, 40),
+          str(a.message || a.reply, 300),
+          id.adminId!,
+          "Admin",
+        );
+        if (resTicket?.storeId) notifyStore(String(resTicket.storeId));
+      } else if (a.op === "create_merchant_ticket") {
+        const targetStore = await findStore(db, str(a.storeId, 40));
+        check(targetStore, "Store not found");
+        result = await createSupportTicket(
+          db,
+          targetStore.id,
+          id.adminId || "Platform Admin",
+          { ...a, target: "Store" },
+          "Admin",
+        );
+        notifyStore(targetStore.id);
       } else if (a.op === "update_subscription") {
         result = await updateSubscription(
           db,
@@ -618,6 +720,8 @@ class Api {
         "toggle_favourite",
         "subscribe_restock",
         "create_ticket",
+        "reply_ticket",
+        "dispute_ticket",
       ].includes(a.op)
     ) {
       const profile = await getCustomerProfile(db, id.user.phone);
@@ -658,9 +762,29 @@ class Api {
           target.id,
           id.user.phone,
           a,
+          "Customer",
         );
-        revision++;
+        notifyStore(target.id);
         return created;
+      } else if (a.op === "reply_ticket") {
+        const resTicket = await replySupportTicket(
+          db,
+          str(a.id, 40),
+          str(a.message || a.reply, 300),
+          id.user.phone,
+          "Customer",
+        );
+        notifyStore(resTicket.storeId);
+        return resTicket;
+      } else if (a.op === "dispute_ticket") {
+        const resTicket = await disputeSupportTicket(
+          db,
+          str(a.id, 40),
+          id.user.phone,
+          str(a.reason || "Not resolved yet", 250),
+        );
+        notifyStore(resTicket.storeId);
+        return resTicket;
       }
       revision++;
       return {};
@@ -674,7 +798,9 @@ class Api {
         "upsert_member",
         "add_batch",
         "update_subscription",
+        "create_ticket",
         "update_ticket",
+        "reply_ticket",
         "record_ledger_exception",
         "reconcile_ledger",
       ].includes(a.op)
@@ -703,6 +829,14 @@ class Api {
           str(a.action, 30),
           a.planName,
         );
+      } else if (a.op === "create_ticket") {
+        resData = await createSupportTicket(
+          db,
+          targetStore.id,
+          id.staffName || id.memberId || targetStore.code,
+          { ...a, target: a.target === "Developers" ? "Developers" : "Admin" },
+          "Merchant",
+        );
       } else if (a.op === "update_ticket") {
         check(
           id.staffRole === "Owner" || id.staffRole === "Manager",
@@ -714,6 +848,19 @@ class Api {
           a,
           id.memberId!,
           id.staffRole!,
+        );
+      } else if (a.op === "reply_ticket") {
+        check(
+          id.staffRole === "Owner" || id.staffRole === "Manager",
+          "Owner or Manager role required",
+        );
+        resData = await replySupportTicket(
+          db,
+          str(a.id, 40),
+          str(a.message || a.reply, 300),
+          id.memberId!,
+          "Merchant",
+          targetStore.id,
         );
       } else if (a.op === "record_ledger_exception") {
         check(
@@ -796,7 +943,7 @@ class Api {
         );
         if (saved.rows.length) {
           check(saved.rows[0].hash === hash, "Retry with original details");
-          return saved.rows[0].response;
+          return { result: saved.rows[0].response, mediaAction: undefined };
         }
         const row = (
           await tx.query("select * from stores where id=$1 for update", [
@@ -816,33 +963,29 @@ class Api {
           onLedger: (entry) => ledgerQueue.push(entry),
           onRestock: (pid) => restockedIds.push(pid),
         });
+        let mediaAction:
+          | { kind: "put" | "delete"; media: "list" | "product"; id: string }
+          | undefined;
         if (image && a.op === "list")
-          await tx.query(
-            "insert into photos(id,store_id,image) values($1,$2,$3)",
-            [result.id, lockedStore.id, image],
-          );
-        if (image && a.op === "product") {
-          await tx.query(
-            `insert into product_photos(store_id,product_id,image) values($1,$2,$3)
-             on conflict(store_id,product_id) do update set image=excluded.image`,
-            [lockedStore.id, result.id, image],
-          );
-        }
-        if (a.removePhoto && a.op === "product") {
-          await tx.query(
-            "delete from product_photos where store_id=$1 and product_id=$2",
-            [lockedStore.id, a.product?.id],
-          );
-        }
+          mediaAction = { kind: "put", media: "list", id: String(result.id) };
+        if (image && a.op === "product")
+          mediaAction = { kind: "put", media: "product", id: String(result.id) };
+        if (a.removePhoto && a.op === "product")
+          mediaAction = {
+            kind: "delete",
+            media: "product",
+            id: String(a.product?.id),
+          };
         if (
           ["checkout", "dismiss"].includes(a.op) &&
           a.request &&
           lockedStore.doc.requests.find((r) => r.id === a.request)?.closed
         ) {
-          await tx.query("delete from photos where id=$1 and store_id=$2", [
-            a.request,
-            lockedStore.id,
-          ]);
+          mediaAction = {
+            kind: "delete",
+            media: "list",
+            id: String(a.request),
+          };
         }
         for (const l of ledgerQueue) {
           await tx.query(
@@ -867,14 +1010,30 @@ class Api {
             [lockedStore.id, pid, Date.now()],
           );
         }
-        await saveStoreDoc(tx as unknown as PGlite, lockedStore);
+        await saveStoreDoc(tx, lockedStore);
         await tx.query(
           "insert into operations(key,hash,action,response) values($1,$2,$3,$4::jsonb)",
           [scope, hash, a.op, JSON.stringify(result)],
         );
-        return result;
+        return { result, mediaAction };
       })
-      .then((result) => {
+      .then(async ({ result, mediaAction }) => {
+        if (mediaAction?.kind === "put" && image) {
+          await putMedia(
+            db,
+            mediaAction.media,
+            targetStore.id,
+            mediaAction.id,
+            image,
+          );
+        } else if (mediaAction?.kind === "delete") {
+          await deleteMedia(
+            db,
+            mediaAction.media,
+            targetStore.id,
+            mediaAction.id,
+          );
+        }
         notifyStore(targetStore.id);
         return result;
       });
@@ -904,13 +1063,12 @@ async function openDatabase() {
 }
 
 async function main() {
-  if (process.env.NODE_ENV === "production")
-    throw Error("Demo adapters are local only");
   let ready = false;
   const app = await NestFactory.create<NestExpressApplication>(App, {
     logger: ["error"],
     bodyParser: false,
   });
+  app.set("trust proxy", 1);
   app.useBodyParser("json", { limit: "5mb" });
   app.use((req: Request, res: Response, next: () => void) => {
     if (!ready)
@@ -918,9 +1076,18 @@ async function main() {
     res.setHeader("X-Content-Type-Options", "nosniff");
     if (req.path.startsWith("/api/")) {
       res.setHeader("Cache-Control", "no-store");
+      const publicHost = (process.env.PUBLIC_ORIGIN || "").trim()
+        ? new URL(process.env.PUBLIC_ORIGIN!.trim()).hostname
+        : "";
+      const reqHost = req.hostname || "";
+      const isLocal = /^(localhost|127\.0\.0\.1)$/.test(reqHost);
+      const isHostAllowed =
+        isLocal ||
+        (publicHost && reqHost === publicHost) ||
+        Boolean(req.headers.host && req.headers.host.startsWith(reqHost));
       if (
-        !/^(localhost|127\.0\.0\.1)$/.test(req.hostname) ||
-        req.headers["sec-fetch-site"] === "cross-site"
+        !isHostAllowed ||
+        (req.method === "POST" && req.headers["sec-fetch-site"] === "cross-site")
       )
         return res.sendStatus(403);
     }
@@ -930,6 +1097,7 @@ async function main() {
       req.path === "/merchant" ||
       req.path === "/admin" ||
       req.path === "/apply" ||
+      req.path === "/auth/callback" ||
       req.path.startsWith("/store/")
     ) {
       res.setHeader("Cache-Control", "no-store");
@@ -939,7 +1107,12 @@ async function main() {
   });
   app.useStaticAssets(resolve("dist"));
   const port = Number(process.env.PORT || 3177);
-  await app.listen(port, "127.0.0.1");
+  const host =
+    process.env.HOST ||
+    (process.env.DATABASE_URL || process.env.NODE_ENV === "production"
+      ? "0.0.0.0"
+      : "127.0.0.1");
+  await app.listen(port, host);
   await openDatabase();
   ready = true;
   async function shutdown() {
@@ -951,7 +1124,7 @@ async function main() {
   }
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
-  console.log("NeKi ready at http://127.0.0.1:" + port);
+  console.log(`NeKi ready at http://${host}:${port} (db: ${db.kind})`);
 }
 
 main().catch((e) => {

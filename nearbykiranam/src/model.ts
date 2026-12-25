@@ -27,11 +27,19 @@ export type Basket = Record<number, number>;
 export type Line = Product & { qty: number; packed: boolean };
 export type User = { name: string; phone: string };
 export type OrderUpdate = { message: string; at: number };
+export type StockProposal = {
+  id: string;
+  missingId: number;
+  missingName: string;
+  replacement?: Line;
+  note?: string;
+};
 export type Order = {
   id: string;
   user: User;
   lines: Line[];
   proposal?: Line[];
+  stockProposals?: StockProposal[];
   proposalNote?: string;
   unavailable?: number;
   unavailables?: number[];
@@ -57,7 +65,9 @@ export type ListRequest = {
   id: string;
   user: User;
   note: string;
+  customerNote?: string;
   photo: boolean;
+  photoScanned?: boolean;
   quote?: Line[];
   allocated?: { id: number; qty: number }[];
   version: number;
@@ -126,15 +136,30 @@ export type CustomerProfile = {
   language: "en" | "te";
   favouritesByStore: Record<string, number[]>;
 };
+export type TicketRoute = "Store" | "Admin" | "Developers";
+export type TicketMessage = {
+  id: string;
+  senderRole: "Customer" | "Merchant" | "Admin";
+  senderName?: string;
+  text: string;
+  at: number;
+};
 export type SupportTicket = {
   id: string;
   storeId: string;
   storeName?: string;
   orderId?: string;
+  parentTicketId?: string;
   customerPhone: string;
+  createdByRole?: "Customer" | "Merchant" | "Admin";
+  target?: TicketRoute;
+  merchantHidden?: boolean;
   subject: string;
   message: string;
-  status: "Open" | "In review" | "Resolved";
+  reply?: string;
+  disputeReason?: string;
+  messages?: TicketMessage[];
+  status: "Open" | "In review" | "Disputed" | "Resolved";
   assignedTo?: string;
   createdAt: number;
   updatedAt: number;
@@ -197,18 +222,30 @@ export const bill = (ls: Line[]) => ls.reduce((a, l) => a + cost(l, l.qty), 0);
 export const money = (p: number) =>
   "₹" +
   (p / 100).toLocaleString("en-IN", { minimumFractionDigits: p % 100 ? 2 : 0 });
-export const amount = (p: Product, q: number) =>
-  loose(p) ? (q >= 1000 ? q / 1000 + " kg" : q + " g") : q + " × " + p.unit;
+export const amount = (p: Product, q: number) => {
+  if (!loose(p)) return q + " × " + p.unit;
+  const kg = Math.floor(q / 1000);
+  const g = q % 1000;
+  if (kg && g) return `${kg} kg ${g} g`;
+  if (kg) return `${kg} kg`;
+  return `${g} g`;
+};
 export const terminal = (o: Order) =>
   ["Collected", "Cancelled", "No-show"].includes(o.status);
 export const unchangedLine = (o: Order, line: Line) =>
-  !o.proposal || o.proposal.some((p) => p.id === line.id && p.qty === line.qty);
+  (!o.proposal || o.proposal.some((p) => p.id === line.id && p.qty === line.qty)) &&
+  !o.stockProposals?.some((sp) => sp.missingId === line.id);
 export const unavailableIds = (o: Order) =>
-  o.unavailables?.length
-    ? o.unavailables
-    : o.unavailable !== undefined
-      ? [o.unavailable]
-      : [];
+  Array.from(
+    new Set([
+      ...(o.stockProposals?.map((sp) => sp.missingId) || []),
+      ...(o.unavailables?.length
+        ? o.unavailables
+        : o.unavailable !== undefined
+          ? [o.unavailable]
+          : []),
+    ]),
+  );
 export const time = (t: number) =>
   new Date(t).toLocaleString("en-IN", {
     timeZone: "Asia/Kolkata",

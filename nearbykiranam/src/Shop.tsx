@@ -7,6 +7,7 @@ import {
   UserRound,
   ClipboardList,
   ArrowRight,
+  Bell,
   Upload,
   Plus,
   Heart,
@@ -24,6 +25,7 @@ import {
   useApp,
   Photo,
   Step,
+  WeightInput,
   cache,
   asLines,
   payload,
@@ -31,6 +33,7 @@ import {
 } from "./shared";
 import { Requests, Ticket } from "./Orders";
 import { ListAvailability } from "./ListAvailability";
+import { readShoppingListPhoto } from "./ocr";
 import { StoreDiscovery, SupportPanel } from "./Discovery";
 import { LiveUpdate, ShopDock, UpdateFeed, useOrderUpdates } from "./Tracking";
 import {
@@ -75,6 +78,12 @@ export default function Shop() {
     [photo, I] = useState(""),
     [unit, U] = useState("g"),
     [qty, Y] = useState(1);
+  const [photoScan, setPhotoScan] = useState<{
+    phase: "idle" | "working" | "ready" | "empty" | "error";
+    progress: number;
+  }>({ phase: "idle", progress: 0 });
+  const photoScanId = useRef(0);
+  const extractedPhotoText = useRef("");
   const anchor = useRef<HTMLElement>(null);
   const products = s.products;
   const ls = asLines(products, b),
@@ -92,6 +101,7 @@ export default function Shop() {
         .includes(q.trim().toLowerCase()),
   );
   const first = storeSuspended ? undefined : s.slots[0],
+    activeSlot = s.slots.includes(slot) ? slot : first || 0,
     mins = first ? Math.ceil((first - Date.now()) / 60000) : 0;
   const eta = storeSuspended
     ? "Store suspended"
@@ -112,7 +122,7 @@ export default function Shop() {
     ...filtered.filter((o) => o.id !== focusOrder),
   ];
   const { feed, notification, unread, dismiss } = useOrderUpdates(
-    panel === "My account" || panel === "My orders",
+    panel === "Notifications" || panel === "My orders",
   );
   const hasActiveOrders =
     s.orders.some((o) => !terminal(o)) || s.requests.length > 0;
@@ -171,7 +181,15 @@ export default function Shop() {
   const changed = panel === "Checkout" && priceKey !== reviewed;
   function checkout() {
     act(
-      { op: "checkout", lines: payload(ls), total, method, bag, slot, ...link },
+      {
+        op: "checkout",
+        lines: payload(ls),
+        total,
+        method,
+        bag,
+        slot: activeSlot,
+        ...link,
+      },
       ({ id }) => {
         B({});
         K(undefined);
@@ -214,19 +232,93 @@ export default function Shop() {
     });
   }
   function photoInput(file?: File) {
-    I("");
     if (!file) return;
     if (file.size > 3000000) {
       notice("Choose a photo under 3 MB");
       return;
     }
+    const scanId = ++photoScanId.current;
+    const previousScan = extractedPhotoText.current;
+    extractedPhotoText.current = "";
+    if (previousScan)
+      N((previous) => previous.replace(previousScan, "").trim());
+    I("");
+    setPhotoScan({ phase: "working", progress: 0 });
     const reader = new FileReader();
-    reader.onload = () => I(reader.result as string);
+    reader.onerror = () => {
+      if (scanId === photoScanId.current)
+        setPhotoScan({ phase: "error", progress: 0 });
+    };
+    reader.onload = async () => {
+      if (scanId !== photoScanId.current) return;
+      const image = typeof reader.result === "string" ? reader.result : "";
+      if (!image) {
+        setPhotoScan({ phase: "error", progress: 0 });
+        return;
+      }
+      I(image);
+      try {
+        const extracted = await readShoppingListPhoto(file, ({ progress }) => {
+          if (scanId === photoScanId.current)
+            setPhotoScan({
+              phase: "working",
+              progress: Math.max(0, Math.min(progress, 1)),
+            });
+        });
+        if (scanId !== photoScanId.current) return;
+        const text = extracted
+          .replace(/\r/g, "")
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .join("\n")
+          .slice(0, 5000);
+        if (!text) {
+          setPhotoScan({ phase: "empty", progress: 1 });
+          return;
+        }
+        extractedPhotoText.current = text;
+        N((previous) =>
+          ((previous.trim() ? previous.trim() + "\n" : "") + text).slice(
+            0,
+            5000,
+          ),
+        );
+        setPhotoScan({ phase: "ready", progress: 1 });
+        notice("Photo text extracted · Review the stock matches");
+      } catch {
+        if (scanId === photoScanId.current)
+          setPhotoScan({ phase: "error", progress: 0 });
+      }
+    };
     reader.readAsDataURL(file);
+  }
+  async function textListInput(file?: File) {
+    if (!file) return;
+    photoScanId.current++;
+    extractedPhotoText.current = "";
+    I("");
+    setPhotoScan({ phase: "idle", progress: 0 });
+    if (file.size > 1000000) {
+      notice("Choose a text list under 1 MB");
+      return;
+    }
+    try {
+      const text = (await file.text()).trim();
+      N(text.slice(0, 5000));
+      setPhotoScan({ phase: "idle", progress: 0 });
+      notice(
+        text.length > 5000
+          ? "Text list loaded · First 5,000 characters checked"
+          : "Text list loaded · Checking store stock",
+      );
+    } catch {
+      notice("Could not read this text file", true);
+    }
   }
   function product(p: Product) {
     return (
-      <article className="product" key={p.id}>
+      <article className={"product" + (!p.stock ? " out" : "")} key={p.id}>
         <button
           aria-label={"Save " + p.name}
           className={"save " + (saved.includes(p.id) ? "liked" : "")}
@@ -251,11 +343,7 @@ export default function Shop() {
               Add <Plus />
             </button>
           ) : (
-            <div className="row">
-              <button disabled className="add">
-                Sold out
-              </button>
-            </div>
+            <span className="inv-badge out">Out of stock</span>
           )}
         </div>
         {!p.stock && (
@@ -289,6 +377,10 @@ export default function Shop() {
             !panel
               ? () => {
                   dismiss();
+                  if (notification.ticket) {
+                    V("Support");
+                    return;
+                  }
                   openOrder(
                     notification.list ? "" : notification.id,
                     notification.cancelled ? "Cancelled" : "All",
@@ -327,9 +419,13 @@ export default function Shop() {
               }}
             />
           </div>
-          <button className="desktop order-link" onClick={() => openOrder("")}>
+          <button
+            className={
+              "desktop order-link" + (active.length ? " has-active" : "")
+            }
+            onClick={() => openOrder("")}
+          >
             <ClipboardList />
-            {unread && <span className="unread" title="New order updates" />}
             Orders{active.length ? " (" + active.length + ")" : ""}
           </button>
           <button
@@ -340,12 +436,19 @@ export default function Shop() {
             <Heart fill={saved.length ? "currentColor" : "none"} />
           </button>
           <button
+            aria-label="Notifications"
+            className="icon bell-btn"
+            onClick={() => V("Notifications")}
+          >
+            <Bell />
+            {unread && <span className="unread" title="New notifications" />}
+          </button>
+          <button
             aria-label="Account"
             className="icon account"
             onClick={() => V("My account")}
           >
             <UserRound />
-            {unread && <span className="unread" title="New order updates" />}
           </button>
           <button className="primary cart" onClick={() => V("My basket")}>
             <ShoppingBag />
@@ -378,7 +481,9 @@ export default function Shop() {
             <section className="hero">
               <div className="eyebrow">
                 <span />{" "}
-                {first ? "STORE PICKUP · " + (s.store?.code || "PK1001") : "ORDERS PAUSED"}
+                {first
+                  ? "STORE PICKUP · " + (s.store?.code || "PK1001")
+                  : "ORDERS PAUSED"}
               </div>
               <h1>
                 {te ? (
@@ -483,12 +588,18 @@ export default function Shop() {
         </section>
         <footer className="row between">
           <span>
-            NearbyKiranam · {storeName} ({s.store?.code || "PK1001"})
+            {storeName} · NearbyKiranam
           </span>
           <div className="row">
-            <a href="/apply">Partner with NeKi ↗</a>
-            <a href="/merchant">Merchant portal ↗</a>
-            <a href="/admin">Platform admin ↗</a>
+            <button
+              type="button"
+              className="linklike"
+              onClick={() => V(s.user ? "Support" : "My account")}
+            >
+              Help &amp; support
+            </button>
+            <a href="/apply">Open a shop ↗</a>
+            <a href="/merchant">Shop owner login ↗</a>
           </div>
         </footer>
       </main>
@@ -563,6 +674,41 @@ export default function Shop() {
               </button>
               <a href="/merchant">Merchant sign in ↗</a>
             </div>
+          ) : panel === "Notifications" ? (
+            <div className="stack">
+              {!s.user ? (
+                <aside className="stack">
+                  <b>Sign in to see notifications</b>
+                  <small>
+                    Order updates and back-in-stock alerts appear here.
+                  </small>
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => V("My account")}
+                  >
+                    Sign in
+                  </button>
+                </aside>
+              ) : (
+                <>
+                  {s.restockAlerts && s.restockAlerts.length > 0 && (
+                    <div className="card stack">
+                      <b>Back-in-stock alerts</b>
+                      {s.restockAlerts.map((r) => (
+                        <div key={r.productId} className="row between">
+                          <span>{r.productName || "#" + r.productId}</span>
+                          <span className="pill">
+                            {r.inStock ? "Back in stock!" : "Waiting"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <UpdateFeed feed={feed} open={openOrder} />
+                </>
+              )}
+            </div>
           ) : panel === "My account" ? (
             <div className="stack account-panel">
               <div className="row between">
@@ -570,7 +716,11 @@ export default function Shop() {
                   <h3>{s.user?.name || "Customer"}</h3>
                   <small>{s.user?.phone}</small>
                 </div>
-                <div className="order-filters" role="group" aria-label="Language">
+                <div
+                  className="order-filters"
+                  role="group"
+                  aria-label="Language"
+                >
                   {(["en", "te"] as const).map((code) => (
                     <button
                       key={code}
@@ -589,7 +739,7 @@ export default function Shop() {
               <div className="account-menu">
                 <div className="row between account-row">
                   <div>
-                    <b>Home Store</b>
+                    <b>My Store</b>
                     <small>
                       {s.homeStore
                         ? `${s.homeStore.name} (${s.homeStore.code})`
@@ -607,52 +757,29 @@ export default function Shop() {
                 <button
                   type="button"
                   className="row between account-row"
-                  onClick={() => openOrder("")}
-                >
-                  <b>Order history</b>
-                  <small>{s.orders.length} orders ›</small>
-                </button>
-                <button
-                  type="button"
-                  className="row between account-row"
                   onClick={() => V("Support")}
                 >
                   <b>Help &amp; support</b>
                   <small>
-                    {s.tickets?.length ? `${s.tickets.length} tickets ›` : "Open ›"}
+                    {s.tickets?.length
+                      ? `${s.tickets.length} tickets ›`
+                      : "Open ›"}
                   </small>
                 </button>
               </div>
-              {s.restockAlerts && s.restockAlerts.length > 0 && (
-                <div className="card stack">
-                  <b>Restock alerts</b>
-                  {s.restockAlerts.map((r) => (
-                    <div key={r.productId} className="row between">
-                      <span>{r.productName || "#" + r.productId}</span>
-                      <span className="pill">
-                        {r.inStock ? "Back in stock!" : "Waiting"}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <UpdateFeed feed={feed} open={openOrder} />
-              <div className="row between">
-                <a href="/merchant">Merchant portal ↗</a>
-                <button
-                  className="outline"
-                  onClick={() =>
-                    act({ op: "logout" }, () => {
-                      B({});
-                      L([]);
-                      K(undefined);
-                      closed();
-                    })
-                  }
-                >
-                  Sign out
-                </button>
-              </div>
+              <button
+                className="outline"
+                onClick={() =>
+                  act({ op: "logout" }, () => {
+                    B({});
+                    L([]);
+                    K(undefined);
+                    closed();
+                  })
+                }
+              >
+                Sign out
+              </button>
             </div>
           ) : panel === "Product details" && p ? (
             <div className="stack">
@@ -661,8 +788,7 @@ export default function Shop() {
               </div>
               <h2>{p.name}</h2>
               <span>
-                {money(p.price)} / {p.unit} · {p.stock}
-                {loose(p) ? " g" : ""} available
+                {money(p.price)} / {p.unit} · {amount(p, p.stock)} available
               </span>
               {loose(p) && (
                 <div className="row">
@@ -680,20 +806,27 @@ export default function Shop() {
                   ))}
                 </div>
               )}
-              <label>
-                {unit === "₹"
-                  ? "Amount (₹)"
-                  : unit === "g"
-                    ? "Weight (g)"
-                    : "Quantity"}
-                <input
-                  type="number"
-                  min="1"
-                  step="any"
-                  value={qty || ""}
-                  onChange={(e) => Y(+e.target.value)}
-                />
-              </label>
+              {loose(p) && unit === "g" ? (
+                <div className="stack">
+                  <small>Weight (kg &amp; g)</small>
+                  <WeightInput
+                    value={qty}
+                    onChange={(grams) => Y(grams)}
+                    gramsAriaLabel="Weight in grams"
+                  />
+                </div>
+              ) : (
+                <label>
+                  {unit === "₹" ? "Amount (₹)" : "Quantity"}
+                  <input
+                    type="number"
+                    min="1"
+                    step="any"
+                    value={qty || ""}
+                    onChange={(e) => Y(+e.target.value)}
+                  />
+                </label>
+              )}
               <b>
                 {amount(p, n)} · {money(cost(p, n))}
               </b>
@@ -750,37 +883,137 @@ export default function Shop() {
           ) : panel === "Upload list" ? (
             <div className="stack">
               <p>
-                Send a photo or type what you need. The shop will send a quote
-                to My orders for approval.
+                Take a photo of your list or type items below. {storeName} will
+                confirm the price in <b>Orders</b>.
               </p>
-              <label>
-                Grocery photo · up to 3 MB
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={(e) => photoInput(e.target.files?.[0])}
-                />
+              <div className="upload-drop-card stack">
+                <div className="row between wrap">
+                  <span>
+                    <b>Shopping list photo · up to 3 MB</b>
+                    <small>
+                      {photo
+                        ? "Photo ready · tap below to replace"
+                        : "Take a new photo or upload from gallery — AI reads grocery items"}
+                    </small>
+                  </span>
+                  {photo && (
+                    <button
+                      type="button"
+                      className="cancel-link"
+                      onClick={() => {
+                        I("");
+                        extractedPhotoText.current = "";
+                        setPhotoScan({ phase: "idle", progress: 0 });
+                      }}
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+                <div className="upload-actions">
+                  <label className="upload-action primary-tint">
+                    <Camera size={16} />
+                    <span>Scan photo</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      disabled={photoScan.phase === "working"}
+                      onChange={(e) => photoInput(e.target.files?.[0])}
+                    />
+                  </label>
+                  <label className="upload-action secondary-tint">
+                    <Upload size={16} />
+                    <span>Upload photo</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={photoScan.phase === "working"}
+                      onChange={(e) => photoInput(e.target.files?.[0])}
+                    />
+                  </label>
+                </div>
+                {photo && (
+                  <img
+                    className="upload-thumb"
+                    src={photo}
+                    alt="Uploaded shopping list preview"
+                  />
+                )}
+              </div>
+              {photoScan.phase === "working" && (
+                <div className="ocr-status" aria-live="polite">
+                  <span>Reading photo…</span>
+                  <progress value={photoScan.progress} max={1} />
+                </div>
+              )}
+              {photoScan.phase === "ready" && (
+                <small className="ocr-status success">
+                  Photo read cleanly. Check the items below.
+                </small>
+              )}
+              {photoScan.phase === "empty" && (
+                <small className="ocr-status warning">
+                  Could not read clear text. Type your items below — your photo
+                  is still sent to the shop.
+                </small>
+              )}
+              {photoScan.phase === "error" && (
+                <small className="ocr-status warning">
+                  Could not read photo. Type your items below — your photo is
+                  still sent to the shop.
+                </small>
+              )}
+              <label htmlFor="shopping-list-text">
+                {photo ? "Scanned items · edit if needed" : "Type your items"}
               </label>
               <textarea
-                rows={5}
+                id="shopping-list-text"
+                rows={4}
+                maxLength={5000}
                 value={note}
                 onChange={(e) => N(e.target.value)}
                 placeholder="2 kg rice, 1 packet milk…"
               />
               <ListAvailability note={note} products={s.products} />
-              <button
-                disabled={!photo && !note.trim()}
-                className="primary"
-                onClick={() =>
-                  act({ op: "list", photo, note: note.trim() }, () => {
-                    I("");
-                    N("");
-                    openOrder("");
-                  })
-                }
-              >
-                Send to shop
-              </button>
+              <details className="original-list-text">
+                <summary>Or import from a text / CSV file</summary>
+                <label>
+                  Choose .txt or .csv file
+                  <input
+                    type="file"
+                    accept=".txt,.csv,text/plain,text/csv"
+                    onChange={(e) => textListInput(e.target.files?.[0])}
+                  />
+                </label>
+              </details>
+              <div className="modal-sticky-cta">
+                <button
+                  disabled={
+                    (!photo && !note.trim()) || photoScan.phase === "working"
+                  }
+                  className="primary"
+                  onClick={() =>
+                    act(
+                      {
+                        op: "list",
+                        photo,
+                        note: note.trim(),
+                        photoScanned: photoScan.phase === "ready",
+                      },
+                      () => {
+                        I("");
+                        extractedPhotoText.current = "";
+                        N("");
+                        setPhotoScan({ phase: "idle", progress: 0 });
+                        openOrder("");
+                      },
+                    )
+                  }
+                >
+                  {photo ? "Send scanned list for quote" : "Send list for quote"}
+                </button>
+              </div>
             </div>
           ) : panel === "My orders" ? (
             <div className="stack orders-list">
@@ -888,13 +1121,15 @@ export default function Shop() {
                       <label>
                         Pickup time · IST
                         <select
-                          value={slot}
+                          value={activeSlot}
                           onChange={(e) => H(+e.target.value)}
                         >
-                          <option value={0}>Choose a window</option>
-                          {s.slots.map((t) => (
+                          {!s.slots.length && (
+                            <option value={0}>No windows available</option>
+                          )}
+                          {s.slots.map((t, i) => (
                             <option key={t} value={t}>
-                              {time(t)}
+                              {i === 0 ? `${time(t)} (Soonest)` : time(t)}
                             </option>
                           ))}
                         </select>
@@ -931,7 +1166,7 @@ export default function Shop() {
                       prices, then tap Edit basket to review.
                     </aside>
                   )}
-                  <div className="row between">
+                  <div className="row between total-strip">
                     <h3>Total</h3>
                     <h2>{money(total)}</h2>
                   </div>
@@ -941,7 +1176,7 @@ export default function Shop() {
                       changed ||
                       !first ||
                       ls.some((l) => l.qty > l.stock) ||
-                      (panel === "Checkout" && !s.slots.includes(slot))
+                      (panel === "Checkout" && !s.slots.includes(activeSlot))
                     }
                     onClick={() =>
                       panel === "Checkout"

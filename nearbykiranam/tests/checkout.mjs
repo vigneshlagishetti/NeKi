@@ -271,7 +271,7 @@ test("Phone shopper and desktop merchant handle pickup, cancellations and missin
     assert.equal(await a.getByAltText("Pickup QR").count(), 0);
     await click(a, "Close");
     await a.reload();
-    await click(a, "Account");
+    await click(a, "Notifications");
     const feed = a.locator(".update-feed");
     await feed.getByText(/Order collected/).waitFor();
     assert.equal(await feed.locator("button").count(), 7);
@@ -340,9 +340,9 @@ test("Phone shopper and desktop merchant handle pickup, cancellations and missin
       .getByPlaceholder(/2 kg rice/)
       .fill("2kg paneer 1kg dal garam masala");
     await a
-      .locator(".list-availability .availability-row.out-stock")
+      .locator(".list-availability .availability-row.needs-check")
       .filter({ hasText: "2kg paneer" })
-      .getByText("Out of stock")
+      .getByText("Not matched")
       .waitFor();
     await a
       .locator(".list-availability .availability-row.out-stock")
@@ -360,7 +360,7 @@ test("Phone shopper and desktop merchant handle pickup, cancellations and missin
       .filter({ hasText: "White sugar" })
       .getByText("Available")
       .waitFor();
-    await click(a, "Send to shop");
+    await click(a, "Send list for quote");
     await a.getByText("Waiting for shop review").waitFor();
     await click(a, "Close");
     await m
@@ -380,9 +380,9 @@ test("Phone shopper and desktop merchant handle pickup, cancellations and missin
     const entryBox = m.getByPlaceholder(/Enter or find an item/);
     await entryBox.fill("paneer");
     await m
-      .locator(".item-check .out-stock")
+      .locator(".item-check .needs-check")
       .filter({ hasText: "paneer" })
-      .getByText(/Out of stock/)
+      .getByText(/Not matched/)
       .waitFor();
     await entryBox.fill("garam masala");
     await m
@@ -530,7 +530,7 @@ test("Phone shopper and desktop merchant handle pickup, cancellations and missin
     await m
       .locator(".item-check .out-stock")
       .filter({ hasText: "Ghee" })
-      .getByText("Out of stock · Only 1 kg in stock")
+      .getByText("Only 1 kg available")
       .waitFor();
     for (const width of [320, 390, 768, 1024, 1366]) {
       await a.setViewportSize({ width, height: 844 });

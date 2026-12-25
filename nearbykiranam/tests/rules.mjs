@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   backfillPasses,
   command,
@@ -9,6 +12,15 @@ import {
   view,
   slots,
 } from "../build/server/shop.js";
+import {
+  deleteSession,
+  getSession,
+  hashPassword,
+  registerOrLoginCustomerPassword,
+  saveSession,
+  verifyPassword,
+} from "../build/server/auth.js";
+import { initDatabase } from "../build/server/db.js";
 import { stockSeed } from "../build/src/model.js";
 const user = { phone: "9000000018", name: "Test" };
 function setup() {
@@ -466,4 +478,136 @@ test("multiple items can be marked out of stock together or appended while waiti
   assert.equal(o.unavailables, undefined);
   assert.equal(o.lines.length, 1);
   assert.equal(o.lines[0].id, 3);
+});
+
+test("separate per-item stockProposals can be approved or declined independently", () => {
+  const { s } = setup();
+  const milk = s.products[0];
+  const atta = s.products[1];
+  const eggs = s.products[15];
+  const { id } = command(
+    s,
+    {
+      op: "checkout",
+      lines: [
+        { id: milk.id, qty: 1, price: milk.price },
+        { id: atta.id, qty: 1, price: atta.price },
+        { id: eggs.id, qty: 1, price: eggs.price },
+      ],
+      total: milk.price + atta.price + eggs.price,
+      slot: slots(s)[2],
+      bag: "Own",
+      method: "Demo prepaid",
+    },
+    false,
+    user,
+  );
+  const o = s.orders.find((x) => x.id === id);
+  command(s, { op: "accept", id, version: o.version }, true);
+  command(
+    s,
+    {
+      op: "propose",
+      id,
+      version: o.version,
+      stockIssues: [
+        { missingId: milk.id, note: "Fresh toned milk empty" },
+        {
+          missingId: atta.id,
+          replacement: { id: 3, qty: 1, price: s.products[3].price },
+          note: "Only rice available",
+        },
+      ],
+    },
+    true,
+  );
+  assert.equal(o.stockProposals.length, 2);
+  const [pMilk, pAtta] = o.stockProposals;
+
+  // Approve item 1 (milk removal) alone — item 2 (atta) remains open
+  command(
+    s,
+    {
+      op: "resolve",
+      id,
+      version: o.version,
+      proposalId: pMilk.id,
+      approve: true,
+      total: atta.price + eggs.price,
+    },
+    false,
+    user,
+  );
+  assert.equal(o.stockProposals.length, 1);
+  assert.equal(o.stockProposals[0].id, pAtta.id);
+  assert.equal(o.paid, atta.price + eggs.price);
+
+  // Decline item 2 (atta swap) separately — atta stays on order unchanged
+  command(
+    s,
+    {
+      op: "resolve",
+      id,
+      version: o.version,
+      proposalId: pAtta.id,
+      approve: false,
+    },
+    false,
+    user,
+  );
+  assert.equal(o.stockProposals, undefined);
+  assert.deepEqual(
+    o.lines.map((l) => l.id),
+    [atta.id, eggs.id],
+  );
+});
+
+test("durable scrypt auth, customer PIN login, and persistent DB sessions survive reloads", async () => {
+  const hash = hashPassword("pass1234");
+  assert.ok(hash.startsWith("scrypt$"));
+  assert.equal(verifyPassword("pass1234", hash), true);
+  assert.equal(verifyPassword("wrong", hash), false);
+
+  const dir = await mkdtemp(join(tmpdir(), "neki-auth-"));
+  try {
+    const db = await initDatabase(dir);
+    const created = await registerOrLoginCustomerPassword(db, {
+      phone: "9876543210",
+      name: "Ravi",
+      password: "4321",
+      register: true,
+    });
+    assert.equal(created.name, "Ravi");
+
+    await assert.rejects(() =>
+      registerOrLoginCustomerPassword(db, {
+        phone: "9876543210",
+        password: "0000",
+      }),
+    );
+
+    const signedIn = await registerOrLoginCustomerPassword(db, {
+      phone: "9876543210",
+      password: "4321",
+    });
+    assert.equal(signedIn.phone, "9876543210");
+
+    const sessToken = "tok_" + Math.random().toString(36).slice(2);
+    await saveSession(db, sessToken, {
+      kind: "customer",
+      user: signedIn,
+      expires: Date.now() + 60000,
+    });
+    await db.close();
+
+    // Reopen fresh DB instance to ensure session persisted to database
+    const reopened = await initDatabase(dir);
+    const restored = await getSession(reopened, sessToken);
+    assert.equal(restored?.user?.phone, "9876543210");
+    await deleteSession(reopened, sessToken);
+    assert.equal(await getSession(reopened, sessToken), undefined);
+    await reopened.close();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

@@ -11,7 +11,7 @@ The shopkeeper wants to keep regular customers who are switching to online shopp
 ## A typical order
 
 1. A shopper opens the Pooja Kiranam link. They search for “panchadara”, choose ₹30 of loose sugar and add a milk packet.
-2. They request an unlisted item in text or attach a photo. Staff turn the request into priced lines. The shopper reviews quantities, substitutions and the new total.
+2. They type a shopping list or attach a photo. NeKi extracts photo text into an editable list and checks product names against that shop's catalogue and live stock. Staff review unmatched lines, prepare the quote, and the shopper approves quantities, substitutions and the total.
 3. The shopper confirms a pickup window and payment method. Staff mark the bag ready after packing every item. The shopper can follow the order from a floating tracker and see each event in their account.
 4. A family member receives an optional one-use pass. Staff scan it, verify payment, retrieve the correct bag and record collection. The original pass can no longer be used.
 
@@ -22,7 +22,7 @@ The shopkeeper wants to keep regular customers who are switching to online shopp
 | Shop entry | Direct Pooja storefront, guest browsing | Shop code, QR, search, saved Home Store and optional nearby discovery |
 | Fulfilment | Customer pickup only | Expand across stores first. Delivery is optional future research |
 | Payment | Prepaid or cash/UPI at collection | Approved Khata accounts may pay later under separate credit terms |
-| Lists | Manual review of photos and text | Suggest products from photos and speech with customer confirmation |
+| Lists | Local English/Telugu photo OCR, text editing and catalogue/stock matching; staff review uncertain lines | Better semantic suggestions, more languages and voice lists with customer confirmation |
 | Operations | Shopper and shopkeeper views | Add store staff roles and platform administration |
 | Identity | Original NeKi experience | Independent merchant storefronts within NeKi |
 

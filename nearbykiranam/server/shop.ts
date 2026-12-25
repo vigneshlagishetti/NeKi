@@ -6,6 +6,7 @@ import {
   User,
   Settings,
   StaffRole,
+  StockProposal,
   ListRequest,
   Line,
   amount,
@@ -87,15 +88,21 @@ export function held(s: Shop, id: number, except?: Order) {
     ls?.find((l) => l.id === id)?.qty || 0;
   return s.orders
     .filter((o) => !terminal(o) && o !== except)
-    .reduce(
-      (n, o) =>
+    .reduce((n, o) => {
+      const spQty =
+        o.stockProposals?.reduce(
+          (sum, sp) =>
+            sum + (sp.replacement?.id === id ? sp.replacement.qty : 0),
+          0,
+        ) || 0;
+      return (
         n +
         Math.max(
           0,
-          Math.max(get(o.lines), get(o.proposal)) - get(o.preDeducted),
-        ),
-      0,
-    );
+          Math.max(get(o.lines) + spQty, get(o.proposal)) - get(o.preDeducted),
+        )
+      );
+    }, 0);
 }
 export function quoted(s: Shop, id: number) {
   const get = (ls?: { id: number; qty: number }[]) =>
@@ -208,6 +215,7 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "product",
     "import_products",
     "deduct",
+    "list_text",
     "quote",
     "dismiss",
     "accept",
@@ -225,6 +233,7 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "product",
     "import_products",
     "deduct",
+    "list_text",
     "quote",
     "dismiss",
     "accept",
@@ -239,6 +248,7 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
   ]),
   Packer: new Set([
     "deduct",
+    "list_text",
     "quote",
     "dismiss",
     "accept",
@@ -279,20 +289,37 @@ export function command(
         capacity: int(b.capacity, 1, 100),
         address: str(b.address),
         paused: !!b.paused,
-        locality: String(b.locality ?? s.settings.locality ?? "").trim().slice(0, 60),
-        postalCode: String(b.postalCode ?? s.settings.postalCode ?? "").trim().slice(0, 12),
-        settlementUpi: String(b.settlementUpi ?? s.settings.settlementUpi ?? "").trim().slice(0, 60),
-        lat: typeof b.lat === "number" && Number.isFinite(b.lat) ? b.lat : s.settings.lat,
-        lng: typeof b.lng === "number" && Number.isFinite(b.lng) ? b.lng : s.settings.lng,
+        locality: String(b.locality ?? s.settings.locality ?? "")
+          .trim()
+          .slice(0, 60),
+        postalCode: String(b.postalCode ?? s.settings.postalCode ?? "")
+          .trim()
+          .slice(0, 12),
+        settlementUpi: String(b.settlementUpi ?? s.settings.settlementUpi ?? "")
+          .trim()
+          .slice(0, 60),
+        lat:
+          typeof b.lat === "number" && Number.isFinite(b.lat)
+            ? b.lat
+            : s.settings.lat,
+        lng:
+          typeof b.lng === "number" && Number.isFinite(b.lng)
+            ? b.lng
+            : s.settings.lng,
       };
     } else if (op === "import_products") {
-      check(Array.isArray(a.rows) && a.rows.length > 0 && a.rows.length <= 200, "Provide 1 to 200 product rows");
+      check(
+        Array.isArray(a.rows) && a.rows.length > 0 && a.rows.length <= 200,
+        "Provide 1 to 200 product rows",
+      );
       let created = 0;
       let updated = 0;
       for (const row of a.rows) {
         const name = str(row.name, 90);
         const unit = str(row.unit || "1 pack", 20);
-        const barcode = row.barcode ? String(row.barcode).trim().slice(0, 40) : undefined;
+        const barcode = row.barcode
+          ? String(row.barcode).trim().slice(0, 40)
+          : undefined;
         const price = int(Number(row.price), unit === "kg" ? 500 : 1, 1000000);
         const stock = int(Number(row.stock || 0), 0);
         const costPrice =
@@ -309,14 +336,18 @@ export function command(
         if (existing) {
           const wasZero = existing.stock === 0;
           if (unit !== existing.unit)
-            check(held(s, existing.id) === 0, "Cannot change unit while held: " + existing.name);
+            check(
+              held(s, existing.id) === 0,
+              "Cannot change unit while held: " + existing.name,
+            );
           const nextStock = int(existing.stock + stock, held(s, existing.id));
           existing.price = price;
           existing.stock = nextStock;
           existing.aliases = aliases || existing.aliases;
           existing.barcode = barcode || existing.barcode;
           existing.costPrice = costPrice ?? existing.costPrice;
-          existing.active = row.active === undefined ? existing.active : !!row.active;
+          existing.active =
+            row.active === undefined ? existing.active : !!row.active;
           if (wasZero && nextStock > 0) hooks?.onRestock?.(existing.id);
           updated++;
         } else {
@@ -351,9 +382,13 @@ export function command(
           "Cannot change the unit while this product is held by an order",
         );
       const stock = int(b.stock, held(s, id));
-      const barcode = b.barcode ? String(b.barcode).trim().slice(0, 40) : undefined;
+      const barcode = b.barcode
+        ? String(b.barcode).trim().slice(0, 40)
+        : undefined;
       const costPrice =
-        b.costPrice !== undefined && b.costPrice !== "" && Number(b.costPrice) >= 0
+        b.costPrice !== undefined &&
+        b.costPrice !== "" &&
+        Number(b.costPrice) >= 0
           ? int(Math.round(Number(b.costPrice)), 0, 1000000)
           : prev?.costPrice;
       const lowStockThreshold =
@@ -415,19 +450,35 @@ export function command(
   }
   if (op === "list") {
     check(u);
-    check(!hooks?.suspended, "This store is temporarily suspended from new requests");
+    check(
+      !hooks?.suspended,
+      "This store is temporarily suspended from new requests",
+    );
     const id = token().slice(0, 16);
     s.requests.unshift({
       id,
       user: u,
-      note: str(a.note || "Photo list", 500),
+      note: str(a.note || "Photo list", 5000),
       photo: !!a.photo,
+      photoScanned: !!a.photo && !!a.photoScanned,
       version: 1,
       closed: false,
     });
     return { id };
   }
   const r = s.requests.find((x) => x.id === a.request && !x.closed);
+  if (op === "list_text") {
+    check(staff && r && r.version === a.rev, "List changed. Please reload.");
+    check(r.photo, "This list has no photo to scan");
+    if (!r.photoScanned && r.note !== "Photo list") r.customerNote = r.note;
+    r.note = str(a.note, 5000);
+    r.allocated = reconcilePreDeducted(s, r.allocated);
+    delete r.allocated;
+    delete r.quote;
+    r.photoScanned = true;
+    r.version++;
+    return {};
+  }
   if (op === "quote" || op === "dismiss") {
     check(r && r.version === a.rev, "List changed. Please reload.");
     if (op === "quote") {
@@ -444,7 +495,10 @@ export function command(
   }
   if (op === "checkout") {
     check(u && !staff);
-    check(!hooks?.suspended, "This store is temporarily suspended from new orders");
+    check(
+      !hooks?.suspended,
+      "This store is temporarily suspended from new orders",
+    );
     check(slots(s).includes(a.slot), "Choose another available pickup time");
     if (a.request) {
       check(
@@ -573,16 +627,67 @@ export function command(
       break;
     }
     case "propose": {
+      if (Array.isArray(a.stockIssues) && a.stockIssues.length > 0) {
+        check(staff && packing && !o.proposal);
+        o.stockProposals ??= [];
+        const added: StockProposal[] = [];
+        for (const issue of a.stockIssues) {
+          const mid = Number(issue?.missingId);
+          const missing = o.lines.find((l) => l.id === mid);
+          check(
+            missing &&
+              !missing.packed &&
+              !o.stockProposals.some((sp) => sp.missingId === mid) &&
+              !added.some((sp) => sp.missingId === mid),
+            "Choose an unpacked item to mark out of stock",
+          );
+          let replacement: Line | undefined;
+          if (issue?.replacement) {
+            const repList = lines(s, [issue.replacement], o);
+            replacement = repList[0];
+          }
+          const issueNote =
+            typeof issue?.note === "string"
+              ? issue.note.trim().slice(0, 140)
+              : "";
+          added.push({
+            id: token().slice(0, 10),
+            missingId: mid,
+            missingName: missing.name,
+            ...(replacement ? { replacement } : {}),
+            ...(issueNote ? { note: issueNote } : {}),
+          });
+        }
+        const combinedProposals = [...o.stockProposals, ...added];
+        const remainingIfAllRemoved = o.lines.filter(
+          (l) => !combinedProposals.some((sp) => sp.missingId === l.id),
+        );
+        const addedReplacements = combinedProposals
+          .map((sp) => sp.replacement)
+          .filter((x): x is Line => Boolean(x));
+        check(
+          bill([...remainingIfAllRemoved, ...addedReplacements]) > 0,
+          "Choose a replacement or cancel the order",
+        );
+        o.stockProposals = combinedProposals;
+        o.by = "Store";
+        const names = added.map((sp) => sp.missingName).join(", ");
+        const firstNote = added.find((sp) => sp.note)?.note;
+        event =
+          (added.length === 1
+            ? `${names} is out of stock`
+            : `${names} are out of stock`) +
+          " · Review separately" +
+          (firstNote ? ` · ${firstNote}` : "");
+        break;
+      }
       const incomingMissing: number[] = Array.isArray(a.unavailables)
         ? a.unavailables.map(Number)
         : a.unavailable !== undefined
           ? [Number(a.unavailable)]
           : [];
       const amendingStore =
-        staff &&
-        o.proposal &&
-        o.by === "Store" &&
-        incomingMissing.length > 0;
+        staff && o.proposal && o.by === "Store" && incomingMissing.length > 0;
       check(packing && (!o.proposal || amendingStore));
       const proposal = lines(s, a.lines, o);
       check(bill(proposal) > 0, "Choose a positive order total");
@@ -599,7 +704,10 @@ export function command(
       if (incomingMissing.length > 0) {
         check(staff);
         const allMissing = Array.from(
-          new Set([...(amendingStore ? unavailableIds(o) : []), ...incomingMissing]),
+          new Set([
+            ...(amendingStore ? unavailableIds(o) : []),
+            ...incomingMissing,
+          ]),
         );
         for (const mid of incomingMissing) {
           const missing = o.lines.find((l) => l.id === mid);
@@ -650,18 +758,13 @@ export function command(
       if (mergedNote) event += " · " + mergedNote;
       break;
     }
-    case "resolve":
-      check(o.proposal);
-      if (a.approve) {
-        check((o.by === "Store") !== staff, "Waiting on the other party");
-        const total = bill(o.proposal);
-        check(total > 0 && total === a.total);
-        event = "Changes approved · New total " + money(total);
+    case "resolve": {
+      const applyTotalUpdate = (nextTotal: number, nextLines: Line[]) => {
+        let msg = "Changes approved · New total " + money(nextTotal);
         if (o.method === "Demo prepaid") {
-          check(total <= o.total || !staff || o.by === "Shopper");
-          if (total < o.total) {
-            const diff = o.total - total;
-            event += " · Demo refund " + money(diff);
+          if (nextTotal < o.total) {
+            const diff = o.total - nextTotal;
+            msg += " · Demo refund " + money(diff);
             hooks?.onLedger?.({
               orderId: o.id,
               kind: "Refund",
@@ -671,9 +774,9 @@ export function command(
               providerRef: "ref_" + o.id + "_" + token().slice(0, 6),
             });
           }
-          if (total > o.total) {
-            const diff = total - o.total;
-            event += " · Demo charge " + money(diff);
+          if (nextTotal > o.total) {
+            const diff = nextTotal - o.total;
+            msg += " · Demo charge " + money(diff);
             hooks?.onLedger?.({
               orderId: o.id,
               kind: "Capture",
@@ -683,11 +786,63 @@ export function command(
               providerRef: "pay_" + o.id + "_" + token().slice(0, 6),
             });
           }
-          o.paid = total;
+          o.paid = nextTotal;
         }
-        o.total = total;
-        o.lines = o.proposal;
+        o.total = nextTotal;
+        o.lines = nextLines;
         o.preDeducted = reconcilePreDeducted(s, o.preDeducted, o.lines);
+        return msg;
+      };
+
+      const targetSp =
+        o.stockProposals?.length && typeof a.proposalId === "string"
+          ? o.stockProposals.find((sp) => sp.id === a.proposalId)
+          : !o.proposal && o.stockProposals?.length === 1
+            ? o.stockProposals[0]
+            : undefined;
+      if (targetSp) {
+        if (a.approve) {
+          check(!staff, "Waiting on the customer");
+          const nextLines = o.lines.filter((l) => l.id !== targetSp.missingId);
+          if (targetSp.replacement) {
+            const existing = nextLines.find(
+              (l) => l.id === targetSp.replacement!.id,
+            );
+            if (existing) existing.qty += targetSp.replacement.qty;
+            else nextLines.push(targetSp.replacement);
+          }
+          const nextTotal = bill(nextLines);
+          check(
+            nextTotal > 0 && nextTotal === a.total,
+            "Choose a replacement or cancel the order",
+          );
+          event =
+            `${targetSp.missingName}: ` +
+            applyTotalUpdate(nextTotal, nextLines);
+        } else {
+          event = staff
+            ? `Withdrew ${targetSp.missingName} change`
+            : `Declined ${targetSp.missingName} change`;
+        }
+        o.stockProposals = o.stockProposals!.filter(
+          (sp) => sp.id !== targetSp.id,
+        );
+        if (!o.stockProposals.length) {
+          delete o.stockProposals;
+          delete o.by;
+        }
+        break;
+      }
+
+      check(o.proposal);
+      if (a.approve) {
+        check((o.by === "Store") !== staff, "Waiting on the other party");
+        const total = bill(o.proposal);
+        check(total > 0 && total === a.total);
+        if (o.method === "Demo prepaid") {
+          check(total <= o.total || !staff || o.by === "Shopper");
+        }
+        event = applyTotalUpdate(total, o.proposal);
       } else
         event =
           (o.by === "Store") === staff
@@ -699,11 +854,13 @@ export function command(
       delete o.proposal;
       delete o.proposalNote;
       break;
+    }
     case "ready":
       check(
         staff &&
           o.status === "Packing" &&
           !o.proposal &&
+          !o.stockProposals?.length &&
           o.lines.every((l) => l.packed),
       );
       o.status = "Ready";
@@ -772,6 +929,7 @@ export function command(
     delete o.by;
     delete o.unavailable;
     delete o.unavailables;
+    delete o.stockProposals;
     delete o.proposal;
   }
   o.version++;

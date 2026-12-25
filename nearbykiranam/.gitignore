@@ -3,6 +3,7 @@ data/
 local-backups/
 dist/
 build/
+public/ocr/
 .env
 *.log
 *.tsbuildinfo

@@ -37,7 +37,10 @@ export function updatesFor(order: Order) {
     message: typeof entry === "string" ? legacy[entry] || entry : entry.message,
   }));
 }
-type Update = ReturnType<typeof updatesFor>[number] & { list?: boolean };
+type Update = ReturnType<typeof updatesFor>[number] & {
+  list?: boolean;
+  ticket?: boolean;
+};
 
 export function OrderSteps({ order }: { order: Order }) {
   const current = stages.indexOf(order.status);
@@ -61,7 +64,7 @@ export function OrderSteps({ order }: { order: Order }) {
 // bring several packing updates in one response.
 export function useOrderUpdates(reading: boolean) {
   const {
-    state: { orders, user, staff, requests },
+    state: { orders, user, staff, requests, tickets = [] },
   } = useApp();
   const feed = useMemo(
     () =>
@@ -86,6 +89,36 @@ export function useOrderUpdates(reading: boolean) {
             : "Your quote is ready to review",
         })),
     [requests, staff],
+  );
+  const ticketEvents = useMemo(
+    () =>
+      tickets
+        .filter((t) =>
+          staff
+            ? !t.merchantHidden &&
+              t.status !== "Disputed" &&
+              !t.disputeReason &&
+              (t.status !== "Resolved" ||
+                t.target !== "Store" ||
+                t.createdByRole === "Admin")
+            : true,
+        )
+        .map((t) => ({
+          ticket: true,
+          id: t.id,
+          key: `tkt-${t.id}-${t.status}-${t.target || "Store"}-${t.updatedAt}`,
+          at: t.updatedAt,
+          cancelled: t.status === "Disputed",
+          message:
+            t.status === "Disputed"
+              ? `Dispute #${t.id} (Admin): ${t.disputeReason || t.subject}`
+              : staff
+                ? t.createdByRole === "Admin"
+                  ? `Admin issue #${t.id}: ${t.subject}`
+                  : `Support ticket #${t.id}: ${t.subject}`
+                : `Support #${t.id}: ${t.status}${t.reply ? " · " + t.reply : ""}`,
+        })),
+    [tickets, staff],
   );
   const previous = useRef<{ user: string; keys: Set<string> } | undefined>(
     undefined,
@@ -114,15 +147,16 @@ export function useOrderUpdates(reading: boolean) {
             )),
       );
       const listChange = lists.find((entry) => !last.keys.has(entry.key));
-      if (latestChange || listChange)
-        setNotification(latestChange || listChange);
+      const ticketChange = ticketEvents.find((entry) => !last.keys.has(entry.key));
+      if (latestChange || listChange || ticketChange)
+        setNotification(latestChange || listChange || ticketChange);
       else
         setNotification((current) => {
           if (!current) return;
           // Retire a prompt once that list or order has advanced.
-          const latestForItem = (current.list ? lists : feed).find(
-            (item) => item.id === current.id,
-          );
+          const latestForItem = (
+            current.ticket ? ticketEvents : current.list ? lists : feed
+          ).find((item) => item.id === current.id);
           return latestForItem?.key === current.key ? current : undefined;
         });
     } else {
@@ -136,9 +170,9 @@ export function useOrderUpdates(reading: boolean) {
     }
     previous.current = {
       user: account,
-      keys: new Set([...feed, ...lists].map((e) => e.key)),
+      keys: new Set([...feed, ...lists, ...ticketEvents].map((e) => e.key)),
     };
-  }, [feed, account, marker, staff, lists, latest]);
+  }, [feed, account, marker, staff, lists, ticketEvents, latest]);
 
   useEffect(() => {
     if (reading && marker && latest) {
@@ -190,7 +224,13 @@ export function LiveUpdate({
     >
       {event.cancelled ? <CircleX size={20} /> : <Bell size={20} />}
       <div className="grow">
-        <small>{event.list ? "Shopping list" : "Order #" + event.id}</small>
+        <small>
+          {event.ticket
+            ? "Support ticket"
+            : event.list
+              ? "Shopping list"
+              : "Order #" + event.id}
+        </small>
         {event.message}
       </div>
       {open && (
@@ -290,8 +330,10 @@ export function ShopDock({
             <b>{headline(order)}</b>
             <small>
               #{order.id} ·{" "}
-              {order.proposalNote
-                ? order.proposalNote
+              {order.proposalNote ||
+              order.stockProposals?.find((sp) => sp.note)?.note
+                ? order.proposalNote ||
+                  order.stockProposals?.find((sp) => sp.note)?.note
                 : order.atStore
                   ? "At the counter"
                   : order.arrival

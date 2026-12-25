@@ -611,6 +611,268 @@ test("Browser shopper denying GPS switches stores while keeping independent cart
     assert.ok(previewBox && previewBox.width <= 80 && previewBox.height <= 80);
     await editDialog4.getByRole("button", { name: /Save/i }).click();
     await photoImg.waitFor();
+
+    // Add Ice cream to inventory and verify shopping-list OCR + fuzzy matching
+    await page.getByRole("button", { name: "Add product" }).click();
+    const addDialog = page.getByRole("dialog");
+    await addDialog.getByLabel("Name").fill("Ice cream");
+    await addDialog.getByLabel(/Unit label/i).fill("1 pack");
+    await addDialog.getByLabel("Price in ₹", { exact: true }).fill("60");
+    await addDialog.getByLabel(/On hand/i).fill("10");
+    await addDialog.getByRole("button", { name: /Save/i }).click();
+    await page.locator(".item").filter({ hasText: "Ice cream" }).waitFor();
+
+    // /api/scan-list preserves clean lines from a tabular list image
+    const listPng = await sharp(
+      Buffer.from(
+        "<svg width='700' height='260' xmlns='http://www.w3.org/2000/svg'><rect width='100%' height='100%' fill='#fff'/><text x='40' y='80' font-size='34' font-family='Arial' fill='#111'>2 Ice Cream   Rs 60</text><text x='40' y='160' font-size='34' font-family='Arial' fill='#111'>1 kg Tomatoes   Rs 36</text></svg>",
+      ),
+    )
+      .png()
+      .toBuffer();
+    const scanListRes = await page.request.post(origin + "/api/scan-list", {
+      data: {
+        image: `data:image/png;base64,${listPng.toString("base64")}`,
+      },
+    });
+    assert.ok(scanListRes.ok());
+    const scanListJson = await scanListRes.json();
+    assert.match(scanListJson.text || "", /cream/i);
+    assert.match(scanListJson.text || "", /tomato/i);
+
+    // Upload list: fuzzy-matches OCR errors ("ce cream", "tomatos") & filters checkbox noise ("౨ ik i")
+    const otpRes = await page.request.post(url + "/api/action", {
+      headers: { "x-neki": "customer" },
+      data: { key: randomUUID(), op: "otp", phone: "9000000077" },
+    });
+    const { code: custOtp } = await otpRes.json();
+    await page.request.post(url + "/api/action", {
+      headers: { "x-neki": "customer" },
+      data: {
+        key: randomUUID(),
+        op: "login",
+        name: "List Tester",
+        phone: "9000000077",
+        code: custOtp,
+      },
+    });
+    await page.goto(url + "/store/" + code);
+    await page.getByRole("button", { name: "Upload list" }).click();
+    const listDialog = page.getByRole("dialog");
+    await listDialog
+      .getByPlaceholder(/2 kg rice/)
+      .fill(
+        "Important\n2 ce cream Rs 60\n1 kg tomatos\nFlour Tortillas\n0.60 each\n3.82 Illb\n2. IS / gal\nGOOD PRICES FOR COMMON ITEMS\nhttp:nwww.vcrtex42. :om Ex :crrcmpl teIgroccry Ii$t.htmI\n@ 2018 LLC\n౨ ik i",
+      );
+    const availBox = listDialog.locator(".list-availability");
+    await availBox
+      .locator(".availability-row.in-stock")
+      .filter({ hasText: "Ice cream" })
+      .waitFor();
+    await availBox
+      .locator(".availability-row.in-stock")
+      .filter({ hasText: "Fresh tomatoes" })
+      .waitFor();
+    assert.equal(await availBox.getByText("Whole wheat atta").count(), 0);
+    assert.equal(await availBox.getByText("0.60 each").count(), 0);
+    assert.equal(await availBox.getByText("3.82 Illb").count(), 0);
+    assert.equal(await availBox.getByText(/vcrtex42/i).count(), 0);
+    assert.equal(await availBox.getByText(/2018 LLC/i).count(), 0);
+    assert.equal(await availBox.getByText("౨ ik i").count(), 0);
+    const overflow = await availBox.evaluate(
+      (el) => el.scrollWidth - el.clientWidth,
+    );
+    assert.ok(overflow <= 2);
+
+    // Realtime ticket creation -> Merchant Tickets tab live push -> Escalate to Admin & Developers
+    const merchPage = await context.newPage();
+    merchPage.setDefaultTimeout(12000);
+    await merchPage.goto(url + "/merchant");
+    await merchPage.getByRole("button", { name: /^Tickets/ }).click();
+
+    await listDialog.getByRole("button", { name: "Close" }).click();
+    await page.goto(url);
+    await page.getByRole("button", { name: "Account" }).click();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: /Help & support/i })
+      .click();
+    const supportDialog = page.getByRole("dialog");
+    await supportDialog
+      .getByPlaceholder(/Missing item/i)
+      .fill("Payment gateway timeout");
+    await supportDialog.locator("textarea").fill("UPI timeout on checkout");
+    await supportDialog
+      .getByRole("button", { name: "Submit support ticket" })
+      .click();
+    await supportDialog.getByText("Payment gateway timeout").waitFor();
+
+    // Wait for realtime SSE arrival on merchant without reload
+    await merchPage
+      .locator(".ticket-card")
+      .filter({ hasText: "Payment gateway timeout" })
+      .waitFor();
+    await merchPage
+      .locator(".ticket-card")
+      .filter({ hasText: "Payment gateway timeout" })
+      .getByRole("button", { name: /Forward to Admin/i })
+      .click();
+    await merchPage
+      .getByText("Sent to Admin", { exact: true })
+      .first()
+      .waitFor();
+
+    // Admin sees forwarded ticket & resolves with live reply
+    const adminPage = await context.newPage();
+    adminPage.setDefaultTimeout(12000);
+    await adminPage.goto(url + "/admin");
+    await adminPage.getByLabel("Password").fill("test-admin");
+    await adminPage
+      .getByRole("button", { name: "Open platform admin" })
+      .click();
+    await adminPage.getByRole("button", { name: /^Support/ }).click();
+    // Store-only tickets should NOT appear in Admin's default Escalated queue
+    await supportDialog
+      .getByPlaceholder(/Missing item/i)
+      .fill("Packing bag request");
+    await supportDialog.locator("textarea").fill("Need extra carry bag");
+    await supportDialog
+      .getByRole("button", { name: "Submit support ticket" })
+      .click();
+    await merchPage
+      .locator(".ticket-card")
+      .filter({ hasText: "Packing bag request" })
+      .waitFor();
+    assert.equal(
+      await adminPage
+        .locator(".ticket-card")
+        .filter({ hasText: "Packing bag request" })
+        .count(),
+      0,
+    );
+    const devCard = adminPage
+      .locator(".ticket-card")
+      .filter({ hasText: "Payment gateway timeout" });
+    await devCard.waitFor();
+    await devCard
+      .getByPlaceholder(/Add reply or admin note/i)
+      .fill("Fixed gateway webhook");
+    await devCard.getByRole("button", { name: "Resolve" }).click();
+
+    // Realtime SSE pushes resolution + reply back to Customer and Merchant
+    await supportDialog.getByText("Fixed gateway webhook").waitFor();
+    await merchPage.getByText("Fixed gateway webhook").waitFor();
+
+    // Customer raises dispute on ticket -> ONLY Admin gets it; Merchant is excluded
+    await supportDialog
+      .getByRole("button", { name: /Not resolved\? Raise dispute/i })
+      .click();
+    await supportDialog
+      .getByPlaceholder(/Why isn't this resolved/i)
+      .fill("UPI debit still not refunded");
+    await supportDialog
+      .getByRole("button", { name: /Raise dispute & notify Admin/i })
+      .click();
+    await supportDialog
+      .locator(".ticket-card.status-disputed")
+      .getByText("Disputed")
+      .waitFor();
+    await adminPage.getByRole("button", { name: /^Disputed/ }).click();
+    const disputeCard = adminPage
+      .locator(".ticket-card.status-disputed")
+      .filter({ hasText: "UPI debit still not refunded" });
+    await disputeCard.waitFor();
+
+    // Merchant must NOT see the customer dispute in the middle
+    assert.equal(
+      await merchPage
+        .locator(".ticket-card")
+        .filter({ hasText: "UPI debit still not refunded" })
+        .count(),
+      0,
+    );
+
+    // Direct Customer <-> Admin conversation on dispute
+    await disputeCard
+      .getByPlaceholder(/Add reply or admin note/i)
+      .fill("Share your UPI transaction ID");
+    await disputeCard.getByRole("button", { name: "Send reply" }).click();
+    await supportDialog.getByText("Share your UPI transaction ID").waitFor();
+    await supportDialog
+      .locator(".ticket-card.status-disputed")
+      .getByPlaceholder(/Message Admin directly/i)
+      .fill("UTR 99887766");
+    await supportDialog
+      .locator(".ticket-card.status-disputed")
+      .getByRole("button", { name: "Send to Admin" })
+      .click();
+    await disputeCard.getByText("UTR 99887766").waitFor();
+    // Still excluded from Merchant
+    assert.equal(
+      await merchPage
+        .locator(".ticket-card")
+        .filter({ hasText: "UTR 99887766" })
+        .count(),
+      0,
+    );
+
+    // Separate Admin -> Merchant issue channel
+    await disputeCard
+      .getByRole("button", { name: /Message Merchant separately/i })
+      .click();
+    const a2mForm = adminPage.locator("#admin-to-merchant-form");
+    await a2mForm
+      .getByPlaceholder(/Verify refund/i)
+      .fill("Check gateway settlement");
+    await a2mForm
+      .getByPlaceholder(/Write clear instructions/i)
+      .fill("Confirm if settlement batch arrived");
+    await a2mForm.getByRole("button", { name: "Send to Merchant" }).click();
+
+    await merchPage.getByRole("button", { name: /^From Admin/ }).click();
+    const merchAdminCard = merchPage
+      .locator(".ticket-card.route-from-admin")
+      .filter({ hasText: "Check gateway settlement" });
+    await merchAdminCard.waitFor();
+    await merchAdminCard
+      .getByPlaceholder(/Write reply back to Admin/i)
+      .fill("Verified settlement batch #42");
+    await merchAdminCard
+      .getByRole("button", { name: "Reply to Admin" })
+      .click();
+    await adminPage
+      .getByRole("button", { name: /^Admin -> Merchant/ })
+      .click();
+    await adminPage
+      .locator(".ticket-card.route-from-admin")
+      .getByText("Verified settlement batch #42")
+      .waitFor();
+
+    // Unresolved normal Store ticket can also be disputed directly to Admin (excluding Merchant)
+    await supportDialog
+      .locator(".ticket-card")
+      .filter({ hasText: "Packing bag request" })
+      .getByRole("button", { name: /Shop didn't resolve\? Raise dispute to Admin/i })
+      .click();
+    await supportDialog
+      .getByPlaceholder(/Why isn't this resolved/i)
+      .fill("No response from store");
+    await supportDialog
+      .getByRole("button", { name: /Raise dispute & notify Admin/i })
+      .click();
+    await adminPage.getByRole("button", { name: /^Disputed/ }).click();
+    await adminPage
+      .locator(".ticket-card.status-disputed")
+      .filter({ hasText: "No response from store" })
+      .waitFor();
+    await merchPage.getByRole("button", { name: "All", exact: true }).click();
+    assert.equal(
+      await merchPage
+        .locator(".ticket-card")
+        .filter({ hasText: "Packing bag request" })
+        .count(),
+      0,
+    );
   } finally {
     await browser?.close();
     srv.kill();

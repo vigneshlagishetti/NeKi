@@ -19,7 +19,7 @@ This builds the site and starts a loopback-only API serving the compiled web ass
 2. The merchant sign-in screen displays the local demo password when the default is active. To change it set NEKI_STAFF_PASSWORD privately in .env and restart. Never reuse a real password here.
 3. Add a product, select a window and choose counter payment or simulated prepaid. Staff accept, pack every line and tap Mark ready. The floating tracker and My account → Order updates show progress. Notifications are in-app.
 4. My orders displays a QR and six-digit PIN immediately after submission. Once Ready, staff scan the QR or enter the PIN on the matching order. Confirm counter receipt if needed, then select Complete pickup. Only hand over a test bag after successful completion. Check history and download the receipt.
-5. Also try a photo or text list. As the shopper types, known catalog names and aliases show current availability. Unknown items are marked for store confirmation. In the merchant Lists tab prepare a quote. The editor shows available stock and disables zero-stock products. Select Open inventory to enter the on-hand count, save it, then return to the list and prepare the quote. The customer can review it under My orders.
+5. Try a typed or photo shopping list. Shoppers can import a .txt/.csv file up to 1 MB; the first 5,000 characters are checked. A photo is scanned locally into editable English/Telugu text, then checked against the selected shop's active catalogue and live stock. The shopper reviews extracted text before sending. In merchant Shopping lists, the quote editor can add matched, available products and leaves unmatched, out-of-stock and unclear loose quantities out of the quote. Staff review the original photo and resolve unmatched lines if needed. Customers approve the quote in My orders.
 6. Try cancelling a submitted order as the customer or an open order as the merchant. Choose a reason or type one and confirm. Check My orders → Cancelled and merchant Queue → Cancelled. The reason and payment outcome remain visible after refresh. Prepaid refunds are simulated. Cancelled orders have no pickup pass.
 7. With both tabs open, use View on an update bubble to jump to an order or grocery list. The shopper can also revisit order events in My account → Order updates. Notifications run inside the app.
 
@@ -40,6 +40,14 @@ This builds the site and starts a loopback-only API serving the compiled web ass
 - Merchant stock is read from saved on-hand inventory. New products start at zero until staff enter a real count. The quote editor shows availability and links to Inventory for zero-stock products.
 - Merchants can edit unit labels when no order holds the product. Use kg for loose goods, with stock counted in grams. Other unit labels such as 100 g, 500 ml or 6 pcs count packaged units. Changing a unit resets its on-hand value so staff can enter a count using the new unit.
 - Startup regression verified with both npm launch commands against an existing server and a duplicate launch in tests/checkout.mjs. server/launch.mjs checks health before building. server/main.ts binds the port before opening PGlite. vite.config.mjs filters only the two browser-only Lucide directive warnings.
+
+## Latest list matching update (2026-12-25)
+
+- Merchant areas are labeled Orders and Shopping lists, with helper text describing catalogue checkout vs custom text/photo requests. Photo requests show extracted text and per-item stock first, with the original photo collapsed below.
+- Before OCR finishes, a typed note such as “25 lbs” is shown as a note only; it is not reported as an unmatched catalogue item. Stock matching starts after photo text has been extracted.
+- English/Telugu OCR is loaded locally only when a shopper scans a photo. The extracted text is editable; exact catalogue/name-alias matches show current stock. The quote editor adds only matched, available items, and leaves unmatched, out-of-stock and unclear loose-goods quantities out until staff review.
+- Older photo requests have a merchant rescan action. The saved OCR text becomes the stock-check input, any earlier customer note stays separately visible, and an older quote is cleared so its products cannot be mistaken for the contents of the photo.
+- `npm run typecheck` and `npm run build` passed. A mobile Chrome smoke check scanned a generated list photo and matched milk, basmati rice and sunflower oil to current stock; OCR assets returned 200 with no browser errors. An isolated API smoke check confirmed an older photo request saves extracted text and advances its revision. The full automated test suite was not rerun.
 
 ## Next work before any live pilot
 

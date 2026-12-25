@@ -25,7 +25,7 @@ stateDiagram-v2
 ### Quote and checkout
 
 1. Each order has one customer, shop and window. Guests can browse. Verify identity before checkout or sending a private list to staff. A public shop code or phone number never grants collection rights.
-2. A photo or unlisted request becomes a staff-prepared quote. Resolve uncertain brands and quantities. Show the full cart and require approval of the current revision.
+2. A typed or photo list becomes a staff-prepared quote. Extract photo text into an editable request and match it against the selected shop's catalogue and available stock. Keep unmatched or unclear items out of the suggested quote until staff resolve them. Show the full cart and require approval of the current revision.
 3. Store money in integer paise, packs in pieces and loose goods in grams. At ₹48/kg, ₹30 buys 625 g at 1 g precision. With 10 g steps, round down to 620 g and show ₹29.76. Round line costs half-up to paise. Reject quantities below minimum.
 4. Atomically validate hours, quote version, slot and stock. Reserve in consistent SKU order with conditional updates. Roll back the whole basket if one line fails. Available equals on-hand less reserved. Walk-in adjustments must respect reservations or flag a discrepancy.
 5. Submit counter orders immediately. For prepaid create a durable checkout ID and time-limited hold. Submit only after verified capture. Expire unpaid holds and free stock and slot once. Late captures go to refund review without reviving expired reservations.
