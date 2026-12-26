@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Camera } from "lucide-react";
-import { Brand, Auth, Photo, Pop, QR, WeightInput, cache, useApp } from "./shared";
+import { Brand, Auth, PasswordStrength, Photo, Pop, QR, WeightInput, cache, useApp } from "./shared";
 import { Requests, Ticket } from "./Orders";
 import { LiveUpdate, useOrderUpdates } from "./Tracking";
 import { evaluateEntry } from "./ListAvailability";
@@ -1014,6 +1014,7 @@ function MerchantTickets({
   const [subject, setSubject] = useState("");
   const [message, setMessage] = useState("");
   const [replies, setReplies] = useState<Record<string, string>>({});
+  const [draftBusy, setDraftBusy] = useState("");
   const tickets = (s.tickets || []).filter(
     (t) =>
       t.status !== "Disputed" && !t.disputeReason && !t.merchantHidden,
@@ -1211,6 +1212,36 @@ function MerchantTickets({
                     >
                       {isFromAdmin ? "Reply to Admin" : "Send reply"}
                     </button>
+                    <button
+                      type="button"
+                      className="outline blue-tint"
+                      disabled={draftBusy === t.id}
+                      onClick={async () => {
+                        setDraftBusy(t.id);
+                        try {
+                          const res = await fetch("/api/ai/ticket-triage", {
+                            method: "POST",
+                            headers: {
+                              "Content-Type": "application/json",
+                              "x-neki": "merchant",
+                            },
+                            body: JSON.stringify({ ticketId: t.id }),
+                          });
+                          const data = await res.json();
+                          if (res.ok && data.draftReply) {
+                            setReplies((prev) => ({
+                              ...prev,
+                              [t.id]: data.draftReply,
+                            }));
+                            notice(`Drafted by ${data.engine}`);
+                          }
+                        } finally {
+                          setDraftBusy("");
+                        }
+                      }}
+                    >
+                      {draftBusy === t.id ? "Drafting..." : "AI Draft"}
+                    </button>
                     {t.status === "Open" && (
                       <button
                         type="button"
@@ -1351,6 +1382,231 @@ function MerchantTickets({
   );
 }
 
+function MerchantSecurityCard() {
+  const { state: s, act, notice } = useApp();
+  const [totpSetup, setTotpSetup] = useState<{ secret: string; uri: string }>();
+  const [code, setCode] = useState("");
+  const [curPw, setCurPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  return (
+    <div className="card stack mfa-card">
+      <div className="row between wrap">
+        <b>Store Corporate Security (Password, 2FA &amp; Sessions)</b>
+        <span className={"inv-badge " + (s.merchantTotpEnabled ? "ok" : "low")}>
+          {s.merchantTotpEnabled ? "2FA Active ✓" : "2FA Off"}
+        </span>
+      </div>
+      <form
+        className="stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          act(
+            {
+              op: "change_password",
+              currentPassword: curPw,
+              newPassword: newPw,
+            },
+            () => {
+              setCurPw("");
+              setNewPw("");
+              notice("Merchant password updated & older sessions signed out!");
+            },
+          );
+        }}
+      >
+        <small>Change your Owner / Staff login password:</small>
+        <div className="row wrap">
+          <input
+            type="password"
+            required
+            placeholder="Current password"
+            value={curPw}
+            onChange={(e) => setCurPw(e.target.value)}
+          />
+          <input
+            type="password"
+            required
+            minLength={8}
+            maxLength={64}
+            placeholder="New strong password"
+            value={newPw}
+            onChange={(e) => setNewPw(e.target.value)}
+          />
+          <button type="submit" className="primary">
+            Update Password
+          </button>
+        </div>
+        <PasswordStrength password={newPw} />
+      </form>
+      {s.merchantTotpEnabled ? (
+        <div className="stack">
+          <small>
+            2FA is active for your account. You can sign in directly using the{" "}
+            <b>2FA Code</b> tab or use it as a 2nd check after your password.
+          </small>
+          <div className="row wrap">
+            <button
+              type="button"
+              className="outline"
+              onClick={() =>
+                act({ op: "disable_totp" }, () => notice("Store 2FA disabled"))
+              }
+            >
+              Disable 2FA
+            </button>
+            <button
+              type="button"
+              className="outline"
+              onClick={() => act({ op: "logout_all" })}
+            >
+              Sign out all store devices
+            </button>
+          </div>
+        </div>
+      ) : totpSetup ? (
+        <form
+          className="stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            act({ op: "confirm_totp", code }, () => {
+              setTotpSetup(undefined);
+              setCode("");
+              notice("Store 2FA activated!");
+            });
+          }}
+        >
+          <div className="row wrap">
+            <QR value={totpSetup.uri} size={140} label="Store 2FA QR" />
+            <div className="stack grow">
+              <small>Scan with Authenticator app or enter secret:</small>
+              <code className="mfa-secret">{totpSetup.secret}</code>
+              <input
+                required
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="6-digit code"
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+              />
+              <div className="row wrap">
+                <button type="submit" className="primary">
+                  Confirm 2FA
+                </button>
+                <button type="button" onClick={() => setTotpSetup(undefined)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        </form>
+      ) : (
+        <div className="row wrap">
+          <button
+            type="button"
+            className="outline blue-tint"
+            onClick={() =>
+              act({ op: "setup_totp" }, (res) => setTotpSetup(res))
+            }
+          >
+            Enable 2FA Authenticator
+          </button>
+          <button
+            type="button"
+            className="outline"
+            onClick={() => act({ op: "logout_all" })}
+          >
+            Sign out all store devices
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MerchantRestockPlanner() {
+  const { state: s, notice } = useApp();
+  const [busy, setBusy] = useState(false);
+  const [plan, setPlan] = useState<{
+    engine: string;
+    summary: string;
+    restock: {
+      productId: number;
+      productName: string;
+      currentStock: string;
+      recommendedAdd: string;
+      priority: string;
+      reason: string;
+    }[];
+  }>();
+  return (
+    <div className="card stack">
+      <div className="row between wrap">
+        <div>
+          <b>AI Restock Planner</b>
+          <small>
+            {" "}
+            · Analyzes low stock and recent sales for {s.store?.name || "your shop"}
+          </small>
+        </div>
+        <button
+          type="button"
+          className="outline blue-tint"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              const res = await fetch("/api/ai/merchant-restock", {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "x-neki": "merchant",
+                },
+                body: JSON.stringify({ store: s.store?.id }),
+              });
+              const data = await res.json();
+              if (!res.ok) throw new Error(data.message || "Could not analyze");
+              setPlan(data);
+            } catch (e: any) {
+              notice(e?.message || "AI restock check failed", true);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          {busy ? "Analyzing stock..." : "Get AI restock plan"}
+        </button>
+      </div>
+      {plan && (
+        <div className="stack">
+          <small>
+            <b>{plan.engine}:</b> {plan.summary}
+          </small>
+          {plan.restock.map((r) => (
+            <div key={r.productId} className="row between wrap">
+              <span>
+                <span
+                  className={
+                    "inv-badge " +
+                    (r.priority === "High"
+                      ? "out"
+                      : r.priority === "Medium"
+                        ? "low"
+                        : "blue-tint")
+                  }
+                >
+                  {r.priority}
+                </span>{" "}
+                <b>{r.productName}</b> ({r.currentStock} left) — {r.reason}
+              </span>
+              <b>Order +{r.recommendedAdd}</b>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Merchant() {
   const { state: s, act, notice } = useApp();
   const { notification, dismiss } = useOrderUpdates(false);
@@ -1482,16 +1738,64 @@ export default function Merchant() {
           <a href={s.store ? "/store/" + storeCode : "/"}>
             {te ? "షాప్ చూడండి ↗" : "Shop view ↗"}
           </a>
+          <a href="/login">Customer login ↗</a>
           {s.staff && (
-            <button onClick={() => act({ op: "logout" })}>
-              {te ? "సైన్ అవుట్" : "Sign out"}
-            </button>
+            <>
+              <span className="pill">
+                {s.staffName || "Staff"} ({s.staffRole || "Owner"})
+              </span>
+              <button
+                className="outline"
+                onClick={() => act({ op: "logout" })}
+              >
+                {te ? "సైన్ అవుట్" : "Lock / Sign out"}
+              </button>
+            </>
           )}
         </div>
       </div>
       {!s.staff ? (
-        <div className="card login">
-          <Auth />
+        <div className="portal-login-grid">
+          <section className="login-welcome merchant-welcome">
+            <div className="welcome-badge">
+              <span className="dot" />
+              <span>STORE PARTNER PORTAL · {storeCode}</span>
+            </div>
+            <h1>
+              Run {storeName}
+              <br />
+              in <em>real time.</em>
+            </h1>
+            <p className="welcome-sub">
+              Accept customer baskets, price handwritten photo lists, scan product barcodes &amp; verify UPI pickups.
+            </p>
+            <div className="welcome-points">
+              <div className="welcome-point">
+                <span className="point-icon">1</span>
+                <div>
+                  <b>Live Order &amp; Packing Queue</b>
+                  <small>Instant alerts for new pickup orders &amp; arrivals</small>
+                </div>
+              </div>
+              <div className="welcome-point">
+                <span className="point-icon">2</span>
+                <div>
+                  <b>Smart Packet Camera Scanner</b>
+                  <small>Scan soap, atta or rice packets directly into stock</small>
+                </div>
+              </div>
+              <div className="welcome-point">
+                <span className="point-icon">3</span>
+                <div>
+                  <b>Direct ₹0-Fee UPI Settlement</b>
+                  <small>Payments go straight to your store UPI &amp; ledger</small>
+                </div>
+              </div>
+            </div>
+          </section>
+          <div className="card login-portal-card">
+            <Auth />
+          </div>
         </div>
       ) : (
         <>
@@ -2099,6 +2403,7 @@ export default function Merchant() {
                 </label>
                 <button className="primary">Save settings</button>
               </form>
+              {role === "Owner" && <MerchantSecurityCard />}
               {role === "Owner" && s.subscription && (
                 <details className="original-list-text">
                   <summary>
@@ -2136,6 +2441,7 @@ export default function Merchant() {
           )}
           {page === "Reports" && (
             <div className="stack">
+              {canManageCatalog && <MerchantRestockPlanner />}
               <div className="card stack">
                 <h2>Today's sales</h2>
                 <strong>Collected {sum()}</strong>

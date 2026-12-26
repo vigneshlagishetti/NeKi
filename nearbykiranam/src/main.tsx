@@ -4,6 +4,7 @@ import {
   Context,
   isAdmin,
   isApply,
+  isLogin,
   merchant,
   State,
   QR,
@@ -16,6 +17,7 @@ import "@fontsource-variable/manrope/index.css";
 import "./style.css";
 
 const Shop = lazy(() => import("./Shop"));
+const CustomerLogin = lazy(() => import("./CustomerLogin"));
 const Merchant = lazy(() => import("./Merchant"));
 const Admin = lazy(() => import("./Admin"));
 
@@ -76,6 +78,11 @@ function App() {
 
   const tag = useRef(""),
     seq = useRef(0),
+    lastRefresh = useRef(0),
+    lastUserActivity = useRef(Date.now()),
+    lastServerTouch = useRef(Date.now()),
+    wasAuthed = useRef(false),
+    intentionalLogout = useRef(false),
     noticeTimer = useRef(0),
     lock = useRef(false);
   const retry = useRef({ body: "", key: "" });
@@ -98,6 +105,7 @@ function App() {
 
   async function refresh(force = false) {
     const id = ++seq.current;
+    lastRefresh.current = Date.now();
     if (force) tag.current = "";
     try {
       const storeQ = storeRef.current
@@ -112,6 +120,20 @@ function App() {
       if (id !== seq.current) return;
       if (!data.unchanged) {
         tag.current = data.tag;
+        const nextAuthed = Boolean(data.user || data.staff || data.admin);
+        if (nextAuthed) {
+          wasAuthed.current = true;
+          intentionalLogout.current = false;
+        } else if (wasAuthed.current) {
+          wasAuthed.current = false;
+          if (!intentionalLogout.current) {
+            notice(
+              "Session expired due to inactivity. Please sign in again.",
+              true,
+            );
+          }
+          intentionalLogout.current = false;
+        }
         set(data);
       }
       O(false);
@@ -125,7 +147,7 @@ function App() {
     setStoreParam(idOrCode);
     if (idOrCode) localStorage.setItem("neki:store", idOrCode);
     else localStorage.removeItem("neki:store");
-    if (!merchant && !isAdmin && !isApply) {
+    if (!merchant && !isAdmin && !isApply && !isLogin) {
       const url = idOrCode ? "/store/" + encodeURIComponent(idOrCode) : "/";
       history.replaceState(null, "", url);
     }
@@ -137,10 +159,19 @@ function App() {
     const params = new URLSearchParams({ role: roleHeader });
     if (storeRef.current) params.set("store", storeRef.current);
     const stream = new EventSource("/api/events?" + params.toString());
-    const update = () => {
+    const onSync = () => {
       if (!document.hidden && !lock.current) refresh();
     };
-    stream.onmessage = update;
+    const update = () => {
+      if (
+        !document.hidden &&
+        !lock.current &&
+        Date.now() - lastRefresh.current >= 800
+      ) {
+        refresh();
+      }
+    };
+    stream.onmessage = onSync;
     stream.onopen = update;
     document.addEventListener("visibilitychange", update);
     const poll = setInterval(() => {
@@ -155,10 +186,19 @@ function App() {
     };
   }, [storeParam]);
 
-  async function act(a: Record<string, unknown>, success?: (r: any) => void) {
+  async function act(
+    a: Record<string, unknown>,
+    success?: (r: any) => void,
+    onError?: (err: any) => void,
+  ) {
     if (lock.current) return;
     lock.current = true;
     B(true);
+    lastUserActivity.current = Date.now();
+    lastServerTouch.current = Date.now();
+    if (a.op === "logout" || a.op === "logout_all") {
+      intentionalLogout.current = true;
+    }
     const body = JSON.stringify(a);
     if (retry.current.body !== body)
       retry.current = { body, key: crypto.randomUUID() };
@@ -174,8 +214,9 @@ function App() {
         signal: AbortSignal.timeout(20000),
       });
       const d = await r.json();
-      if (!r.ok) {
+      if (!r.ok || d?.notRegistered) {
         notice(d.message || "Please try again", true);
+        onError?.(d);
         await refresh();
         return;
       }
@@ -229,11 +270,22 @@ function App() {
   }>();
 
   useEffect(() => {
+    if (location.pathname === "/login") {
+      const q = new URLSearchParams(location.search).get("oauth");
+      if (q === "cancelled") notice("Google sign-in was cancelled", true);
+      else if (q === "failed") notice("Google sign-in failed. Please try again.", true);
+      else if (q === "setup") notice("Google OAuth needs Client ID & Secret configured first.", true);
+    }
     if (location.pathname !== "/auth/callback") return;
-    const params = new URLSearchParams(location.hash.replace(/^#/, ""));
-    const accessToken = params.get("access_token");
+    const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
+    const queryParams = new URLSearchParams(location.search);
+    const accessToken =
+      hashParams.get("access_token") || hashParams.get("google_token");
     if (!accessToken) {
-      history.replaceState(null, "", "/");
+      const errDesc =
+        queryParams.get("error_description") || queryParams.get("error");
+      if (errDesc) notice(errDesc, true);
+      history.replaceState(null, "", "/login");
       return;
     }
     act({ op: "login", authType: "oauth", accessToken }, (res) => {
@@ -250,11 +302,130 @@ function App() {
     });
   }, []);
 
+  const isAuthed = Boolean(state?.user || state?.staff || state?.admin);
+  const idleTimeoutMs = state?.auth?.idleTimeoutMs || 15 * 60 * 1000;
+
+  useEffect(() => {
+    if (!isAuthed) return;
+    lastUserActivity.current = Date.now();
+    lastServerTouch.current = Date.now();
+    const bump = () => {
+      lastUserActivity.current = Date.now();
+    };
+    const evs = ["pointerdown", "keydown", "touchstart", "scroll"];
+    for (const ev of evs) window.addEventListener(ev, bump, { passive: true });
+    const timer = setInterval(() => {
+      const now = Date.now();
+      const idleFor = now - lastUserActivity.current;
+      if (idleFor >= idleTimeoutMs && !lock.current) {
+        clearInterval(timer);
+        intentionalLogout.current = true;
+        act({ op: "logout" }, () => {
+          notice(
+            "Session expired due to inactivity. Please sign in again.",
+            true,
+          );
+        });
+        return;
+      }
+      if (
+        idleFor < 60000 &&
+        now - lastServerTouch.current >= 60000 &&
+        !lock.current
+      ) {
+        lastServerTouch.current = now;
+        fetch("/api/session/touch", {
+          method: "POST",
+          headers: buildHeaders(),
+        })
+          .then((r) => r.json())
+          .then((d) => {
+            if (d && d.active === false) refresh(true);
+          })
+          .catch(() => {});
+      }
+    }, 10000);
+    return () => {
+      clearInterval(timer);
+      for (const ev of evs) window.removeEventListener(ev, bump);
+    };
+  }, [isAuthed, idleTimeoutMs]);
+
+  const requireCustomerLogin =
+    !isApply &&
+    !isAdmin &&
+    !merchant &&
+    Boolean(state && !state.user) &&
+    !oauthPending;
+
+  useEffect(() => {
+    if (
+      requireCustomerLogin &&
+      location.pathname !== "/login" &&
+      location.pathname !== "/signin" &&
+      location.pathname !== "/auth/callback"
+    ) {
+      history.replaceState(null, "", "/login");
+    }
+  }, [requireCustomerLogin]);
+
   const toast = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = toast.current;
     if (msg && el) el.showPopover?.();
   }, [msg, busy]);
+
+  const legal =
+    location.pathname === "/privacy"
+      ? "privacy"
+      : location.pathname === "/terms"
+        ? "terms"
+        : "";
+  if (legal)
+    return (
+      <main className="merchant stack">
+        <div className="row between">
+          <a href="/login">← Back to NeKi</a>
+          <div className="row wrap">
+            <a href="/privacy">Privacy Policy</a>
+            <a href="/terms">Terms of Service</a>
+          </div>
+        </div>
+        <div className="card stack">
+          <h1>
+            {legal === "privacy"
+              ? "NearbyKiranam · Privacy Policy"
+              : "NearbyKiranam · Terms of Service"}
+          </h1>
+          {legal === "privacy" ? (
+            <>
+              <p>
+                NearbyKiranam collects your name, email address, and 10-digit
+                mobile number solely to authenticate your account, verify store
+                pickup passes (QR/PIN), and send order updates.
+              </p>
+              <p>
+                Payments via direct UPI go straight to your selected store&apos;s
+                verified UPI ID. We never sell personal data to third parties.
+                Support contact: lvigneshbunty789@gmail.com.
+              </p>
+            </>
+          ) : (
+            <>
+              <p>
+                NearbyKiranam connects local customers with neighbourhood
+                kiranam shops for in-store pickup. Shoppers verify pickups at
+                the store counter using their order QR code or 6-digit PIN.
+              </p>
+              <p>
+                Misuse, automated brute-force attempts, or unauthorized store
+                access will trigger security lockouts and compliance audits.
+              </p>
+            </>
+          )}
+        </div>
+      </main>
+    );
 
   const family = location.hash.startsWith("#pass=") && location.hash.slice(6);
   if (family)
@@ -303,6 +474,8 @@ function App() {
                 <Admin />
               ) : merchant ? (
                 <Merchant />
+              ) : isLogin || requireCustomerLogin ? (
+                <CustomerLogin />
               ) : (
                 <Shop />
               )}

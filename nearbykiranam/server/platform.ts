@@ -50,6 +50,7 @@ export function toStoreSummary(
     locality: store.locality,
     postalCode: store.postalCode,
     address: store.doc.settings.address,
+    settlementUpi: store.doc.settings.settlementUpi || store.settlementUpi || "",
     status: store.status,
     open: store.doc.settings.open,
     close: store.doc.settings.close,
@@ -155,6 +156,97 @@ export async function writeAudit(
       Date.now(),
     ],
   );
+}
+
+/**
+ * Records a structured Compliance & Security Alert visible to Platform Admins
+ * and optionally forwards critical alerts to COMPLIANCE_WEBHOOK_URL.
+ */
+export async function writeCompliance(
+  db: DbClient,
+  entry: {
+    severity: "critical" | "warning" | "info";
+    category: string;
+    actorRole: string;
+    actorId: string;
+    storeId?: string;
+    title: string;
+    detail: string;
+    ip?: string;
+  },
+) {
+  const id = "CMP" + token().slice(0, 7).toUpperCase();
+  const now = Date.now();
+  const storeId = entry.storeId || "platform";
+  const status = entry.severity === "info" ? "Resolved" : "Open";
+  const cleanIp = entry.ip ? String(entry.ip).trim().slice(0, 64) : "";
+  await db.query(
+    `insert into compliance_alerts(id, severity, category, actor_role, actor_id, store_id, title, detail, ip, status, created_at, resolved_at)
+     values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+    [
+      id,
+      entry.severity,
+      String(entry.category || "auth").trim().slice(0, 32),
+      String(entry.actorRole || "System").trim().slice(0, 32),
+      String(entry.actorId || "unknown").trim().slice(0, 80),
+      storeId,
+      String(entry.title || "Security Event").trim().slice(0, 120),
+      String(entry.detail || "").trim().slice(0, 320),
+      cleanIp,
+      status,
+      now,
+      status === "Resolved" ? now : null,
+    ],
+  );
+  if (entry.severity === "critical") {
+    console.warn(`[COMPLIANCE-ALERT] ${id} [${entry.category}] ${entry.title}: ${entry.detail}`);
+  }
+  const webhook = (process.env.COMPLIANCE_WEBHOOK_URL || "").trim();
+  if (webhook && (entry.severity === "critical" || entry.severity === "warning")) {
+    fetch(webhook, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id,
+        severity: entry.severity,
+        category: entry.category,
+        actorRole: entry.actorRole,
+        actorId: entry.actorId,
+        storeId,
+        title: entry.title,
+        detail: entry.detail,
+        ip: entry.ip || "",
+        createdAt: now,
+      }),
+      signal: AbortSignal.timeout(4000),
+    }).catch(() => {});
+  }
+  return id;
+}
+
+export async function resolveComplianceAlert(
+  db: DbClient,
+  id: string,
+  adminId: string,
+  status: "Acknowledged" | "Resolved",
+  note?: string,
+) {
+  const now = Date.now();
+  const cleanNote = String(note || "").trim().slice(0, 240);
+  await db.query(
+    `update compliance_alerts
+     set status=$2, resolved_by=$3, resolution_note=coalesce(nullif($4,''), resolution_note), resolved_at=$5
+     where id=$1`,
+    [id, status, adminId, cleanNote, status === "Resolved" ? now : null],
+  );
+  await writeAudit(db, {
+    actorRole: "PlatformAdmin",
+    actorId: adminId,
+    storeId: "platform",
+    action: "compliance_" + status.toLowerCase(),
+    target: id,
+    reason: cleanNote || `Marked compliance alert ${status}`,
+  });
 }
 
 export async function approveApplication(
@@ -321,7 +413,7 @@ export async function upsertMember(
   if (existing) {
     if (password) {
       await db.query(
-        "update store_memberships set name=$3, role=$4, active=$5, password_hash=$6 where id=$1 and store_id=$2",
+        "update store_memberships set name=$3, role=$4, active=$5, password_hash=$6, password_custom=true where id=$1 and store_id=$2",
         [existing.id, storeId, name, role, active, hashPassword(password)],
       );
     } else {
@@ -713,6 +805,15 @@ export async function disputeSupportTicket(
     action: "dispute_ticket",
     target: ticketId,
     reason: `Disputed ticket -> ${nextTarget} (Admin only): ${cleanReason}`,
+  });
+  await writeCompliance(db, {
+    severity: "critical",
+    category: "dispute",
+    actorRole: "Customer",
+    actorId: customerPhone,
+    storeId: String(cur.store_id),
+    title: `Customer Dispute Raised (#${ticketId})`,
+    detail: `${cur.subject}: ${cleanReason}`,
   });
   await forwardToDevChannel({
     id: ticketId,

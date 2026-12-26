@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Auth, Brand, Pop, useApp } from "./shared";
+import { Auth, Brand, PasswordStrength, Pop, QR, useApp } from "./shared";
 import { money, time } from "./model";
 
 export default function Admin() {
@@ -7,18 +7,40 @@ export default function Admin() {
   const [tab, setTab] = useState("Applications");
   const [ticketFilter, setTicketFilter] = useState("Escalated");
   const [replies, setReplies] = useState<Record<string, string>>({});
+  const [draftBusy, setDraftBusy] = useState("");
   const [inspected, setInspected] = useState<any>();
   const [reason, setReason] = useState("Support case verification");
   const [merchantStoreId, setMerchantStoreId] = useState("");
   const [merchantSubject, setMerchantSubject] = useState("");
   const [merchantMessage, setMerchantMessage] = useState("");
   const [merchantParentId, setMerchantParentId] = useState("");
+  const [storePwEdit, setStorePwEdit] = useState<Record<string, string>>({});
+  const [adminUser, setAdminUser] = useState("");
+  const [adminName, setAdminName] = useState("");
+  const [adminRolePick, setAdminRolePick] = useState<"Admin" | "SuperAdmin">("Admin");
+  const [adminPw, setAdminPw] = useState("");
+  const [adminActive, setAdminActive] = useState(true);
+  const [totpSetup, setTotpSetup] = useState<{ secret: string; uri: string }>();
+  const [totpCode, setTotpCode] = useState("");
+  const [compFilter, setCompFilter] = useState<
+    "Open" | "critical" | "warning" | "All"
+  >("Open");
+  const [compNotes, setCompNotes] = useState<Record<string, string>>({});
+  const [myCurPw, setMyCurPw] = useState("");
+  const [myNewPw, setMyNewPw] = useState("");
 
   const stores = s.stores || [];
+  const admins = s.admins || [];
   const applications = s.applications || [];
   const tickets = s.tickets || [];
   const audits = s.audits || [];
+  const compliance = s.compliance || [];
+  const lockouts = s.lockouts || [];
   const ledger = s.ledger || [];
+  const openCompliance = compliance.filter((c) => c.status !== "Resolved");
+  const criticalCompliance = openCompliance.filter(
+    (c) => c.severity === "critical",
+  ).length;
   const adminToMerchantTickets = tickets.filter(
     (t) => t.createdByRole === "Admin",
   );
@@ -55,6 +77,29 @@ export default function Admin() {
     seenKeys.current = new Set(keys);
   }, [s.admin, escalatedTickets, notice]);
 
+  const seenCompIds = useRef<Set<string> | undefined>(undefined);
+  useEffect(() => {
+    if (!s.admin) {
+      seenCompIds.current = undefined;
+      return;
+    }
+    if (seenCompIds.current) {
+      const fresh = compliance.find(
+        (c) =>
+          c.status === "Open" &&
+          (c.severity === "critical" || c.severity === "warning") &&
+          !seenCompIds.current!.has(c.id),
+      );
+      if (fresh) {
+        notice(
+          `Compliance ${fresh.severity.toUpperCase()}: ${fresh.title}`,
+          fresh.severity === "critical",
+        );
+      }
+    }
+    seenCompIds.current = new Set(compliance.map((c) => c.id));
+  }, [s.admin, compliance, notice]);
+
   const openTicketsCount = escalatedTickets.filter(
     (t) => t.status !== "Resolved",
   ).length;
@@ -83,6 +128,7 @@ export default function Admin() {
         <Brand />
         <div className="row">
           <a href="/">Stores ↗</a>
+          <a href="/login">Customer login ↗</a>
           <a href="/merchant">Merchant portal ↗</a>
           <a href="/apply">Partner apply ↗</a>
           {s.admin && (
@@ -91,8 +137,47 @@ export default function Admin() {
         </div>
       </div>
       {!s.admin ? (
-        <div className="card login">
-          <Auth />
+        <div className="portal-login-grid">
+          <section className="login-welcome admin-welcome">
+            <div className="welcome-badge">
+              <span className="dot" />
+              <span>PLATFORM OPERATIONS · ADMIN &amp; DEV</span>
+            </div>
+            <h1>
+              NearbyKiranam
+              <br />
+              <em>Control Tower.</em>
+            </h1>
+            <p className="welcome-sub">
+              Monitor real-time security compliance alerts, onboard partner stores, resolve escalated disputes &amp; audit settlements.
+            </p>
+            <div className="welcome-points">
+              <div className="welcome-point">
+                <span className="point-icon">1</span>
+                <div>
+                  <b>Real-Time Compliance Monitor</b>
+                  <small>Instant alerts for lockouts, password resets &amp; anomalies</small>
+                </div>
+              </div>
+              <div className="welcome-point">
+                <span className="point-icon">2</span>
+                <div>
+                  <b>Dispute Arbitration</b>
+                  <small>Handle escalated customer disputes privately</small>
+                </div>
+              </div>
+              <div className="welcome-point">
+                <span className="point-icon">3</span>
+                <div>
+                  <b>Multi-Store &amp; Admin Governance</b>
+                  <small>Approve stores, enforce 2FA &amp; audit ledger events</small>
+                </div>
+              </div>
+            </div>
+          </section>
+          <div className="card login-portal-card">
+            <Auth />
+          </div>
         </div>
       ) : (
         <>
@@ -100,11 +185,29 @@ export default function Admin() {
             <div>
               <h1>NearbyKiranam · Platform Operations</h1>
               <small>
-                Signed in as {s.adminId || "platform-admin"} · Disputes &amp;
-                merchant escalations only (shop tickets stay with each store)
+                Signed in as <b>{s.adminId || "vignesh"}</b> ({s.adminRole || "SuperAdmin"}) · Full access to merchants, admins &amp; disputes
               </small>
             </div>
-            <div className="stat-strip stat-strip-4">
+            <div className="stat-strip stat-strip-5">
+              <button
+                type="button"
+                className={
+                  "stat-tile " +
+                  (criticalCompliance > 0
+                    ? "warn urgent"
+                    : openCompliance.length > 0
+                      ? "tile-indigo urgent"
+                      : "")
+                }
+                onClick={() => setTab("Compliance")}
+              >
+                <strong>{openCompliance.length}</strong>
+                <span>
+                  {criticalCompliance > 0
+                    ? `Compliance (${criticalCompliance} critical)`
+                    : "Compliance alerts"}
+                </span>
+              </button>
               <button
                 type="button"
                 className={
@@ -154,6 +257,8 @@ export default function Admin() {
               "Applications",
               "Stores",
               "Support",
+              "Compliance",
+              "Admins",
               "Settlements",
               "Audit log",
             ].map((t) => (
@@ -164,7 +269,9 @@ export default function Admin() {
               >
                 {t === "Support" && openTicketsCount > 0
                   ? `Support (${openTicketsCount})`
-                  : t}
+                  : t === "Compliance" && openCompliance.length > 0
+                    ? `Compliance (${openCompliance.length})`
+                    : t}
               </button>
             ))}
           </nav>
@@ -251,7 +358,27 @@ export default function Admin() {
                     <small>
                       {st.locality} · {st.postalCode} · {st.address}
                     </small>
-                    <div className="row">
+                    <div className="row wrap">
+                      <button
+                        type="button"
+                        className="primary"
+                        onClick={() =>
+                          act(
+                            {
+                              op: "open_merchant_as_admin",
+                              storeId: st.id,
+                            },
+                            (res) => {
+                              if (res?.url) {
+                                const w = window.open(res.url, "_blank");
+                                if (!w) location.href = res.url;
+                              }
+                            },
+                          )
+                        }
+                      >
+                        Open Merchant Portal ↗
+                      </button>
                       <button
                         className="outline"
                         onClick={() =>
@@ -286,6 +413,42 @@ export default function Admin() {
                         {st.status === "Suspended" ? "Reactivate" : "Suspend"}
                       </button>
                     </div>
+                    <form
+                      className="stack"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const pw = (storePwEdit[st.id] || "").trim();
+                        if (!pw) return;
+                        act(
+                          {
+                            op: "set_merchant_password",
+                            storeId: st.id,
+                            password: pw,
+                          },
+                          () => {
+                            setStorePwEdit((p) => ({ ...p, [st.id]: "" }));
+                            notice(`Updated merchant password for ${st.name}`);
+                          },
+                        );
+                      }}
+                    >
+                      <div className="row wrap">
+                        <input
+                          type="password"
+                          minLength={8}
+                          maxLength={60}
+                          placeholder={`New strong ${st.name} password (8+ chars, A-Z, 0-9, !@#)`}
+                          value={storePwEdit[st.id] || ""}
+                          onChange={(e) =>
+                            setStorePwEdit((p) => ({ ...p, [st.id]: e.target.value }))
+                          }
+                        />
+                        <button type="submit" className="outline blue-tint">
+                          Set store password
+                        </button>
+                      </div>
+                      <PasswordStrength password={storePwEdit[st.id] || ""} />
+                    </form>
                   </div>
                 ))}
               </div>
@@ -537,6 +700,38 @@ export default function Admin() {
                             Send reply
                           </button>
                         )}
+                        {t.status !== "Resolved" && (
+                          <button
+                            type="button"
+                            className="outline blue-tint"
+                            disabled={draftBusy === t.id}
+                            onClick={async () => {
+                              setDraftBusy(t.id);
+                              try {
+                                const res = await fetch("/api/ai/ticket-triage", {
+                                  method: "POST",
+                                  headers: {
+                                    "Content-Type": "application/json",
+                                    "x-neki": "admin",
+                                  },
+                                  body: JSON.stringify({ ticketId: t.id }),
+                                });
+                                const data = await res.json();
+                                if (res.ok && data.draftReply) {
+                                  setReplies((prev) => ({
+                                    ...prev,
+                                    [t.id]: data.draftReply,
+                                  }));
+                                  notice(`Drafted by ${data.engine}`);
+                                }
+                              } finally {
+                                setDraftBusy("");
+                              }
+                            }}
+                          >
+                            {draftBusy === t.id ? "Drafting..." : "AI Draft"}
+                          </button>
+                        )}
                         {t.status === "Open" && (
                           <button
                             className="outline blue-tint"
@@ -689,6 +884,458 @@ export default function Admin() {
             </div>
           )}
 
+          {tab === "Compliance" && (
+            <div className="stack">
+              <div className="row between wrap">
+                <div className="row wrap">
+                  {(["Open", "critical", "warning", "All"] as const).map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      className={compFilter === f ? "primary" : "outline"}
+                      onClick={() => setCompFilter(f)}
+                    >
+                      {f === "Open"
+                        ? `Open (${openCompliance.length})`
+                        : f === "critical"
+                          ? `Critical (${compliance.filter((c) => c.severity === "critical").length})`
+                          : f === "warning"
+                            ? `Warning (${compliance.filter((c) => c.severity === "warning").length})`
+                            : `All (${compliance.length})`}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="outline blue-tint"
+                  onClick={() => {
+                    const csv = [
+                      "id,severity,category,status,actor_role,actor_id,store_id,ip,title,detail,created_iso",
+                      ...compliance.map(
+                        (c) =>
+                          `"${c.id}","${c.severity}","${c.category}","${c.status}","${c.actorRole}","${c.actorId}","${c.storeId}","${c.ip}","${c.title.replace(/"/g, '""')}","${c.detail.replace(/"/g, '""')}","${new Date(c.createdAt).toISOString()}"`,
+                      ),
+                    ].join("\n");
+                    const blob = new Blob([csv], {
+                      type: "text/csv;charset=utf-8",
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement("a");
+                    link.href = url;
+                    link.download = `neki-compliance-${new Date().toISOString().slice(0, 10)}.csv`;
+                    link.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                >
+                  Export Compliance CSV ↗
+                </button>
+              </div>
+
+              {lockouts.length > 0 && (
+                <div className="card stack compliance-card sev-critical">
+                  <b>Active Brute-Force Lockouts ({lockouts.length})</b>
+                  <small>
+                    Accounts locked after 5 wrong login attempts. Unlock only after verifying identity.
+                  </small>
+                  {lockouts.map((l) => (
+                    <div key={l.key} className="row between wrap">
+                      <span>
+                        <b>{l.key}</b> · {l.fails} fails · Unlocks{" "}
+                        {time(l.lockedUntil)}
+                      </span>
+                      <button
+                        type="button"
+                        className="outline"
+                        onClick={() =>
+                          act(
+                            { op: "unlock_account", key: l.key },
+                            () => notice(`Unlocked ${l.key}`),
+                          )
+                        }
+                      >
+                        Unlock account
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="board">
+                {compliance
+                  .filter((c) =>
+                    compFilter === "Open"
+                      ? c.status !== "Resolved"
+                      : compFilter === "All"
+                        ? true
+                        : c.severity === compFilter,
+                  )
+                  .map((c) => (
+                    <div
+                      key={c.id}
+                      className={`card stack compliance-card sev-${c.severity}`}
+                    >
+                      <div className="row between wrap">
+                        <div className="row wrap">
+                          <span className={`inv-badge ${c.severity}`}>
+                            {c.severity.toUpperCase()}
+                          </span>
+                          <span className="pill">{c.category}</span>
+                          <b>{c.title}</b>
+                        </div>
+                        <span className="pill">{c.status}</span>
+                      </div>
+                      <span>{c.detail}</span>
+                      <small>
+                        {time(c.createdAt)} · {c.actorRole} ({c.actorId}) · Store:{" "}
+                        {c.storeId}
+                        {c.ip ? ` · IP: ${c.ip}` : ""}
+                      </small>
+                      {c.resolutionNote && (
+                        <small>
+                          <b>Resolution ({c.resolvedBy}):</b> {c.resolutionNote}
+                        </small>
+                      )}
+                      {c.status !== "Resolved" && (
+                        <div className="stack">
+                          <input
+                            maxLength={200}
+                            placeholder="Optional compliance review note..."
+                            value={compNotes[c.id] || ""}
+                            onChange={(e) =>
+                              setCompNotes((prev) => ({
+                                ...prev,
+                                [c.id]: e.target.value,
+                              }))
+                            }
+                          />
+                          <div className="row wrap">
+                            {c.status === "Open" && (
+                              <button
+                                type="button"
+                                className="outline blue-tint"
+                                onClick={() =>
+                                  act({
+                                    op: "resolve_compliance",
+                                    id: c.id,
+                                    status: "Acknowledged",
+                                    note: compNotes[c.id] || "",
+                                  })
+                                }
+                              >
+                                Acknowledge
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="primary"
+                              onClick={() =>
+                                act(
+                                  {
+                                    op: "resolve_compliance",
+                                    id: c.id,
+                                    status: "Resolved",
+                                    note: compNotes[c.id] || "Reviewed by Admin",
+                                  },
+                                  () =>
+                                    setCompNotes((prev) => ({
+                                      ...prev,
+                                      [c.id]: "",
+                                    })),
+                                )
+                              }
+                            >
+                              Resolve alert
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                {!compliance.filter((c) =>
+                  compFilter === "Open"
+                    ? c.status !== "Resolved"
+                    : compFilter === "All"
+                      ? true
+                      : c.severity === compFilter,
+                ).length && (
+                  <aside>No compliance alerts in this view — all clear.</aside>
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === "Admins" && (
+            <div className="stack">
+              <div className="board">
+                {admins.map((a) => (
+                  <div key={a.id} className="card stack">
+                    <div className="row between wrap">
+                      <b>
+                        {a.name} (@{a.username})
+                      </b>
+                      <div className="row wrap">
+                        <span
+                          className={
+                            "inv-badge " +
+                            (a.role === "SuperAdmin" ? "tile-indigo-pill" : "blue-tint")
+                          }
+                        >
+                          {a.role}
+                        </span>
+                        <span
+                          className={
+                            "inv-badge " + (a.active ? "ok" : "out")
+                          }
+                        >
+                          {a.active ? "Active" : "Disabled"}
+                        </span>
+                      </div>
+                    </div>
+                    <small>Added {time(a.createdAt)}</small>
+                  </div>
+                ))}
+              </div>
+              {s.adminRole === "SuperAdmin" ? (
+                <form
+                  className="card stack"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    act(
+                      {
+                        op: "upsert_admin",
+                        username: adminUser,
+                        name: adminName,
+                        role: adminRolePick,
+                        password: adminPw,
+                        active: adminActive,
+                      },
+                      () => {
+                        setAdminUser("");
+                        setAdminName("");
+                        setAdminPw("");
+                        notice("Admin account saved");
+                      },
+                    );
+                  }}
+                >
+                  <b>Add or update Platform Admin</b>
+                  <small>
+                    Admin credentials stay separate from Store Merchant &amp; Customer accounts.
+                  </small>
+                  <div className="row wrap">
+                    <label className="grow">
+                      Admin ID / Username
+                      <input
+                        required
+                        maxLength={32}
+                        placeholder="e.g. vignesh or ops_admin"
+                        value={adminUser}
+                        onChange={(e) => setAdminUser(e.target.value)}
+                      />
+                    </label>
+                    <label className="grow">
+                      Display name
+                      <input
+                        required
+                        maxLength={60}
+                        placeholder="e.g. Operations Lead"
+                        value={adminName}
+                        onChange={(e) => setAdminName(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                  <div className="row wrap">
+                    <label className="grow">
+                      Role
+                      <select
+                        value={adminRolePick}
+                        onChange={(e) =>
+                          setAdminRolePick(e.target.value as "Admin" | "SuperAdmin")
+                        }
+                      >
+                        <option value="Admin">Admin</option>
+                        <option value="SuperAdmin">SuperAdmin (Owner)</option>
+                      </select>
+                    </label>
+                    <label className="grow">
+                      Corporate Password (8+ chars, A–Z, 0–9, !@#)
+                      <input
+                        type="password"
+                        minLength={8}
+                        maxLength={64}
+                        placeholder="e.g. OpsAdmin@2026"
+                        value={adminPw}
+                        onChange={(e) => setAdminPw(e.target.value)}
+                      />
+                      <PasswordStrength password={adminPw} />
+                    </label>
+                  </div>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={adminActive}
+                      onChange={(e) => setAdminActive(e.target.checked)}
+                    />{" "}
+                    Active
+                  </label>
+                  <button className="primary">Save Admin</button>
+                </form>
+              ) : (
+                <aside>
+                  Only the Platform Owner (SuperAdmin) can create or modify Admin accounts.
+                </aside>
+              )}
+
+              <div className="card stack mfa-card">
+                <b>Change My Admin Password</b>
+                <form
+                  className="stack"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    act(
+                      {
+                        op: "change_password",
+                        currentPassword: myCurPw,
+                        newPassword: myNewPw,
+                      },
+                      () => {
+                        setMyCurPw("");
+                        setMyNewPw("");
+                        notice("Admin password updated & older sessions signed out!");
+                      },
+                    );
+                  }}
+                >
+                  <div className="row wrap">
+                    <input
+                      type="password"
+                      required
+                      placeholder="Current Admin password"
+                      value={myCurPw}
+                      onChange={(e) => setMyCurPw(e.target.value)}
+                    />
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      maxLength={64}
+                      placeholder="New strong Admin password"
+                      value={myNewPw}
+                      onChange={(e) => setMyNewPw(e.target.value)}
+                    />
+                    <button type="submit" className="primary">
+                      Update My Password
+                    </button>
+                  </div>
+                  <PasswordStrength password={myNewPw} />
+                </form>
+              </div>
+
+              <div className="card stack mfa-card">
+                <div className="row between wrap">
+                  <div>
+                    <b>Corporate 2FA Authenticator &amp; Sessions</b>
+                    <small>
+                      {" "}
+                      · Signed in as @{s.adminId}
+                    </small>
+                  </div>
+                  <span className={"inv-badge " + (s.adminTotpEnabled ? "ok" : "low")}>
+                    {s.adminTotpEnabled ? "2FA Active ✓" : "2FA Optional"}
+                  </span>
+                </div>
+                {s.adminTotpEnabled ? (
+                  <div className="row wrap">
+                    <button
+                      type="button"
+                      className="outline"
+                      onClick={() =>
+                        act({ op: "disable_totp" }, () =>
+                          notice("2FA Authenticator disabled"),
+                        )
+                      }
+                    >
+                      Disable 2FA
+                    </button>
+                    <button
+                      type="button"
+                      className="outline"
+                      onClick={() => act({ op: "logout_all" })}
+                    >
+                      Sign out all Admin sessions
+                    </button>
+                  </div>
+                ) : totpSetup ? (
+                  <form
+                    className="stack"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      act(
+                        { op: "confirm_totp", code: totpCode },
+                        () => {
+                          setTotpSetup(undefined);
+                          setTotpCode("");
+                          notice("Corporate 2FA enabled!");
+                        },
+                      );
+                    }}
+                  >
+                    <small>
+                      Scan with Google Authenticator, Microsoft Authenticator, or Authy:
+                    </small>
+                    <div className="row wrap">
+                      <QR value={totpSetup.uri} size={148} label="2FA Authenticator QR" />
+                      <div className="stack grow">
+                        <small>Manual setup key:</small>
+                        <code className="mfa-secret">{totpSetup.secret}</code>
+                        <input
+                          required
+                          inputMode="numeric"
+                          maxLength={6}
+                          placeholder="Enter 6-digit app code"
+                          value={totpCode}
+                          onChange={(e) =>
+                            setTotpCode(e.target.value.replace(/\D/g, ""))
+                          }
+                        />
+                        <div className="row wrap">
+                          <button type="submit" className="primary">
+                            Activate 2FA
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setTotpSetup(undefined)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="row wrap">
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() =>
+                        act({ op: "setup_totp" }, (res) => setTotpSetup(res))
+                      }
+                    >
+                      Enable 2FA Authenticator
+                    </button>
+                    <button
+                      type="button"
+                      className="outline"
+                      onClick={() => act({ op: "logout_all" })}
+                    >
+                      Sign out all Admin sessions
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {tab === "Settlements" && (
             <div className="card stack">
               <h2>Platform settlement ledger</h2>
@@ -722,15 +1369,57 @@ export default function Admin() {
           )}
 
           {tab === "Audit log" && (
-            <div className="card stack">
-              <h2>Audit trail</h2>
-              {audits.map((a) => (
-                <small key={a.id}>
-                  {time(a.createdAt)} · {a.actorRole} ({a.actorId}) ·{" "}
-                  <b>{a.action}</b> on {a.target} ({a.storeId}) — {a.reason}
-                </small>
-              ))}
-              {!audits.length && <aside>No audit events recorded yet.</aside>}
+            <div className="stack">
+              <div className="card stack">
+                <div className="row between wrap">
+                  <div>
+                    <b>Storage &amp; Scheduled DB Maintenance</b>
+                    <small>
+                      {" "}
+                      · Media driver:{" "}
+                      <b>
+                        {s.auth?.storageMode === "r2"
+                          ? "Cloudflare R2 ($0 egress)"
+                          : s.auth?.storageMode === "supabase"
+                            ? "Supabase Storage"
+                            : "Postgres DB Fallback"}
+                      </b>{" "}
+                      · DB: <b>{s.auth?.dbMode || "pglite"}</b>
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() =>
+                      act({ op: "run_maintenance" }, (res) =>
+                        notice(
+                          `Cleaned OTP(${res.expiredOtp}), Sessions(${res.expiredSessions}), Ops(${res.prunedOperations}), Archived(${res.archivedOrders})`,
+                        ),
+                      )
+                    }
+                  >
+                    Run cleanup &amp; archive now
+                  </button>
+                </div>
+                {s.maintenance && (
+                  <small>
+                    Active OTP challenges: <b>{s.maintenance.otpChallenges}</b> ·
+                    Active sessions: <b>{s.maintenance.userSessions}</b> ·
+                    Idempotency ops: <b>{s.maintenance.operations}</b> ·
+                    Archived orders: <b>{s.maintenance.archivedOrders}</b>
+                  </small>
+                )}
+              </div>
+              <div className="card stack">
+                <h2>Audit trail</h2>
+                {audits.map((a) => (
+                  <small key={a.id}>
+                    {time(a.createdAt)} · {a.actorRole} ({a.actorId}) ·{" "}
+                    <b>{a.action}</b> on {a.target} ({a.storeId}) — {a.reason}
+                  </small>
+                ))}
+                {!audits.length && <aside>No audit events recorded yet.</aside>}
+              </div>
             </div>
           )}
         </>

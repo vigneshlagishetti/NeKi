@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
-if (existsSync(".env")) process.loadEnvFile(".env");
+if (!process.env.NEKI_NO_DOTENV && existsSync(".env")) process.loadEnvFile(".env");
 const port = Number(process.env.PORT || 3177);
 const url = "http://127.0.0.1:" + port;
 

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import sharp from "sharp";
 import jsQR from "jsqr";
 const url = "http://127.0.0.1:3196";
@@ -16,6 +16,12 @@ async function start(database = "shop") {
   const server = spawn(process.execPath, ["server/launch.mjs"], {
     env: {
       ...process.env,
+      NEKI_NO_DOTENV: "1",
+      DATABASE_URL: "",
+      SUPABASE_URL: "",
+      SUPABASE_ANON_KEY: "",
+      SUPABASE_SERVICE_ROLE_KEY: "",
+      R2_ACCOUNT_ID: "",
       PORT: "3196",
       NEKI_DATA: join(root, database),
       NEKI_STAFF_PASSWORD: "test-login",
@@ -54,8 +60,21 @@ function client(role = "customer") {
   };
 }
 const login = async (c, phone) => {
+  await fetch(url + "/api/action", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-neki": "customer" },
+    body: JSON.stringify({
+      key: randomUUID(),
+      op: "login",
+      authType: "register",
+      username: "user_" + phone.slice(-4),
+      phone,
+      name: "Test",
+      password: "TestUser@" + phone.slice(-4),
+    }),
+  });
   const { code } = await c.call({ op: "otp", phone });
-  await c.call({ op: "login", name: "Test", phone, code });
+  await c.call({ op: "login", phone, code });
 };
 test("Private lists, concurrent stock reservations, idempotent checkout, counter and demo payments, restart and isolation", async () => {
   let srv = await start();
@@ -64,7 +83,13 @@ test("Private lists, concurrent stock reservations, idempotent checkout, counter
       process.execPath,
       ["server/launch.mjs", "--build"],
       {
-        env: { ...process.env, PORT: "3196", NEKI_DATA: join(root, "shop") },
+        env: {
+          ...process.env,
+          NEKI_NO_DOTENV: "1",
+          DATABASE_URL: "",
+          PORT: "3196",
+          NEKI_DATA: join(root, "shop"),
+        },
         encoding: "utf8",
         timeout: 6000,
       },
@@ -166,6 +191,14 @@ test("Phone shopper and desktop merchant handle pickup, cancellations and missin
     await click(m, "Open dashboard");
     await m.getByText("Merchant workspace", { exact: false }).waitFor();
     await a.goto(url);
+    await click(a, "Create account");
+    await a.locator(".login-portal-card").getByLabel("Full name").fill("Browser pilot");
+    await a.locator(".login-portal-card").getByLabel("Mobile number").fill("9000000014");
+    await a.locator(".login-portal-card").getByLabel(/Username/i).fill("browser_pilot");
+    await a.locator(".login-portal-card").getByLabel("Email address").fill("pilot@example.com");
+    await a.locator(".login-portal-card").getByLabel("Password").fill("PilotPass@2026");
+    await a.locator(".login-portal-card").getByLabel(/Quick PIN/i).fill("2580");
+    await click(a, "Create account");
     await a.getByRole("searchbox").fill("పంచదార");
     await click(a, "Add");
     await click(a, "By amount");
@@ -178,12 +211,6 @@ test("Phone shopper and desktop merchant handle pickup, cancellations and missin
     assert.match(await a.locator(".basket-bubble").innerText(), /₹30/);
     await a.locator(".basket-bubble").click();
     await click(a, "Checkout");
-    await a.getByLabel("Your name").fill("Browser pilot");
-    await a.getByLabel("Mobile number").fill("9000000014");
-    await click(a, "Get demo code");
-    const code = await a.locator("dialog aside strong").innerText();
-    await a.getByLabel("Verification code").fill(code);
-    await click(a, "Verify & continue");
     await a
       .getByLabel("Pickup time", { exact: false })
       .selectOption({ index: 2 });
@@ -542,6 +569,103 @@ test("Phone shopper and desktop merchant handle pickup, cancellations and missin
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();
+    srv.kill();
+    await once(srv, "exit");
+  }
+});
+
+function totpFromSecret(secret) {
+  const b32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0;
+  let val = 0;
+  const raw = [];
+  for (const c of secret) {
+    val = (val << 5) | b32.indexOf(c);
+    bits += 5;
+    if (bits >= 8) {
+      raw.push((val >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  const step = Buffer.alloc(8);
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  const dig = createHmac("sha1", Buffer.from(raw)).update(step).digest();
+  const off = dig[dig.length - 1] & 0x0f;
+  const bin =
+    ((dig[off] & 0x7f) << 24) |
+    ((dig[off + 1] & 0xff) << 16) |
+    ((dig[off + 2] & 0xff) << 8) |
+    (dig[off + 3] & 0xff);
+  return String(bin % 1000000).padStart(6, "0");
+}
+
+test("Customer and merchant 2FA setup, 2-step prompt, and direct 2FA login", async () => {
+  const srv = await start("mfa");
+  try {
+    const cust = client("customer");
+    await cust.call({
+      op: "login",
+      authType: "register",
+      username: "mfa_buyer",
+      phone: "9876500099",
+      name: "MFA Buyer",
+      password: "MfaPassword@1",
+    });
+    const setup = await cust.call({ op: "setup_totp" });
+    assert.ok(setup.secret && setup.uri.startsWith("otpauth://totp/"));
+    const code = totpFromSecret(setup.secret);
+    await cust.call({ op: "confirm_totp", code });
+    const s1 = await cust.state();
+    assert.equal(s1.customerTotpEnabled, true);
+    await cust.call({ op: "logout" });
+
+    // Password login prompts for 2nd-factor 2FA via mfaToken
+    const c2 = client("customer");
+    const step1 = await c2.call({
+      op: "login",
+      authType: "userid",
+      identifier: "mfa_buyer",
+      password: "MfaPassword@1",
+    });
+    assert.equal(step1.totpRequired, true);
+    assert.ok(step1.mfaToken);
+    await c2.call({ op: "login", mfaToken: step1.mfaToken, totpCode: code });
+    assert.equal((await c2.state()).user?.phone, "9876500099");
+    await c2.call({ op: "logout" });
+
+    // Direct 2FA login without password
+    const c3 = client("customer");
+    await c3.call({
+      op: "login",
+      authType: "totp",
+      identifier: "mfa_buyer",
+      totpCode: code,
+    });
+    assert.equal((await c3.state()).user?.phone, "9876500099");
+    await c3.call({ op: "disable_totp" });
+    assert.equal((await c3.state()).customerTotpEnabled, false);
+
+    // Merchant setup + direct 2FA login
+    const merch = client("merchant");
+    await merch.call({ op: "login", password: "test-login" });
+    const mSetup = await merch.call({ op: "setup_totp" });
+    const mCode = totpFromSecret(mSetup.secret);
+    await merch.call({ op: "confirm_totp", code: mCode });
+    assert.equal((await merch.state()).merchantTotpEnabled, true);
+    await merch.call({ op: "logout" });
+
+    const merchDirect = client("merchant");
+    await merchDirect.call({
+      op: "login",
+      authType: "totp",
+      totpCode: mCode,
+    });
+    const mState = await merchDirect.state();
+    assert.equal(mState.staff, true);
+    assert.equal(mState.merchantTotpEnabled, true);
+    await merchDirect.call({ op: "disable_totp" });
+    assert.equal((await merchDirect.state()).merchantTotpEnabled, false);
+  } finally {
     srv.kill();
     await once(srv, "exit");
   }

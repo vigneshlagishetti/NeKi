@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { createDbClient, DbClient } from "./pg-adapter";
-import { hashPassword, verifyPassword } from "./auth";
+import { hashPassword, verifyPassword, verifyTotpCode } from "./auth";
 import {
+  ActiveLockout,
   AuditEntry,
+  ComplianceAlert,
   CustomerProfile,
   InventoryBatch,
   LedgerEntry,
@@ -135,6 +137,22 @@ export async function initDatabase(dataDir: string): Promise<DbClient> {
       reason text not null,
       created_at bigint not null
     );
+    create table if not exists compliance_alerts(
+      id text primary key,
+      severity text not null,
+      category text not null,
+      actor_role text not null,
+      actor_id text not null,
+      store_id text not null default 'platform',
+      title text not null,
+      detail text not null,
+      ip text not null default '',
+      status text not null default 'Open',
+      resolved_by text,
+      resolution_note text,
+      created_at bigint not null,
+      resolved_at bigint
+    );
     create table if not exists payment_ledger(
       id text primary key,
       store_id text not null,
@@ -184,8 +202,18 @@ export async function initDatabase(dataDir: string): Promise<DbClient> {
     create table if not exists user_sessions(
       token text primary key,
       kind text not null,
+      subject text not null default '',
       data jsonb not null,
-      expires bigint not null
+      expires bigint not null,
+      created_at bigint not null default 0
+    );
+    alter table user_sessions add column if not exists subject text not null default '';
+    alter table user_sessions add column if not exists created_at bigint not null default 0;
+    create table if not exists login_lockouts(
+      key text primary key,
+      fails int not null default 0,
+      locked_until bigint not null default 0,
+      last_fail bigint not null default 0
     );
     create table if not exists otp_challenges(
       id text primary key,
@@ -198,20 +226,54 @@ export async function initDatabase(dataDir: string): Promise<DbClient> {
     create table if not exists customer_accounts(
       phone text primary key,
       name text not null,
+      username text unique,
       email text unique,
       password_hash text,
+      pin_hash text,
+      totp_secret text,
       supabase_uid text,
       created_at bigint not null,
       updated_at bigint not null
     );
+    alter table customer_accounts add column if not exists username text unique;
+    alter table customer_accounts add column if not exists pin_hash text;
+    alter table customer_accounts add column if not exists totp_secret text;
+    create table if not exists platform_admins(
+      id text primary key,
+      username text unique not null,
+      name text not null,
+      role text not null default 'Admin',
+      password_hash text not null,
+      totp_secret text,
+      active boolean not null default true,
+      created_at bigint not null
+    );
+    alter table store_memberships add column if not exists totp_secret text;
+    alter table platform_admins add column if not exists totp_secret text;
+    alter table store_memberships add column if not exists password_custom boolean not null default false;
+    alter table platform_admins add column if not exists password_custom boolean not null default false;
+    create table if not exists order_archives(
+      id text primary key,
+      store_id text not null,
+      order_id text not null,
+      customer_phone text not null default '',
+      status text not null,
+      total int not null default 0,
+      paid int not null default 0,
+      created_at bigint not null,
+      archived_at bigint not null,
+      doc jsonb not null
+    );
+    create index if not exists idx_order_archives_store_created on order_archives(store_id, created_at desc);
   `);
 
+  const poojaUpi = (process.env.NEKI_POOJA_UPI || "7997238424@ibl").trim();
   const poojaDoc: Shop = {
     settings: {
       ...seedSettings,
       locality: "Main Road",
       postalCode: "500001",
-      settlementUpi: "pooja.kiranam@upi",
+      settlementUpi: poojaUpi,
       lat: 17.385,
       lng: 78.4867,
     },
@@ -225,12 +287,17 @@ export async function initDatabase(dataDir: string): Promise<DbClient> {
     "select doc from shops where id=$1",
     ["pooja"],
   );
+  const existingUpi = legacy.rows[0]?.doc?.settings?.settlementUpi;
   const initialPooja = legacy.rows[0]?.doc
     ? {
         ...legacy.rows[0].doc,
         settings: {
           ...poojaDoc.settings,
           ...legacy.rows[0].doc.settings,
+          settlementUpi:
+            !existingUpi || existingUpi === "pooja.kiranam@upi"
+              ? poojaUpi
+              : existingUpi,
         },
       }
     : poojaDoc;
@@ -248,11 +315,39 @@ export async function initDatabase(dataDir: string): Promise<DbClient> {
       initialPooja.settings.postalCode || "500001",
       initialPooja.settings.lat ?? 17.385,
       initialPooja.settings.lng ?? 78.4867,
-      initialPooja.settings.settlementUpi || "pooja.kiranam@upi",
+      initialPooja.settings.settlementUpi || poojaUpi,
       now,
       JSON.stringify(initialPooja),
     ],
   );
+  // Migrate any existing local pilot DB row still using the old placeholder UPI ID
+  const curPooja = await db.query<{ settlement_upi: string; doc: Shop }>(
+    "select settlement_upi, doc from stores where id='pooja'",
+  );
+  const curRow = curPooja.rows[0];
+  if (
+    curRow &&
+    (!curRow.settlement_upi ||
+      curRow.settlement_upi === "pooja.kiranam@upi" ||
+      !curRow.doc?.settings?.settlementUpi ||
+      curRow.doc?.settings?.settlementUpi === "pooja.kiranam@upi")
+  ) {
+    const updatedDoc: Shop = {
+      ...curRow.doc,
+      settings: {
+        ...curRow.doc.settings,
+        settlementUpi: poojaUpi,
+      },
+    };
+    await db.query(
+      "update stores set settlement_upi=$1, doc=$2::jsonb where id='pooja'",
+      [poojaUpi, JSON.stringify(updatedDoc)],
+    );
+    await db.query(
+      "update shops set doc=$1::jsonb where id='pooja'",
+      [JSON.stringify(updatedDoc)],
+    );
+  }
   await db.query(
     "insert into shops(id, doc) values($1, $2::jsonb) on conflict do nothing",
     ["pooja", JSON.stringify(initialPooja)],
@@ -267,9 +362,30 @@ export async function initDatabase(dataDir: string): Promise<DbClient> {
   await db.query(
     `insert into store_memberships(id, store_id, phone, name, role, password_hash, active, created_at)
      values($1, 'pooja', '9999999999', 'Pooja Owner', 'Owner', $2, true, $3)
-     on conflict(store_id, phone) do update set password_hash=excluded.password_hash where store_memberships.id='mem_pooja_owner'`,
+     on conflict(store_id, phone) do update set password_hash=excluded.password_hash where store_memberships.id='mem_pooja_owner' and coalesce(store_memberships.password_custom, false)=false`,
     ["mem_pooja_owner", hashPassword(staffPw), now],
   );
+  const primaryAdminId = (process.env.NEKI_ADMIN_ID || "vignesh")
+    .trim()
+    .toLowerCase();
+  const primaryAdminPw = process.env.NEKI_ADMIN_PASSWORD || "neki-admin";
+  await db.query(
+    `insert into platform_admins(id, username, name, role, password_hash, active, created_at)
+     values('adm_primary', $1, 'Platform Owner', 'SuperAdmin', $2, true, $3)
+     on conflict(id) do update set username=excluded.username, password_hash=excluded.password_hash where platform_admins.id='adm_primary' and coalesce(platform_admins.password_custom, false)=false`,
+    [primaryAdminId, hashPassword(primaryAdminPw), now],
+  );
+
+  // One-time corporate security migration: expire legacy pre-hardening sessions cleanly once per database
+  const mig = await db.query<{ id: string }>(
+    `insert into otp_challenges(id, target, channel, code_hash, tries, expires)
+     values('mig:corp_session_reset_v1', 'system', 'migration', 'done', 0, 9999999999999)
+     on conflict(id) do nothing
+     returning id`,
+  );
+  if (mig.rows.length > 0) {
+    await db.query("delete from user_sessions");
+  }
 
   return db;
 }
@@ -319,7 +435,7 @@ export async function saveStoreDoc(db: DbClient, store: StoreRecord) {
       store.lat ?? null,
       store.lng ?? null,
       store.status,
-      store.settlementUpi,
+      store.doc.settings.settlementUpi ?? store.settlementUpi,
       JSON.stringify(store.doc),
     ],
   );
@@ -333,7 +449,7 @@ export async function saveStoreDoc(db: DbClient, store: StoreRecord) {
 
 export async function listMembers(db: DbClient, storeId: string): Promise<StaffMember[]> {
   const res = await db.query(
-    "select id, store_id, phone, name, role, active, created_at from store_memberships where store_id=$1 order by created_at asc",
+    "select id, store_id, phone, name, role, totp_secret, active, created_at from store_memberships where store_id=$1 order by created_at asc",
     [storeId],
   );
   return res.rows.map((r: any) => ({
@@ -342,6 +458,7 @@ export async function listMembers(db: DbClient, storeId: string): Promise<StaffM
     phone: r.phone,
     name: r.name,
     role: r.role as StaffRole,
+    hasTotp: Boolean(r.totp_secret),
     active: r.active,
     createdAt: Number(r.created_at),
   }));
@@ -352,14 +469,14 @@ export async function authenticateStaff(
   storeId: string,
   password: string,
   phone?: string,
-): Promise<StaffMember | undefined> {
+): Promise<(StaffMember & { totpSecret?: string }) | undefined> {
   const res = phone
     ? await db.query(
-        "select id, store_id, phone, name, role, password_hash, active, created_at from store_memberships where store_id=$1 and phone=$2 and active=true limit 1",
+        "select id, store_id, phone, name, role, password_hash, totp_secret, active, created_at from store_memberships where store_id=$1 and phone=$2 and active=true limit 1",
         [storeId, phone],
       )
     : await db.query(
-        "select id, store_id, phone, name, role, password_hash, active, created_at from store_memberships where store_id=$1 and active=true order by created_at asc",
+        "select id, store_id, phone, name, role, password_hash, totp_secret, active, created_at from store_memberships where store_id=$1 and active=true order by created_at asc",
         [storeId],
       );
   const r: any = res.rows.find((row: any) =>
@@ -378,8 +495,53 @@ export async function authenticateStaff(
     phone: r.phone,
     name: r.name,
     role: r.role as StaffRole,
+    hasTotp: Boolean(r.totp_secret),
+    totpSecret: r.totp_secret || undefined,
     active: r.active,
     createdAt: Number(r.created_at),
+  };
+}
+
+export async function authenticateStaffWithTotp(
+  db: DbClient,
+  storeId: string,
+  code: string,
+  phone?: string,
+): Promise<
+  | { status: "ok"; member: StaffMember & { totpSecret?: string } }
+  | { status: "not_enabled" }
+  | { status: "invalid" }
+> {
+  const cleanPhone = String(phone || "").trim();
+  const res = cleanPhone
+    ? await db.query(
+        "select id, store_id, phone, name, role, totp_secret, active, created_at from store_memberships where store_id=$1 and phone=$2 and active=true limit 1",
+        [storeId, cleanPhone],
+      )
+    : await db.query(
+        "select id, store_id, phone, name, role, totp_secret, active, created_at from store_memberships where store_id=$1 and role='Owner' and active=true order by created_at asc",
+        [storeId],
+      );
+  const enrolled = res.rows.filter((row: any) => Boolean(row.totp_secret));
+  if (enrolled.length === 0) return { status: "not_enabled" };
+  const cleanCode = String(code || "").trim();
+  const r: any = enrolled.find((row: any) =>
+    verifyTotpCode(String(row.totp_secret), cleanCode),
+  );
+  if (!r) return { status: "invalid" };
+  return {
+    status: "ok",
+    member: {
+      id: r.id,
+      storeId: r.store_id,
+      phone: r.phone,
+      name: r.name,
+      role: r.role as StaffRole,
+      hasTotp: true,
+      totpSecret: r.totp_secret,
+      active: r.active,
+      createdAt: Number(r.created_at),
+    },
   };
 }
 
@@ -601,6 +763,50 @@ export async function listAudits(db: DbClient, limit = 100): Promise<AuditEntry[
   }));
 }
 
+export async function listComplianceAlerts(
+  db: DbClient,
+  limit = 150,
+): Promise<ComplianceAlert[]> {
+  const res = await db.query(
+    "select * from compliance_alerts order by created_at desc limit $1",
+    [limit],
+  );
+  return res.rows.map((r: any) => ({
+    id: r.id,
+    severity:
+      r.severity === "critical" || r.severity === "warning" ? r.severity : "info",
+    category: r.category,
+    actorRole: r.actor_role,
+    actorId: r.actor_id,
+    storeId: r.store_id || "platform",
+    title: r.title,
+    detail: r.detail,
+    ip: r.ip || "",
+    status:
+      r.status === "Acknowledged" || r.status === "Resolved" ? r.status : "Open",
+    resolvedBy: r.resolved_by ?? undefined,
+    resolutionNote: r.resolution_note ?? undefined,
+    createdAt: Number(r.created_at),
+    resolvedAt: r.resolved_at ? Number(r.resolved_at) : undefined,
+  }));
+}
+
+export async function listActiveLockouts(
+  db: DbClient,
+): Promise<ActiveLockout[]> {
+  const now = Date.now();
+  const res = await db.query(
+    "select key, fails, locked_until, last_fail from login_lockouts where locked_until > $1 order by locked_until desc",
+    [now],
+  );
+  return res.rows.map((r: any) => ({
+    key: r.key,
+    fails: Number(r.fails),
+    lockedUntil: Number(r.locked_until),
+    lastFail: Number(r.last_fail),
+  }));
+}
+
 export async function listRestockAlerts(
   db: DbClient,
   storeId: string,
@@ -616,4 +822,142 @@ export async function listRestockAlerts(
     customerPhone: r.customer_phone,
     notifiedAt: r.notified_at ? Number(r.notified_at) : undefined,
   }));
+}
+
+export type MaintenanceSummary = {
+  expiredOtp: number;
+  expiredSessions: number;
+  expiredLockouts: number;
+  prunedOperations: number;
+  archivedOrders: number;
+  prunedRequests: number;
+  ranAt: number;
+};
+
+/**
+ * Prunes expired OTPs, expired sessions, stale lockouts, old operations keys,
+ * and archives old terminal orders (>30 days by default) from stores.doc into order_archives.
+ */
+export async function runDatabaseMaintenance(
+  db: DbClient,
+  opts?: { opTtlMs?: number; orderArchiveAgeMs?: number },
+): Promise<MaintenanceSummary> {
+  const now = Date.now();
+  const opTtlMs = opts?.opTtlMs ?? 7 * 86400000;
+  const archiveDays = Number(process.env.NEKI_ARCHIVE_DAYS || 30);
+  const archiveMs =
+    opts?.orderArchiveAgeMs ??
+    Math.max(1, Number.isFinite(archiveDays) ? archiveDays : 30) * 86400000;
+
+  const otpRes = await db.query(
+    "delete from otp_challenges where expires < $1 and id not like 'mig:%'",
+    [now],
+  );
+  const sessRes = await db.query(
+    "delete from user_sessions where expires < $1",
+    [now],
+  );
+  const lockRes = await db.query(
+    "delete from login_lockouts where locked_until <= $1 and last_fail < $2",
+    [now, now - 86400000],
+  );
+  const opCutoffIso = new Date(now - opTtlMs).toISOString();
+  const opRes = await db.query("delete from operations where created < $1", [
+    opCutoffIso,
+  ]);
+
+  let archivedOrders = 0;
+  let prunedRequests = 0;
+  const archiveCutoff = now - archiveMs;
+  const stores = await db.query<{ id: string }>("select id from stores");
+  for (const sRow of stores.rows) {
+    await db.transaction(async (tx) => {
+      const lockSql =
+        tx.kind === "postgres"
+          ? "select doc from stores where id=$1 for update"
+          : "select doc from stores where id=$1";
+      const cur = await tx.query<{ doc: Shop }>(lockSql, [sRow.id]);
+      const doc = cur.rows[0]?.doc;
+      if (!doc) return;
+
+      const toArchive = (doc.orders || []).filter(
+        (o) =>
+          ["Collected", "Cancelled", "No-show"].includes(o.status) &&
+          Number(o.created || 0) < archiveCutoff,
+      );
+      const staleReqs = (doc.requests || []).filter(
+        (r: any) => r.closed && Number(r.created || 0) < archiveCutoff,
+      );
+      if (!toArchive.length && !staleReqs.length) return;
+
+      for (const o of toArchive) {
+        const arcId = `${sRow.id}:${o.id}`;
+        await tx.query(
+          `insert into order_archives(id, store_id, order_id, customer_phone, status, total, paid, created_at, archived_at, doc)
+           values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)
+           on conflict(id) do nothing`,
+          [
+            arcId,
+            sRow.id,
+            o.id,
+            o.user?.phone || "",
+            o.status,
+            Number(o.total || 0),
+            Number(o.paid || 0),
+            Number(o.created || 0),
+            now,
+            JSON.stringify(o),
+          ],
+        );
+      }
+
+      const archivedSet = new Set(toArchive.map((o) => o.id));
+      const reqSet = new Set(staleReqs.map((r) => r.id));
+      const nextDoc: Shop = {
+        ...doc,
+        orders: (doc.orders || []).filter((o) => !archivedSet.has(o.id)),
+        requests: (doc.requests || []).filter((r) => !reqSet.has(r.id)),
+      };
+      await tx.query("update stores set doc=$2::jsonb where id=$1", [
+        sRow.id,
+        JSON.stringify(nextDoc),
+      ]);
+      await tx.query("update shops set doc=$2::jsonb where id=$1", [
+        sRow.id,
+        JSON.stringify(nextDoc),
+      ]);
+      archivedOrders += toArchive.length;
+      prunedRequests += staleReqs.length;
+    });
+  }
+
+  return {
+    expiredOtp: otpRes.rowCount || 0,
+    expiredSessions: sessRes.rowCount || 0,
+    expiredLockouts: lockRes.rowCount || 0,
+    prunedOperations: opRes.rowCount || 0,
+    archivedOrders,
+    prunedRequests,
+    ranAt: now,
+  };
+}
+
+export async function listMaintenanceStats(db: DbClient): Promise<{
+  otpChallenges: number;
+  userSessions: number;
+  operations: number;
+  archivedOrders: number;
+}> {
+  const [otp, sess, ops, arc] = await Promise.all([
+    db.query<{ c: any }>("select count(*) as c from otp_challenges where id not like 'mig:%'"),
+    db.query<{ c: any }>("select count(*) as c from user_sessions"),
+    db.query<{ c: any }>("select count(*) as c from operations"),
+    db.query<{ c: any }>("select count(*) as c from order_archives"),
+  ]);
+  return {
+    otpChallenges: Number(otp.rows[0]?.c || 0),
+    userSessions: Number(sess.rows[0]?.c || 0),
+    operations: Number(ops.rows[0]?.c || 0),
+    archivedOrders: Number(arc.rows[0]?.c || 0),
+  };
 }

@@ -18,21 +18,62 @@ import { createHash } from "node:crypto";
 import sharp from "sharp";
 import { StaffRole, StoreStatus, User } from "../src/model";
 import { DbClient } from "./pg-adapter";
-import { deleteMedia, getMedia, putMedia } from "./storage";
 import {
+  deleteMedia,
+  getMedia,
+  getPublicProductPhotoUrl,
+  putMedia,
+} from "./storage";
+import {
+  createRazorpayOrder,
+  getRazorpayKeyId,
+  isRazorpayEnabled,
+  refundRazorpayPayment,
+  verifyRazorpaySignature,
+} from "./payments";
+import {
+  runMerchantRestockAgent,
+  runShopAssistantAgent,
+  runSupportTriageAgent,
+} from "./agents";
+import {
+  assertNotLocked,
+  assertStrongPassword,
+  authenticatePlatformAdmin,
   buildSupabaseGoogleAuthUrl,
+  buildTotpUri,
+  changeAuthenticatedPassword,
+  clearAuthFailure,
+  completeDirectGoogleCallback,
+  completePasswordReset,
   deleteSession,
+  generateTotpSecret,
   getAuthCapabilities,
+  getCustomerTotpSecret,
   getSession,
+  hashPassword,
   issueMobileOtp,
   issueSessionToken,
+  listPlatformAdmins,
+  loginCustomerWithTotp,
+  loginWithIdentifierPassword,
+  loginWithPhonePin,
+  NotRegisteredError,
+  recordAuthFailure,
+  registerCustomerAccount,
   registerOrLoginCustomerPassword,
+  requestPasswordReset,
+  resolveGoogleOAuthStart,
+  resolveOtpUser,
+  revokeSessionsBySubject,
   saveSession,
   sendSupabaseEmailOtp,
   Session,
+  upsertPlatformAdmin,
   verifyMobileOtp,
   verifySupabaseEmailOtp,
   verifySupabaseJwt,
+  verifyTotpCode,
 } from "./auth";
 import {
   backfillPasses,
@@ -45,20 +86,25 @@ import {
 } from "./shop";
 import {
   authenticateStaff,
+  authenticateStaffWithTotp,
   findStore,
   getCustomerProfile,
   getSubscription,
   initDatabase,
+  listActiveLockouts,
   listApplications,
   listAudits,
   listBatches,
+  listComplianceAlerts,
   listLedger,
+  listMaintenanceStats,
   listMembers,
   listRestockAlerts,
   listStores,
   listSupportTickets,
   recordLedger,
   rowToStore,
+  runDatabaseMaintenance,
   saveCustomerProfile,
   saveStoreDoc,
   StoreRecord,
@@ -74,11 +120,14 @@ import {
   discoverStores,
   rejectApplication,
   replySupportTicket,
+  resolveComplianceAlert,
   setStoreStatus,
   toStoreSummary,
   updateSubscription,
   updateSupportTicket,
   upsertMember,
+  writeAudit,
+  writeCompliance,
 } from "./platform";
 import { scanListPhoto, scanProductInput } from "./scanner";
 
@@ -136,7 +185,7 @@ function resolveOrigin(req: Request) {
   return `${proto}://${host}`;
 }
 
-async function identity(req: Request, roleOverride?: string) {
+async function identity(req: Request, roleOverride?: string, touch = false) {
   const roleHeader = String(roleOverride || req.headers["x-neki"] || "customer");
   const mode =
     roleHeader === "admin"
@@ -151,7 +200,7 @@ async function identity(req: Request, roleOverride?: string) {
         ? "neki_staff"
         : "neki_user";
   const key = cookieValue(req, cookie);
-  const session = await getSession(db, key);
+  const session = await getSession(db, key, { touch });
   const valid =
     session && session.expires > Date.now() && session.kind === mode;
   return {
@@ -166,6 +215,7 @@ async function identity(req: Request, roleOverride?: string) {
     staffName: valid ? session.staffName : undefined,
     staffRole: valid ? session.staffRole : undefined,
     adminId: valid ? session.adminId : undefined,
+    adminRole: valid ? session.adminRole : undefined,
   };
 }
 
@@ -252,11 +302,67 @@ class Api {
     };
   }
 
-  @Get("auth/google") googleAuth(@Req() req: Request, @Res() res: Response) {
+  @Get("auth/google") async googleAuth(@Req() req: Request, @Res() res: Response) {
     try {
-      return res.redirect(buildSupabaseGoogleAuthUrl(resolveOrigin(req)));
-    } catch (err: any) {
-      throw new BadRequestException(err?.message || "Google sign-in unavailable");
+      const started = await resolveGoogleOAuthStart(resolveOrigin(req));
+      if (started.mode === "direct" && started.url && started.state) {
+        const isHttps =
+          req.secure || req.headers["x-forwarded-proto"] === "https";
+        res.cookie("neki_oauth_state", started.state, {
+          httpOnly: true,
+          sameSite: "lax",
+          secure: isHttps,
+          maxAge: 600000,
+        });
+        return res.redirect(started.url);
+      }
+      if (started.mode === "supabase" && started.url) {
+        return res.redirect(started.url);
+      }
+      return res.redirect("/login?oauth=setup");
+    } catch {
+      return res.redirect("/login?oauth=setup");
+    }
+  }
+
+  @Get("auth/google/callback") async googleCallback(
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    const savedState = cookieValue(req, "neki_oauth_state");
+    res.clearCookie("neki_oauth_state");
+    if (req.query.error) {
+      return res.redirect("/login?oauth=cancelled");
+    }
+    const reqState = String(req.query.state || "");
+    const code = String(req.query.code || "");
+    if (!savedState || !reqState || savedState !== reqState || !code) {
+      return res.redirect("/login?oauth=failed");
+    }
+    try {
+      const out = await completeDirectGoogleCallback(db, {
+        code,
+        origin: resolveOrigin(req),
+      });
+      if (out.user) {
+        const sid = issueSessionToken();
+        await saveSession(db, sid, {
+          kind: "customer",
+          subject: `customer:${out.user.phone}`,
+          user: out.user,
+          expires: Date.now() + 43200000,
+        });
+        setSessionCookie(req, res, "neki_user", sid);
+        return res.redirect("/");
+      }
+      if (out.pendingToken) {
+        return res.redirect(
+          "/auth/callback#google_token=" + encodeURIComponent(out.pendingToken),
+        );
+      }
+      return res.redirect("/login?oauth=failed");
+    } catch {
+      return res.redirect("/login?oauth=failed");
     }
   }
 
@@ -273,6 +379,85 @@ class Api {
 
   @Post("apply") async apply(@Body() body: any) {
     return applyPartner(db, body);
+  }
+
+  @Post("payments/razorpay/order") async razorpayOrder(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    const id = await identity(req);
+    check(id.mode === "customer" && id.user, "Sign in to pay online");
+    const amountPaise = Number(body?.amountPaise);
+    check(Number.isSafeInteger(amountPaise) && amountPaise >= 100);
+    return createRazorpayOrder(
+      amountPaise,
+      str(body?.receipt || "neki_" + token().slice(0, 8), 40),
+    );
+  }
+
+  @Post("ai/shop-assistant") async aiShopAssistant(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    limit((req.ip || "local") + "ai", 30);
+    const id = await identity(req);
+    const store = await resolveTargetStore(
+      req,
+      body?.store,
+      id.user,
+      id.staff ? id.storeId : undefined,
+    );
+    return runShopAssistantAgent({
+      message: str(body?.message || "", 1500),
+      products: store.doc.products,
+      storeName: store.name,
+    });
+  }
+
+  @Post("ai/merchant-restock") async aiMerchantRestock(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    limit((req.ip || "local") + "ai", 20);
+    const id = await identity(req);
+    check(id.staff && id.storeId, "Staff login required");
+    check(
+      id.staffRole === "Owner" || id.staffRole === "Manager",
+      "Owner or Manager role required",
+    );
+    const store = await resolveTargetStore(req, body?.store, undefined, id.storeId);
+    return runMerchantRestockAgent({
+      products: store.doc.products,
+      orders: store.doc.orders,
+      storeName: store.name,
+    });
+  }
+
+  @Post("ai/ticket-triage") async aiTicketTriage(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    limit((req.ip || "local") + "ai", 30);
+    const id = await identity(req);
+    check(id.admin || (id.staff && id.storeId), "Staff or Admin login required");
+    const ticketId = str(body?.ticketId, 40);
+    const allTickets = await listSupportTickets(
+      db,
+      id.admin ? {} : { storeId: id.storeId, forMerchant: true },
+    );
+    const ticket = allTickets.find((t) => t.id === ticketId);
+    check(ticket, "Ticket not found or restricted");
+    const store = await findStore(db, ticket.storeId);
+    check(store, "Store not found");
+    const linkedOrder = ticket.orderId
+      ? store.doc.orders.find((o) => o.id === ticket.orderId)
+      : undefined;
+    return runSupportTriageAgent({
+      ticket,
+      linkedOrder,
+      actorRole: id.admin ? "Admin" : "Merchant",
+      storeName: store.name,
+    });
   }
 
   @Post("scan-list") async scanList(@Req() req: Request, @Body() body: any) {
@@ -313,8 +498,26 @@ class Api {
     }
   }
 
-  @Get("state") async state(@Req() req: Request) {
-    const id = await identity(req);
+  @Post("session/touch") async sessionTouch(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const id = await identity(req, undefined, true);
+    const valid = Boolean(id.admin || id.staff || id.user);
+    if (!valid && id.key) {
+      res.clearCookie(id.cookie);
+    }
+    return { active: valid };
+  }
+
+  @Get("state") async state(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const id = await identity(req, undefined, false);
+    if (id.key && !id.admin && !id.staff && !id.user) {
+      res.clearCookie(id.cookie);
+    }
     const authCaps = getAuthCapabilities(db.kind);
     if (id.mode === "admin") {
       const tag = fingerprint([revision, "admin", id.admin].join("-"));
@@ -327,20 +530,32 @@ class Api {
           tag,
         };
       }
-      const [stores, applications, tickets, audits, ledger] = await Promise.all([
-        discoverStores(db, { includeAll: true }),
-        listApplications(db),
-        listSupportTickets(db, {}),
-        listAudits(db),
-        listLedger(db),
-      ]);
+      const [stores, applications, tickets, audits, ledger, admins, compliance, lockouts, maintenance] =
+        await Promise.all([
+          discoverStores(db, { includeAll: true }),
+          listApplications(db),
+          listSupportTickets(db, {}),
+          listAudits(db),
+          listLedger(db),
+          listPlatformAdmins(db),
+          listComplianceAlerts(db),
+          listActiveLockouts(db),
+          listMaintenanceStats(db),
+        ]);
+      const selfAdmin = admins.find((x) => x.username === id.adminId);
       return {
         admin: true,
         adminId: id.adminId,
+        adminRole: id.adminRole,
+        adminTotpEnabled: Boolean(selfAdmin?.hasTotp),
+        admins,
         stores,
         applications,
         tickets,
         audits,
+        compliance,
+        lockouts,
+        maintenance,
         ledger,
         statement: computeStatement(ledger),
         defaultAdminPassword: adminPassword === "neki-admin",
@@ -395,6 +610,9 @@ class Api {
         staffRole: id.staffRole,
         staffName: id.staffName,
         memberId: id.memberId,
+        merchantTotpEnabled: Boolean(
+          members.find((m) => m.id === id.memberId)?.hasTotp,
+        ),
         members,
         batches,
         ledger,
@@ -415,12 +633,13 @@ class Api {
     const homeStoreRecord = profile?.homeStoreId
       ? await findStore(db, profile.homeStoreId)
       : undefined;
-    const [restockAlerts, tickets] = id.user
+    const [restockAlerts, tickets, customerTotpSecret] = id.user
       ? await Promise.all([
           listRestockAlerts(db, store.id, id.user.phone),
           listSupportTickets(db, { customerPhone: id.user.phone }),
+          getCustomerTotpSecret(db, id.user.phone),
         ])
-      : [[], []];
+      : [[], [], undefined];
 
     return {
       ...base,
@@ -428,6 +647,7 @@ class Api {
       homeStore: homeStoreRecord ? toStoreSummary(homeStoreRecord) : undefined,
       stores,
       profile,
+      customerTotpEnabled: Boolean(customerTotpSecret),
       restockAlerts: restockAlerts.map((a) => ({
         ...a,
         productName: store.doc.products.find((p) => p.id === a.productId)?.name,
@@ -437,6 +657,10 @@ class Api {
       tickets,
       tag,
       auth: authCaps,
+      payments: {
+        razorpay: isRazorpayEnabled(),
+        razorpayKeyId: getRazorpayKeyId() || undefined,
+      },
       defaultPassword: defaultStaffPassword === "neki-demo",
     };
   }
@@ -479,9 +703,20 @@ class Api {
   ) {
     const productId = Number(productIdRaw);
     check(Number.isSafeInteger(productId) && productId >= 0);
+    const cdnUrl = getPublicProductPhotoUrl(storeId, String(productId));
+    if (cdnUrl) {
+      res.setHeader(
+        "Cache-Control",
+        "public, max-age=86400, stale-while-revalidate=604800",
+      );
+      return res.redirect(302, cdnUrl);
+    }
     const image = await getMedia(db, "product", storeId, String(productId));
     check(image);
-    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.setHeader(
+      "Cache-Control",
+      "public, max-age=86400, stale-while-revalidate=604800",
+    );
     res.type("image/webp").send(image);
   }
 
@@ -530,7 +765,7 @@ class Api {
     @Res({ passthrough: true }) res: Response,
     @Body() a: any,
   ) {
-    const id = await identity(req);
+    const id = await identity(req, undefined, a?.op !== "logout" && a?.op !== "logout_all");
     check(
       a &&
         typeof a.op === "string" &&
@@ -546,16 +781,221 @@ class Api {
       return {};
     }
 
+    if (a.op === "logout_all") {
+      const subject =
+        id.admin && id.adminId
+          ? `admin:${id.adminId}`
+          : id.staff && id.storeId
+            ? `merchant:${id.storeId}`
+            : id.user
+              ? `customer:${id.user.phone}`
+              : "";
+      if (subject) {
+        await revokeSessionsBySubject(db, subject);
+        await writeAudit(db, {
+          actorRole: id.admin ? "PlatformAdmin" : id.staff ? "Merchant" : "Customer",
+          actorId: id.adminId || id.memberId || id.user?.phone || "unknown",
+          storeId: id.storeId || "platform",
+          action: "logout_all_devices",
+          target: subject,
+          reason: "Signed out across all active sessions",
+        });
+        await writeCompliance(db, {
+          severity: "warning",
+          category: "session",
+          actorRole: id.admin ? "PlatformAdmin" : id.staff ? "Merchant" : "Customer",
+          actorId: id.adminId || id.memberId || id.user?.phone || "unknown",
+          storeId: id.storeId || "platform",
+          title: "Global Device Sign-Out",
+          detail: `All active sessions revoked for ${subject}`,
+          ip,
+        });
+        revision++;
+        notifyStore("all");
+      }
+      await deleteSession(db, id.key);
+      res.clearCookie(id.cookie);
+      return {};
+    }
+
+    if (a.op === "request_password_reset") {
+      limit(ip + "pw_reset", 10);
+      const role =
+        id.mode === "admin"
+          ? "admin"
+          : id.mode === "merchant"
+            ? "merchant"
+            : "customer";
+      const targetStore =
+        role === "merchant" ? await resolveTargetStore(req, a.store) : undefined;
+      const out = await requestPasswordReset(db, {
+        role,
+        identifier: a.identifier,
+        storeId: targetStore?.id,
+        phone: a.phone,
+        username: a.username || a.adminId,
+      });
+      await writeCompliance(db, {
+        severity: role === "admin" ? "critical" : role === "merchant" ? "warning" : "info",
+        category: "password_reset",
+        actorRole:
+          role === "admin"
+            ? "PlatformAdmin"
+            : role === "merchant"
+              ? "Merchant"
+              : "Customer",
+        actorId: out.actorId,
+        storeId: out.storeId,
+        title: `${role === "admin" ? "Admin" : role === "merchant" ? "Store" : "Customer"} Password Reset Requested`,
+        detail: `Verification requested via ${out.method.toUpperCase()} (${out.targetLabel})`,
+        ip,
+      });
+      revision++;
+      notifyStore("all");
+      return {
+        resetId: out.resetId,
+        method: out.method,
+        targetLabel: out.targetLabel,
+        ...(out.code ? { code: out.code } : {}),
+      };
+    }
+
+    if (a.op === "reset_password") {
+      limit(ip + "pw_reset_done", 10);
+      const role =
+        id.mode === "admin"
+          ? "admin"
+          : id.mode === "merchant"
+            ? "merchant"
+            : "customer";
+      const targetStore =
+        role === "merchant" ? await resolveTargetStore(req, a.store) : undefined;
+      const done = await completePasswordReset(db, {
+        role,
+        resetId: str(a.resetId, 60),
+        code: str(a.code, 12),
+        newPassword: String(a.newPassword || ""),
+        newPin: a.newPin ? String(a.newPin) : undefined,
+        storeId: targetStore?.id,
+        storeCode: a.storeCode ? str(a.storeCode, 20) : undefined,
+        expectedStoreCode: targetStore?.code,
+        identifier: a.identifier ? str(a.identifier, 80) : undefined,
+        phone: a.phone ? str(a.phone, 15) : undefined,
+        username: a.username || a.adminId,
+      });
+      await writeAudit(db, {
+        actorRole:
+          role === "admin"
+            ? "PlatformAdmin"
+            : role === "merchant"
+              ? "Merchant"
+              : "Customer",
+        actorId: done.actorId,
+        storeId: done.storeId,
+        action: "password_reset_completed",
+        target: done.actorId,
+        reason: `Completed self-service password reset (${done.revokedSessions} sessions revoked)`,
+      });
+      await writeCompliance(db, {
+        severity: role === "admin" ? "critical" : "warning",
+        category: "password_reset",
+        actorRole:
+          role === "admin"
+            ? "PlatformAdmin"
+            : role === "merchant"
+              ? "Merchant"
+              : "Customer",
+        actorId: done.actorId,
+        storeId: done.storeId,
+        title: `${role === "admin" ? "Platform Admin" : role === "merchant" ? "Merchant / Staff" : "Customer"} Password Reset Completed`,
+        detail: `Password reset verified & saved for ${done.actorId}; revoked ${done.revokedSessions} old session(s).`,
+        ip,
+      });
+      res.clearCookie(id.cookie);
+      revision++;
+      notifyStore("all");
+      return { ok: true };
+    }
+
+    if (a.op === "change_password") {
+      check(
+        (id.mode === "admin" && id.admin && id.adminId) ||
+          (id.mode === "merchant" && id.staff && id.memberId && id.storeId) ||
+          (id.mode === "customer" && id.user?.phone),
+        "Please sign in to change your password",
+      );
+      const role = id.admin ? "admin" : id.staff ? "merchant" : "customer";
+      const subjectKey = id.admin
+        ? id.adminId!
+        : id.staff
+          ? id.memberId!
+          : id.user!.phone;
+      const done = await changeAuthenticatedPassword(db, {
+        role,
+        subjectKey,
+        storeId: id.storeId,
+        currentPassword: a.currentPassword ? String(a.currentPassword) : undefined,
+        newPassword: String(a.newPassword || ""),
+        newPin: a.newPin ? String(a.newPin) : undefined,
+      });
+      // Re-issue current device session after revoking all prior sessions
+      const curSession = await getSession(db, id.key);
+      if (curSession) {
+        const freshTok = issueSessionToken();
+        await saveSession(db, freshTok, {
+          ...curSession,
+          expires: Date.now() + 43200000,
+          createdAt: Date.now(),
+        });
+        setSessionCookie(req, res, id.cookie, freshTok);
+      }
+      await writeAudit(db, {
+        actorRole: id.admin ? "PlatformAdmin" : id.staff ? "Merchant" : "Customer",
+        actorId: done.actorId,
+        storeId: done.storeId,
+        action: "password_changed",
+        target: done.actorId,
+        reason: "Updated password cleanly & revoked other sessions",
+      });
+      await writeCompliance(db, {
+        severity: id.admin ? "warning" : "info",
+        category: "password_reset",
+        actorRole: id.admin ? "PlatformAdmin" : id.staff ? "Merchant" : "Customer",
+        actorId: done.actorId,
+        storeId: done.storeId,
+        title: `${id.admin ? "Admin" : id.staff ? "Merchant" : "Customer"} Password Updated`,
+        detail: `Changed password from active dashboard (${done.revokedSessions} previous session(s) cleared).`,
+        ip,
+      });
+      revision++;
+      notifyStore("all");
+      return { ok: true };
+    }
+
     if (a.op === "otp") {
       check(id.mode === "customer");
       limit(ip + "otp", 15);
-      return issueMobileOtp(db, a.phone);
+      try {
+        return await issueMobileOtp(db, a.phone);
+      } catch (err) {
+        if (err instanceof NotRegisteredError) {
+          return { notRegistered: true, message: err.message };
+        }
+        throw err;
+      }
     }
 
     if (a.op === "email_otp") {
       check(id.mode === "customer");
       limit(ip + "email_otp", 15);
-      await sendSupabaseEmailOtp(a.email);
+      try {
+        await sendSupabaseEmailOtp(db, a.email);
+      } catch (err) {
+        if (err instanceof NotRegisteredError) {
+          return { notRegistered: true, message: err.message };
+        }
+        throw err;
+      }
       return { sent: true };
     }
 
@@ -564,64 +1004,395 @@ class Api {
       let sessionData: Session;
       if (id.mode === "admin") {
         limit(ip + "admin_portal", 12);
-        check(adminPassword === a.password, "Wrong platform admin password");
+        const lockKey =
+          "admin:" + String(a.username || a.adminId || "adm_primary").trim().toLowerCase();
+        await assertNotLocked(db, lockKey);
+        const adminAcc = await authenticatePlatformAdmin(
+          db,
+          a.username || a.adminId,
+          String(a.password || ""),
+        );
+        if (!adminAcc) {
+          const fail = await recordAuthFailure(db, lockKey);
+          await writeAudit(db, {
+            actorRole: "PlatformAdmin",
+            actorId: lockKey,
+            storeId: "platform",
+            action: fail.locked ? "security_lockout" : "login_failed",
+            target: lockKey,
+            reason: `Failed admin login (${fail.fails}/5)`,
+          });
+          if (fail.locked || fail.fails >= 3) {
+            await writeCompliance(db, {
+              severity: fail.locked ? "critical" : "warning",
+              category: fail.locked ? "lockout" : "auth",
+              actorRole: "PlatformAdmin",
+              actorId: lockKey,
+              storeId: "platform",
+              title: fail.locked
+                ? "Platform Admin Account Locked"
+                : "Repeated Failed Admin Logins",
+              detail: `${fail.fails}/5 consecutive wrong Admin login attempts${fail.locked ? " — locked for 15 min" : ""}`,
+              ip,
+            });
+            revision++;
+            notifyStore("all");
+          }
+          check(false, "Wrong platform admin ID or password");
+        }
+        if (adminAcc.totpSecret) {
+          if (!a.totpCode) {
+            return { totpRequired: true };
+          }
+          if (!verifyTotpCode(adminAcc.totpSecret, String(a.totpCode))) {
+            await recordAuthFailure(db, lockKey);
+            check(false, "Invalid 2FA authenticator code");
+          }
+        }
+        await clearAuthFailure(db, lockKey);
+        await writeAudit(db, {
+          actorRole: "PlatformAdmin",
+          actorId: adminAcc.username,
+          storeId: "platform",
+          action: "login_success",
+          target: adminAcc.username,
+          reason: adminAcc.totpSecret ? "Admin login with 2FA" : "Admin login",
+        });
         sessionData = {
           kind: "admin",
-          adminId: "platform-admin",
+          subject: `admin:${adminAcc.username}`,
+          adminId: adminAcc.username,
+          adminRole: adminAcc.role,
           expires: Date.now() + 43200000,
         };
       } else if (id.mode === "merchant") {
         limit(ip + "admin", 12);
         const store = await resolveTargetStore(req, a.store);
-        const member = await authenticateStaff(
-          db,
-          store.id,
-          String(a.password || ""),
-          a.phone ? String(a.phone).trim() : undefined,
-        );
-        check(member, "Wrong staff credentials for " + store.name);
-        sessionData = {
-          kind: "merchant",
-          storeId: store.id,
-          memberId: member.id,
-          staffName: member.name,
-          staffRole: member.role,
-          expires: Date.now() + 43200000,
-        };
+        const lockKey =
+          "merchant:" + store.id + ":" + (a.phone ? String(a.phone).trim() : "owner");
+        await assertNotLocked(db, lockKey);
+        if (a.authType === "totp") {
+          const authTotp = await authenticateStaffWithTotp(
+            db,
+            store.id,
+            String(a.totpCode || a.code || ""),
+            a.phone ? String(a.phone).trim() : undefined,
+          );
+          if (authTotp.status === "not_enabled") {
+            check(
+              false,
+              "2FA Authenticator is not enabled on this store account yet. Sign in with Password and enable 2FA in Store Settings.",
+            );
+          }
+          if (authTotp.status !== "ok") {
+            const fail = await recordAuthFailure(db, lockKey);
+            await writeAudit(db, {
+              actorRole: "Merchant",
+              actorId: lockKey,
+              storeId: store.id,
+              action: fail.locked ? "security_lockout" : "login_failed",
+              target: store.code,
+              reason: `Failed merchant 2FA login (${fail.fails}/5)`,
+            });
+            if (fail.locked || fail.fails >= 3) {
+              await writeCompliance(db, {
+                severity: fail.locked ? "critical" : "warning",
+                category: fail.locked ? "lockout" : "auth",
+                actorRole: "Merchant",
+                actorId: lockKey,
+                storeId: store.id,
+                title: fail.locked
+                  ? `Merchant 2FA Locked (${store.code})`
+                  : `Repeated Failed Merchant 2FA (${store.code})`,
+                detail: `${fail.fails}/5 wrong 2FA codes on ${store.name}${fail.locked ? " — locked 15 min" : ""}`,
+                ip,
+              });
+              revision++;
+              notifyStore("all");
+            }
+            check(false, "Invalid 6-digit 2FA Authenticator code");
+          }
+          await clearAuthFailure(db, lockKey);
+          await writeAudit(db, {
+            actorRole: "Merchant",
+            actorId: authTotp.member.id,
+            storeId: store.id,
+            action: "login_success",
+            target: store.code,
+            reason: "Merchant signed in directly with 2FA Authenticator",
+          });
+          sessionData = {
+            kind: "merchant",
+            subject: `merchant:${store.id}`,
+            storeId: store.id,
+            memberId: authTotp.member.id,
+            staffName: authTotp.member.name,
+            staffRole: authTotp.member.role,
+            expires: Date.now() + 43200000,
+          };
+        } else {
+          const member = await authenticateStaff(
+            db,
+            store.id,
+            String(a.password || ""),
+            a.phone ? String(a.phone).trim() : undefined,
+          );
+          if (!member) {
+            const fail = await recordAuthFailure(db, lockKey);
+            await writeAudit(db, {
+              actorRole: "Merchant",
+              actorId: lockKey,
+              storeId: store.id,
+              action: fail.locked ? "security_lockout" : "login_failed",
+              target: store.code,
+              reason: `Failed merchant login (${fail.fails}/5)`,
+            });
+            if (fail.locked || fail.fails >= 3) {
+              await writeCompliance(db, {
+                severity: fail.locked ? "critical" : "warning",
+                category: fail.locked ? "lockout" : "auth",
+                actorRole: "Merchant",
+                actorId: lockKey,
+                storeId: store.id,
+                title: fail.locked
+                  ? `Merchant Account Locked (${store.code})`
+                  : `Repeated Failed Merchant Logins (${store.code})`,
+                detail: `${fail.fails}/5 wrong merchant login attempts on ${store.name}${fail.locked ? " — locked 15 min" : ""}`,
+                ip,
+              });
+              revision++;
+              notifyStore("all");
+            }
+            check(false, "Wrong staff credentials for " + store.name);
+          }
+          if (member.totpSecret) {
+            if (!a.totpCode) {
+              return { totpRequired: true };
+            }
+            if (!verifyTotpCode(member.totpSecret, String(a.totpCode))) {
+              await recordAuthFailure(db, lockKey);
+              check(false, "Invalid 2FA authenticator code");
+            }
+          }
+          await clearAuthFailure(db, lockKey);
+          sessionData = {
+            kind: "merchant",
+            subject: `merchant:${store.id}`,
+            storeId: store.id,
+            memberId: member.id,
+            staffName: member.name,
+            staffRole: member.role,
+            expires: Date.now() + 43200000,
+          };
+        }
       } else {
         limit(ip + "customer_login", 20);
         let person: User;
-        if (a.authType === "password") {
-          person = await registerOrLoginCustomerPassword(db, {
-            phone: a.phone,
-            name: a.name,
-            password: a.password,
-            register: Boolean(a.register),
-          });
-        } else if (a.authType === "email_otp") {
-          person = await verifySupabaseEmailOtp(db, {
-            email: a.email,
-            code: a.code || a.password,
-            phone: a.phone,
-            name: a.name,
-          });
-        } else if (a.authType === "oauth") {
-          const verified = await verifySupabaseJwt(
-            db,
-            String(a.accessToken || ""),
-            a.phone,
-            a.name,
+        if (a.mfaToken) {
+          const chId = str(a.mfaToken, 60);
+          const ch = await db.query<{
+            target: string;
+            code_hash: string;
+            tries: number;
+            expires: any;
+          }>(
+            "select target, code_hash, tries, expires from otp_challenges where id=$1 and channel='customer_mfa'",
+            [chId],
           );
-          if (verified.needsPhone || !verified.user) {
-            return verified;
+          const row = ch.rows[0];
+          check(
+            row && Number(row.expires) > Date.now() && Number(row.tries) < 5,
+            "2FA session expired. Please sign in again.",
+          );
+          const custTotp = await getCustomerTotpSecret(db, row.target);
+          check(custTotp, "2FA Authenticator not active on this account");
+          if (!verifyTotpCode(custTotp, String(a.totpCode || a.code || ""))) {
+            await db.query("update otp_challenges set tries=tries+1 where id=$1", [
+              chId,
+            ]);
+            check(false, "Invalid 6-digit 2FA Authenticator code");
           }
-          person = verified.user;
+          await db.query("delete from otp_challenges where id=$1", [chId]);
+          person = { phone: row.target, name: row.code_hash || "Customer" };
+        } else if (a.authType === "totp") {
+          const ident = String(a.identifier || a.phone || "")
+            .trim()
+            .toLowerCase();
+          const lockKey = "cust_totp:" + ident;
+          await assertNotLocked(db, lockKey);
+          try {
+            person = await loginCustomerWithTotp(db, {
+              identifier: String(a.identifier || a.phone || ""),
+              code: String(a.totpCode || a.code || ""),
+            });
+            await clearAuthFailure(db, lockKey);
+            await writeAudit(db, {
+              actorRole: "Customer",
+              actorId: person.phone,
+              storeId: "platform",
+              action: "login_success",
+              target: person.phone,
+              reason: "Customer signed in directly with 2FA Authenticator",
+            });
+          } catch (err) {
+            if (err instanceof NotRegisteredError) {
+              return { notRegistered: true, message: err.message };
+            }
+            const fail = await recordAuthFailure(db, lockKey);
+            if (fail.locked || fail.fails >= 3) {
+              await writeCompliance(db, {
+                severity: fail.locked ? "critical" : "warning",
+                category: fail.locked ? "lockout" : "auth",
+                actorRole: "Customer",
+                actorId: lockKey,
+                title: fail.locked
+                  ? "Customer 2FA Locked"
+                  : "Repeated Wrong Customer 2FA",
+                detail: `${fail.fails}/5 failed 2FA login attempts for ${lockKey}`,
+                ip,
+              });
+              revision++;
+              notifyStore("all");
+            }
+            throw err;
+          }
         } else {
-          await verifyMobileOtp(db, a.phone, a.code);
-          person = { phone: a.phone, name: str(a.name, 60) };
+          if (a.authType === "register") {
+            person = await registerCustomerAccount(db, {
+              username: a.username,
+              email: a.email,
+              phone: a.phone,
+              name: a.name,
+              password: a.password,
+              pin: a.pin,
+            });
+          } else if (a.authType === "userid") {
+            const lockKey = "cust:" + String(a.identifier || "").trim().toLowerCase();
+            await assertNotLocked(db, lockKey);
+            try {
+              person = await loginWithIdentifierPassword(db, {
+                identifier: a.identifier,
+                password: a.password,
+              });
+              await clearAuthFailure(db, lockKey);
+            } catch (err) {
+              if (err instanceof NotRegisteredError) {
+                return { notRegistered: true, message: err.message };
+              }
+              const fail = await recordAuthFailure(db, lockKey);
+              if (fail.locked || fail.fails >= 3) {
+                await writeCompliance(db, {
+                  severity: fail.locked ? "critical" : "warning",
+                  category: fail.locked ? "lockout" : "auth",
+                  actorRole: "Customer",
+                  actorId: lockKey,
+                  title: fail.locked
+                    ? "Customer Account Locked"
+                    : "Repeated Failed Customer Logins",
+                  detail: `${fail.fails}/5 wrong login attempts for ${lockKey}`,
+                  ip,
+                });
+                revision++;
+                notifyStore("all");
+              }
+              throw err;
+            }
+          } else if (a.authType === "pin") {
+            const lockKey = "pin:" + String(a.phone || "").trim();
+            await assertNotLocked(db, lockKey);
+            try {
+              person = await loginWithPhonePin(db, {
+                phone: a.phone,
+                pin: a.pin || a.password,
+              });
+              await clearAuthFailure(db, lockKey);
+            } catch (err) {
+              if (err instanceof NotRegisteredError) {
+                return { notRegistered: true, message: err.message };
+              }
+              const fail = await recordAuthFailure(db, lockKey);
+              if (fail.locked || fail.fails >= 3) {
+                await writeCompliance(db, {
+                  severity: fail.locked ? "critical" : "warning",
+                  category: fail.locked ? "lockout" : "auth",
+                  actorRole: "Customer",
+                  actorId: lockKey,
+                  title: fail.locked ? "Customer PIN Locked" : "Repeated Wrong Customer PIN",
+                  detail: `${fail.fails}/5 wrong PIN attempts for ${lockKey}`,
+                  ip,
+                });
+                revision++;
+                notifyStore("all");
+              }
+              throw err;
+            }
+          } else if (a.authType === "password") {
+            const lockKey = "cust:" + String(a.phone || "").trim();
+            await assertNotLocked(db, lockKey);
+            try {
+              person = await registerOrLoginCustomerPassword(db, {
+                phone: a.phone,
+                name: a.name,
+                password: a.password,
+                register: Boolean(a.register),
+              });
+              await clearAuthFailure(db, lockKey);
+            } catch (err) {
+              await recordAuthFailure(db, lockKey);
+              throw err;
+            }
+          } else if (a.authType === "email_otp") {
+            person = await verifySupabaseEmailOtp(db, {
+              email: a.email,
+              code: a.code || a.password,
+              phone: a.phone,
+              name: a.name,
+            });
+          } else if (a.authType === "oauth") {
+            const verified = await verifySupabaseJwt(
+              db,
+              String(a.accessToken || ""),
+              a.phone,
+              a.name,
+            );
+            if (verified.needsPhone || !verified.user) {
+              return verified;
+            }
+            person = verified.user;
+          } else {
+            await verifyMobileOtp(db, a.phone, a.code);
+            try {
+              person = await resolveOtpUser(db, a.phone, a.name);
+            } catch (err) {
+              if (err instanceof NotRegisteredError) {
+                return { notRegistered: true, message: err.message };
+              }
+              throw err;
+            }
+          }
+          if (a.authType !== "register") {
+            const custTotp = await getCustomerTotpSecret(db, person.phone);
+            if (custTotp) {
+              if (a.totpCode) {
+                check(
+                  verifyTotpCode(custTotp, String(a.totpCode)),
+                  "Invalid 6-digit 2FA Authenticator code",
+                );
+              } else {
+                const mfaToken = "mfa_" + token();
+                await db.query(
+                  `insert into otp_challenges(id, target, channel, code_hash, tries, expires)
+                   values($1,$2,'customer_mfa',$3,0,$4)`,
+                  [mfaToken, person.phone, person.name || "Customer", Date.now() + 180000],
+                );
+                return { totpRequired: true, mfaToken };
+              }
+            }
+          }
         }
         sessionData = {
           kind: "customer",
+          subject: `customer:${person.phone}`,
           user: person,
           expires: Date.now() + 43200000,
         };
@@ -691,6 +1462,182 @@ class Api {
           str(a.action, 30),
           a.planName,
         );
+      } else if (a.op === "open_merchant_as_admin") {
+        const targetStore = await findStore(db, str(a.storeId, 40));
+        check(targetStore, "Store not found");
+        const merchToken = issueSessionToken();
+        await saveSession(db, merchToken, {
+          kind: "merchant",
+          storeId: targetStore.id,
+          memberId: "admin:" + id.adminId,
+          staffName: `${id.adminId || "Admin"} (Platform Admin)`,
+          staffRole: "Owner",
+          expires: Date.now() + 43200000,
+        });
+        setSessionCookie(req, res, "neki_staff", merchToken);
+        await writeAudit(db, {
+          actorRole: "PlatformAdmin",
+          actorId: id.adminId!,
+          storeId: targetStore.id,
+          action: "admin_open_merchant",
+          target: targetStore.code,
+          reason: str(a.reason || "Platform admin opened merchant workspace", 150),
+        });
+        result = { url: "/merchant?store=" + targetStore.code };
+      } else if (a.op === "set_merchant_password") {
+        const targetStore = await findStore(db, str(a.storeId, 40));
+        check(targetStore, "Store not found");
+        const pw = str(a.password, 60);
+        assertStrongPassword(pw, "Store password");
+        check(
+          pw !== adminPassword,
+          "Store password must be different from Platform Admin password",
+        );
+        const ownerRows = await db.query<{ id: string }>(
+          "select id from store_memberships where store_id=$1 and role='Owner' and active=true order by created_at asc limit 1",
+          [targetStore.id],
+        );
+        check(ownerRows.rows[0], "Store owner account not found");
+        await db.query(
+          "update store_memberships set password_hash=$2, password_custom=true where id=$1",
+          [ownerRows.rows[0].id, hashPassword(pw)],
+        );
+        await clearAuthFailure(db, `merchant:${targetStore.id}:owner`);
+        await revokeSessionsBySubject(db, `merchant:${targetStore.id}`);
+        await writeAudit(db, {
+          actorRole: "PlatformAdmin",
+          actorId: id.adminId!,
+          storeId: targetStore.id,
+          action: "admin_reset_merchant_password",
+          target: targetStore.code,
+          reason: "Reset merchant owner password cleanly",
+        });
+        await writeCompliance(db, {
+          severity: "warning",
+          category: "password_reset",
+          actorRole: "PlatformAdmin",
+          actorId: id.adminId!,
+          storeId: targetStore.id,
+          title: `Admin Reset Store Password (${targetStore.code})`,
+          detail: `SuperAdmin @${id.adminId} reset Owner password & revoked store sessions`,
+          ip,
+        });
+        result = { ok: true };
+      } else if (a.op === "resolve_compliance") {
+        await resolveComplianceAlert(
+          db,
+          str(a.id, 40),
+          id.adminId!,
+          a.status === "Acknowledged" ? "Acknowledged" : "Resolved",
+          String(a.note || "").trim().slice(0, 240) || undefined,
+        );
+        result = { ok: true };
+      } else if (a.op === "unlock_account") {
+        const key = str(a.key, 120);
+        await clearAuthFailure(db, key);
+        await writeAudit(db, {
+          actorRole: "PlatformAdmin",
+          actorId: id.adminId!,
+          storeId: "platform",
+          action: "unlock_account",
+          target: key,
+          reason: "Cleared brute-force login lockout",
+        });
+        await writeCompliance(db, {
+          severity: "info",
+          category: "lockout",
+          actorRole: "PlatformAdmin",
+          actorId: id.adminId!,
+          title: "Lockout Cleared by Admin",
+          detail: `Admin @${id.adminId} unlocked ${key}`,
+          ip,
+        });
+        result = { ok: true };
+      } else if (a.op === "upsert_admin") {
+        result = await upsertPlatformAdmin(db, id.adminRole, a);
+        await writeAudit(db, {
+          actorRole: "PlatformAdmin",
+          actorId: id.adminId!,
+          storeId: "platform",
+          action: "upsert_admin",
+          target: str(a.username, 40),
+          reason: `Updated ${a.role || "Admin"} account`,
+        });
+      } else if (a.op === "setup_totp") {
+        const secret = generateTotpSecret();
+        await db.query(
+          `insert into otp_challenges(id, target, channel, code_hash, tries, expires)
+           values($1,$2,'totp_setup',$3,0,$4)
+           on conflict(id) do update set code_hash=excluded.code_hash, tries=0, expires=excluded.expires`,
+          ["totp:admin:" + id.adminId, id.adminId, secret, Date.now() + 600000],
+        );
+        result = {
+          secret,
+          uri: buildTotpUri(`Admin-${id.adminId}`, secret),
+        };
+      } else if (a.op === "confirm_totp") {
+        const chId = "totp:admin:" + id.adminId;
+        const ch = await db.query<{ code_hash: string; expires: any }>(
+          "select code_hash, expires from otp_challenges where id=$1",
+          [chId],
+        );
+        const pending = ch.rows[0];
+        check(
+          pending && Number(pending.expires) > Date.now(),
+          "2FA setup expired. Click Enable 2FA again.",
+        );
+        check(
+          verifyTotpCode(pending.code_hash, String(a.code || "")),
+          "Invalid 6-digit authenticator code",
+        );
+        await db.query(
+          "update platform_admins set totp_secret=$2 where username=$1",
+          [id.adminId, pending.code_hash],
+        );
+        await db.query("delete from otp_challenges where id=$1", [chId]);
+        await writeAudit(db, {
+          actorRole: "PlatformAdmin",
+          actorId: id.adminId!,
+          storeId: "platform",
+          action: "mfa_enabled",
+          target: id.adminId!,
+          reason: "Enabled TOTP 2FA on Admin account",
+        });
+        result = { enabled: true };
+      } else if (a.op === "disable_totp") {
+        await db.query(
+          "update platform_admins set totp_secret=null where username=$1",
+          [id.adminId],
+        );
+        await writeAudit(db, {
+          actorRole: "PlatformAdmin",
+          actorId: id.adminId!,
+          storeId: "platform",
+          action: "mfa_disabled",
+          target: id.adminId!,
+          reason: "Disabled TOTP 2FA on Admin account",
+        });
+        await writeCompliance(db, {
+          severity: "critical",
+          category: "mfa",
+          actorRole: "PlatformAdmin",
+          actorId: id.adminId!,
+          title: "Admin 2FA Disabled",
+          detail: `TOTP 2FA Authenticator was disabled on Admin @${id.adminId}`,
+          ip,
+        });
+        result = { enabled: false };
+      } else if (a.op === "run_maintenance") {
+        const summary = await runDatabaseMaintenance(db);
+        await writeAudit(db, {
+          actorRole: "PlatformAdmin",
+          actorId: id.adminId!,
+          storeId: "platform",
+          action: "db_maintenance",
+          target: "database",
+          reason: `Cleaned OTP(${summary.expiredOtp}), Sessions(${summary.expiredSessions}), Ops(${summary.prunedOperations}), Archived orders(${summary.archivedOrders})`,
+        });
+        result = summary;
       } else if (a.op === "reconcile_ledger") {
         const lid = str(a.id, 40);
         await db.query(
@@ -722,6 +1669,9 @@ class Api {
         "create_ticket",
         "reply_ticket",
         "dispute_ticket",
+        "setup_totp",
+        "confirm_totp",
+        "disable_totp",
       ].includes(a.op)
     ) {
       const profile = await getCustomerProfile(db, id.user.phone);
@@ -785,6 +1735,66 @@ class Api {
         );
         notifyStore(resTicket.storeId);
         return resTicket;
+      } else if (a.op === "setup_totp") {
+        const secret = generateTotpSecret();
+        await db.query(
+          `insert into otp_challenges(id, target, channel, code_hash, tries, expires)
+           values($1,$2,'totp_setup',$3,0,$4)
+           on conflict(id) do update set code_hash=excluded.code_hash, tries=0, expires=excluded.expires`,
+          ["totp:customer:" + id.user.phone, id.user.phone, secret, Date.now() + 600000],
+        );
+        return {
+          secret,
+          uri: buildTotpUri(`Customer-${id.user.phone}`, secret),
+        };
+      } else if (a.op === "confirm_totp") {
+        const chId = "totp:customer:" + id.user.phone;
+        const ch = await db.query<{ code_hash: string; expires: any }>(
+          "select code_hash, expires from otp_challenges where id=$1",
+          [chId],
+        );
+        const pending = ch.rows[0];
+        check(
+          pending && Number(pending.expires) > Date.now(),
+          "2FA setup expired. Click Enable 2FA again.",
+        );
+        check(
+          verifyTotpCode(pending.code_hash, String(a.code || "")),
+          "Invalid 6-digit authenticator code",
+        );
+        await db.query(
+          "update customer_accounts set totp_secret=$2, updated_at=$3 where phone=$1",
+          [id.user.phone, pending.code_hash, Date.now()],
+        );
+        await db.query("delete from otp_challenges where id=$1", [chId]);
+        await writeAudit(db, {
+          actorRole: "Customer",
+          actorId: id.user.phone,
+          storeId: "platform",
+          action: "mfa_enabled",
+          target: id.user.phone,
+          reason: "Enabled TOTP 2FA on Customer account",
+        });
+        revision++;
+        return { enabled: true };
+      } else if (a.op === "disable_totp") {
+        await db.query(
+          "update customer_accounts set totp_secret=null, updated_at=$2 where phone=$1",
+          [id.user.phone, Date.now()],
+        );
+        await writeCompliance(db, {
+          severity: "warning",
+          category: "mfa",
+          actorRole: "Customer",
+          actorId: id.user.phone,
+          storeId: "platform",
+          title: "Customer 2FA Disabled",
+          detail: `Customer ${id.user.name} (${id.user.phone}) disabled 2FA Authenticator`,
+          ip,
+        });
+        revision++;
+        notifyStore("all");
+        return { enabled: false };
       }
       revision++;
       return {};
@@ -803,6 +1813,9 @@ class Api {
         "reply_ticket",
         "record_ledger_exception",
         "reconcile_ledger",
+        "setup_totp",
+        "confirm_totp",
+        "disable_totp",
       ].includes(a.op)
     ) {
       const targetStore = await resolveTargetStore(
@@ -876,6 +1889,18 @@ class Api {
           status: a.status === "Pending" ? "Pending" : "Failed",
           providerRef: "exc_" + token().slice(0, 8),
         });
+        await writeCompliance(db, {
+          severity: "critical",
+          category: "payment",
+          actorRole: "Merchant",
+          actorId: id.memberId!,
+          storeId: targetStore.id,
+          title: `Payment Ledger Exception (${targetStore.code})`,
+          detail: `Order #${str(a.orderId || "MANUAL", 30)} flagged ${a.status || "Failed"} for ${Math.round(Number(a.amount || 100) / 100)} INR`,
+          ip,
+        });
+        revision++;
+        notifyStore("all");
       } else if (a.op === "reconcile_ledger") {
         check(
           id.staffRole === "Owner" || id.staffRole === "Manager",
@@ -885,6 +1910,71 @@ class Api {
           "update payment_ledger set status='Captured' where id=$1 and store_id=$2 and status in ('Pending','Failed')",
           [str(a.id, 40), targetStore.id],
         );
+      } else if (a.op === "setup_totp") {
+        check(id.memberId, "Staff account required to set up 2FA");
+        const secret = generateTotpSecret();
+        await db.query(
+          `insert into otp_challenges(id, target, channel, code_hash, tries, expires)
+           values($1,$2,'totp_setup',$3,0,$4)
+           on conflict(id) do update set code_hash=excluded.code_hash, tries=0, expires=excluded.expires`,
+          ["totp:member:" + id.memberId, id.memberId, secret, Date.now() + 600000],
+        );
+        resData = {
+          secret,
+          uri: buildTotpUri(
+            `${targetStore.code}-${id.staffName || id.staffRole || "Owner"}`,
+            secret,
+          ),
+        };
+      } else if (a.op === "confirm_totp") {
+        check(id.memberId, "Staff account required to confirm 2FA");
+        const chId = "totp:member:" + id.memberId;
+        const ch = await db.query<{ code_hash: string; expires: any }>(
+          "select code_hash, expires from otp_challenges where id=$1",
+          [chId],
+        );
+        const pending = ch.rows[0];
+        check(
+          pending && Number(pending.expires) > Date.now(),
+          "2FA setup expired. Click Enable 2FA again.",
+        );
+        check(
+          verifyTotpCode(pending.code_hash, String(a.code || "")),
+          "Invalid 6-digit authenticator code",
+        );
+        await db.query(
+          "update store_memberships set totp_secret=$2 where id=$1 and store_id=$3",
+          [id.memberId, pending.code_hash, targetStore.id],
+        );
+        await db.query("delete from otp_challenges where id=$1", [chId]);
+        await writeAudit(db, {
+          actorRole: "Merchant",
+          actorId: id.memberId!,
+          storeId: targetStore.id,
+          action: "mfa_enabled",
+          target: targetStore.code,
+          reason: `Enabled TOTP 2FA on ${id.staffRole || "Store"} account`,
+        });
+        resData = { enabled: true };
+      } else if (a.op === "disable_totp") {
+        check(id.memberId, "Staff account required to disable 2FA");
+        await db.query(
+          "update store_memberships set totp_secret=null where id=$1 and store_id=$2",
+          [id.memberId, targetStore.id],
+        );
+        await writeCompliance(db, {
+          severity: "critical",
+          category: "mfa",
+          actorRole: "Merchant",
+          actorId: id.memberId!,
+          storeId: targetStore.id,
+          title: `Store 2FA Disabled (${targetStore.code})`,
+          detail: `${id.staffName || id.staffRole || "Owner"} disabled 2FA Authenticator on ${targetStore.name}`,
+          ip,
+        });
+        revision++;
+        notifyStore("all");
+        resData = { enabled: false };
       }
       notifyStore(targetStore.id);
       return resData;
@@ -904,6 +1994,17 @@ class Api {
         return command(targetStore.doc, a, id.staff, undefined, {
           role: id.staffRole,
         });
+    }
+
+    if (a.op === "checkout" && a.method === "Razorpay") {
+      check(
+        verifyRazorpaySignature({
+          razorpayOrderId: String(a.razorpayOrderId || ""),
+          razorpayPaymentId: String(a.razorpayPaymentId || ""),
+          razorpaySignature: String(a.razorpaySignature || ""),
+        }),
+        "Payment signature verification failed",
+      );
     }
 
     const actorKey = id.staff
@@ -951,6 +2052,7 @@ class Api {
           ])
         ).rows[0];
         const lockedStore = rowToStore(row);
+        let txLedgerQueue: LedgerDraft[] = [];
         const ledgerQueue: LedgerDraft[] = [];
         const restockedIds: number[] = [];
         const cmdPayload =
@@ -963,6 +2065,7 @@ class Api {
           onLedger: (entry) => ledgerQueue.push(entry),
           onRestock: (pid) => restockedIds.push(pid),
         });
+        txLedgerQueue = ledgerQueue;
         let mediaAction:
           | { kind: "put" | "delete"; media: "list" | "product"; id: string }
           | undefined;
@@ -988,6 +2091,17 @@ class Api {
           };
         }
         for (const l of ledgerQueue) {
+          if (
+            a.op === "confirm_upi" &&
+            l.kind === "Capture" &&
+            l.status === "Captured"
+          ) {
+            const upd = await tx.query(
+              "update payment_ledger set status='Captured', provider_ref=$3 where store_id=$1 and order_id=$2 and kind='Capture' and method='UPI' and status='Pending'",
+              [lockedStore.id, l.orderId, l.providerRef],
+            );
+            if ((upd.rowCount || 0) > 0) continue;
+          }
           await tx.query(
             `insert into payment_ledger(id, store_id, order_id, kind, method, amount, status, provider_ref, created_at)
              values($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
@@ -1004,6 +2118,12 @@ class Api {
             ],
           );
         }
+        if (a.op === "mark_upi_refund") {
+          await tx.query(
+            "update payment_ledger set status='Refunded' where store_id=$1 and order_id=$2 and kind='Refund' and status='Pending'",
+            [lockedStore.id, String(a.id)],
+          );
+        }
         for (const pid of restockedIds) {
           await tx.query(
             "update restock_subscriptions set notified_at=$3 where store_id=$1 and product_id=$2 and notified_at is null",
@@ -1015,9 +2135,9 @@ class Api {
           "insert into operations(key,hash,action,response) values($1,$2,$3,$4::jsonb)",
           [scope, hash, a.op, JSON.stringify(result)],
         );
-        return { result, mediaAction };
+        return { result, mediaAction, txLedgerQueue };
       })
-      .then(async ({ result, mediaAction }) => {
+      .then(async ({ result, mediaAction, txLedgerQueue }) => {
         if (mediaAction?.kind === "put" && image) {
           await putMedia(
             db,
@@ -1033,6 +2153,13 @@ class Api {
             targetStore.id,
             mediaAction.id,
           );
+        }
+        if (txLedgerQueue && isRazorpayEnabled()) {
+          for (const l of txLedgerQueue) {
+            if (l.kind === "Refund" && l.method === "Razorpay") {
+              await refundRazorpayPayment(l.providerRef, l.amount);
+            }
+          }
         }
         notifyStore(targetStore.id);
         return result;
@@ -1074,6 +2201,12 @@ async function main() {
     if (!ready)
       return res.status(503).send("NeKi is starting. Please retry shortly.");
     res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader(
+      "Permissions-Policy",
+      "geolocation=(self), camera=(self), microphone=()",
+    );
     if (req.path.startsWith("/api/")) {
       res.setHeader("Cache-Control", "no-store");
       const publicHost = (process.env.PUBLIC_ORIGIN || "").trim()
@@ -1094,6 +2227,10 @@ async function main() {
     if (
       req.path === "/" ||
       req.path === "/index.html" ||
+      req.path === "/login" ||
+      req.path === "/signin" ||
+      req.path === "/privacy" ||
+      req.path === "/terms" ||
       req.path === "/merchant" ||
       req.path === "/admin" ||
       req.path === "/apply" ||
@@ -1115,9 +2252,34 @@ async function main() {
   await app.listen(port, host);
   await openDatabase();
   ready = true;
+  const runScheduledMaintenance = async () => {
+    try {
+      const m = await runDatabaseMaintenance(db);
+      const total =
+        m.expiredOtp +
+        m.expiredSessions +
+        m.expiredLockouts +
+        m.prunedOperations +
+        m.archivedOrders +
+        m.prunedRequests;
+      if (total > 0) {
+        console.log(
+          `[DB-MAINTENANCE] pruned otp=${m.expiredOtp} sess=${m.expiredSessions} ops=${m.prunedOperations} archivedOrders=${m.archivedOrders}`,
+        );
+      }
+    } catch {
+      // Non-fatal scheduled maintenance
+    }
+  };
+  const bootMaint = setTimeout(runScheduledMaintenance, 15000);
+  bootMaint.unref?.();
+  const periodicMaint = setInterval(runScheduledMaintenance, 6 * 3600 * 1000);
+  periodicMaint.unref?.();
   async function shutdown() {
     if (!ready) return;
     ready = false;
+    clearTimeout(bootMaint);
+    clearInterval(periodicMaint);
     for (const entry of listeners) entry.res.end();
     await app.close();
     await db.close();

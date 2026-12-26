@@ -5,10 +5,26 @@ import React, {
   createContext,
   useContext,
 } from "react";
-import { Minus, Plus, X, ShoppingBag, Store, ScanLine } from "lucide-react";
+import {
+  Minus,
+  Plus,
+  X,
+  ShoppingBag,
+  Store,
+  ScanLine,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Smartphone,
+  UserCheck,
+  Mail,
+  ShieldCheck,
+} from "lucide-react";
 import { checkItems, evaluateEntry, ItemCheck } from "./ListAvailability";
 import {
+  ActiveLockout,
   AuditEntry,
+  ComplianceAlert,
   CustomerProfile,
   InventoryBatch,
   LedgerEntry,
@@ -35,6 +51,8 @@ import {
 export const merchant = location.pathname === "/merchant";
 export const isAdmin = location.pathname === "/admin";
 export const isApply = location.pathname === "/apply";
+export const isLogin =
+  location.pathname === "/login" || location.pathname === "/signin";
 export type Statement = {
   captures: number;
   counter: number;
@@ -68,16 +86,42 @@ export type State = {
   subscription?: Subscription;
   admin?: boolean;
   adminId?: string;
+  adminRole?: string;
+  adminTotpEnabled?: boolean;
+  merchantTotpEnabled?: boolean;
+  customerTotpEnabled?: boolean;
+  admins?: {
+    id: string;
+    username: string;
+    name: string;
+    role: string;
+    hasTotp?: boolean;
+    active: boolean;
+    createdAt: number;
+  }[];
   applications?: PartnerApplication[];
   audits?: AuditEntry[];
+  compliance?: ComplianceAlert[];
+  lockouts?: ActiveLockout[];
+  maintenance?: {
+    otpChallenges: number;
+    userSessions: number;
+    operations: number;
+    archivedOrders: number;
+  };
   defaultAdminPassword?: boolean;
+  payments?: {
+    razorpay: boolean;
+    razorpayKeyId?: string;
+  };
   auth?: {
     demoOtp: boolean;
     smsOtp: boolean;
     emailOtp: boolean;
     googleOAuth: boolean;
     passwordAuth: boolean;
-    storageMode: "supabase" | "database";
+    idleTimeoutMs?: number;
+    storageMode: "r2" | "supabase" | "database";
     dbMode: "postgres" | "pglite";
   };
 };
@@ -87,6 +131,7 @@ export type Data = {
   act: (
     a: Record<string, unknown>,
     success?: (r: any) => void,
+    onError?: (err: any) => void,
   ) => Promise<void>;
   notice: (s: string, failure?: boolean) => void;
   ask: (
@@ -181,49 +226,449 @@ export function Pop({
     </dialog>
   );
 }
+export function PasswordStrength({ password }: { password: string }) {
+  if (!password) return null;
+  const rules = [
+    { ok: password.length >= 8, label: "8+ chars" },
+    { ok: /[A-Z]/.test(password), label: "A–Z" },
+    { ok: /[a-z]/.test(password), label: "a–z" },
+    { ok: /[0-9]/.test(password), label: "0–9" },
+    { ok: /[^A-Za-z0-9]/.test(password), label: "Symbol !@#" },
+  ];
+  const score = rules.filter((r) => r.ok).length;
+  const level =
+    score >= 5 ? "corporate" : score >= 4 ? "strong" : score >= 2 ? "fair" : "weak";
+  const text =
+    score >= 5
+      ? "Corporate Strong"
+      : score >= 4
+        ? "Good"
+        : score >= 2
+          ? "Fair"
+          : "Weak";
+  return (
+    <div className="pw-meter-wrap" aria-live="polite">
+      <div className="pw-meter">
+        <span className={`pw-bar level-${level}`} style={{ width: `${(score / 5) * 100}%` }} />
+      </div>
+      <div className="row between wrap">
+        <small>
+          Strength: <b>{text}</b>
+        </small>
+        <div className="pw-checks">
+          {rules.map((r) => (
+            <span key={r.label} className={r.ok ? "ok" : ""}>
+              {r.ok ? "✓ " : ""}
+              {r.label}
+            </span>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function Auth({ after }: { after?: () => void }) {
-  const { state, act, selectStore } = useApp();
+  const { state, act, selectStore, notice } = useApp();
   const caps = state.auth;
   const otpAvailable = !caps || caps.demoOtp || caps.smsOtp;
-  const [authMode, setAuthMode] = useState<"otp" | "password" | "email">(
-    otpAvailable ? "otp" : "password",
-  );
   const [registerMode, setRegisterMode] = useState(false);
+  const [notRegisteredHint, setNotRegisteredHint] = useState("");
+  const [forgotMode, setForgotMode] = useState(false);
+  const [resetChallenge, setResetChallenge] = useState<{
+    resetId: string;
+    method: "totp" | "otp";
+    targetLabel: string;
+    code?: string;
+  }>();
+  const [resetCode, setResetCode] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [newPin, setNewPin] = useState("");
+  const [resetStoreCode, setResetStoreCode] = useState(state.store?.code || "");
+  const [authMode, setAuthMode] = useState<
+    "otp" | "userid" | "pin" | "email" | "totp"
+  >(otpAvailable ? "otp" : "userid");
+  const [merchantAuthMode, setMerchantAuthMode] = useState<"password" | "totp">(
+    "password",
+  );
+  const [showPw, setShowPw] = useState(false);
+  const [needsTotp, setNeedsTotp] = useState(false);
+  const [mfaToken, setMfaToken] = useState("");
+  const [totpCode, setTotpCode] = useState("");
   const [code, setCode] = useState("");
   const [otpSent, setOtpSent] = useState(false);
   const [emailSent, setEmailSent] = useState(false);
   const [name, N] = useState(""),
+    [username, setUsername] = useState(""),
+    [identifier, setIdentifier] = useState(""),
     [phone, P] = useState(""),
     [email, E] = useState(""),
     [password, S] = useState(""),
+    [pin, setPin] = useState(""),
     [staffLogin, setStaffLogin] = useState(false),
     [storePick, setStorePick] = useState(state.store?.id || "pooja");
 
   const isCustomer = !merchant && !isAdmin;
 
+  const exitForgot = () => {
+    setForgotMode(false);
+    setResetChallenge(undefined);
+    setResetCode("");
+    setNewPassword("");
+    setNewPin("");
+  };
+
+  const clearMfa = () => {
+    setNeedsTotp(false);
+    setMfaToken("");
+    setTotpCode("");
+  };
+
+  const handleNotRegistered = (err: any) => {
+    if (err?.notRegistered) {
+      const cleanId = identifier.trim();
+      if ((authMode === "userid" || authMode === "totp") && cleanId) {
+        if (/^[6-9]\d{9}$/.test(cleanId)) P(cleanId);
+        else if (cleanId.includes("@")) E(cleanId);
+        else setUsername(cleanId);
+      }
+      setCode("");
+      setOtpSent(false);
+      setEmailSent(false);
+      clearMfa();
+      S("");
+      setNotRegisteredHint(
+        err.message || "Not registered yet. Please create an account below.",
+      );
+      setRegisterMode(true);
+    }
+  };
+
+  if (forgotMode) {
+    return (
+      <form
+        className="stack auth-card-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!resetChallenge) {
+            act(
+              {
+                op: "request_password_reset",
+                ...(isCustomer ? { identifier } : {}),
+                ...(merchant
+                  ? {
+                      store: storePick,
+                      ...(staffLogin && phone.trim() ? { phone: phone.trim() } : {}),
+                    }
+                  : {}),
+                ...(isAdmin && username.trim() ? { username: username.trim() } : {}),
+              },
+              (res) => setResetChallenge(res),
+            );
+            return;
+          }
+          act(
+            {
+              op: "reset_password",
+              resetId: resetChallenge.resetId,
+              code: resetCode,
+              newPassword,
+              ...(isCustomer && identifier.trim()
+                ? { identifier: identifier.trim() }
+                : {}),
+              ...(isCustomer && newPin ? { newPin } : {}),
+              ...(merchant
+                ? {
+                    store: storePick,
+                    storeCode: resetStoreCode,
+                    ...(staffLogin && phone.trim() ? { phone: phone.trim() } : {}),
+                  }
+                : {}),
+              ...(isAdmin && username.trim() ? { username: username.trim() } : {}),
+            },
+            () => {
+              S("");
+              exitForgot();
+              if (isCustomer) setAuthMode("userid");
+              notice("Password reset! Sign in with your new password.");
+            },
+          );
+        }}
+      >
+        <div className="auth-head">
+          <h2>
+            {isAdmin
+              ? "Recover Admin Password"
+              : merchant
+                ? "Reset Store Password"
+                : "Reset Password & PIN"}
+          </h2>
+          <small className="auth-sub">
+            Verify your identity to set a new password and sign out older sessions.
+          </small>
+        </div>
+
+        {!resetChallenge ? (
+          <>
+            {isAdmin && (
+              <label>
+                Admin ID
+                <input
+                  maxLength={32}
+                  placeholder="e.g. vignesh (leave blank for owner)"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                />
+              </label>
+            )}
+            {merchant && (
+              <>
+                {state.stores && state.stores.length > 1 && (
+                  <label>
+                    Store
+                    <select
+                      value={storePick}
+                      onChange={(e) => {
+                        setStorePick(e.target.value);
+                        selectStore(e.target.value);
+                      }}
+                    >
+                      {state.stores.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {st.name} ({st.code})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {staffLogin && (
+                  <label>
+                    Staff mobile
+                    <input
+                      type="tel"
+                      required
+                      maxLength={10}
+                      placeholder="10-digit staff mobile"
+                      value={phone}
+                      onChange={(e) => P(e.target.value)}
+                    />
+                  </label>
+                )}
+                <button
+                  type="button"
+                  className="auth-link-btn"
+                  onClick={() => {
+                    setStaffLogin(!staffLogin);
+                    P("");
+                  }}
+                >
+                  {staffLogin
+                    ? "Reset Store Owner password instead"
+                    : "Reset a team member's password"}
+                </button>
+              </>
+            )}
+            {isCustomer && (
+              <label>
+                Phone, Email ID, or User ID
+                <input
+                  required
+                  maxLength={64}
+                  placeholder="e.g. 9876543210, ravi_k, or you@mail.com"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                />
+              </label>
+            )}
+            <button type="submit" className="primary auth-submit-btn">
+              Continue
+            </button>
+          </>
+        ) : (
+          <>
+            <aside className="auth-info-note">
+              {resetChallenge.method === "totp" ? (
+                <>
+                  Enter the 6-digit code from your <b>Authenticator App</b>.
+                </>
+              ) : resetChallenge.code ? (
+                <>
+                  One-time verification code: <strong>{resetChallenge.code}</strong>
+                </>
+              ) : (
+                <>
+                  Verification code sent to <b>{resetChallenge.targetLabel}</b>.
+                </>
+              )}
+            </aside>
+            {merchant && (
+              <label>
+                Store Code
+                <input
+                  required
+                  maxLength={16}
+                  placeholder="e.g. PK1001"
+                  value={resetStoreCode}
+                  onChange={(e) => setResetStoreCode(e.target.value.toUpperCase())}
+                />
+              </label>
+            )}
+            <label>
+              {resetChallenge.method === "totp"
+                ? "6-digit Authenticator Code"
+                : "6-digit Verification Code"}
+              <input
+                type="text"
+                inputMode="numeric"
+                required
+                maxLength={6}
+                placeholder="Enter 6-digit code"
+                value={resetCode}
+                onChange={(e) => setResetCode(e.target.value.replace(/\D/g, ""))}
+              />
+            </label>
+            <label>
+              New Password
+              <div className="pw-input-wrap">
+                <input
+                  type={showPw ? "text" : "password"}
+                  required
+                  minLength={8}
+                  maxLength={64}
+                  placeholder="8+ chars (A-Z, a-z, 0-9, !@#)"
+                  autoComplete="new-password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="pw-eye-btn"
+                  aria-label={showPw ? "Conceal secret" : "Reveal secret"}
+                  onClick={() => setShowPw(!showPw)}
+                >
+                  {showPw ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+              <PasswordStrength password={newPassword} />
+            </label>
+            {isCustomer && (
+              <label>
+                New 4–6 digit Quick PIN (optional)
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  pattern="\d{4,6}"
+                  maxLength={6}
+                  placeholder="Leave blank to keep current PIN"
+                  value={newPin}
+                  onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ""))}
+                />
+              </label>
+            )}
+            <button type="submit" className="primary auth-submit-btn">
+              Save new password
+            </button>
+          </>
+        )}
+        <button type="button" className="outline" onClick={exitForgot}>
+          Back to Sign in
+        </button>
+      </form>
+    );
+  }
+
   return (
     <form
-      className="stack"
+      className="stack auth-card-form"
       onSubmit={(e) => {
         e.preventDefault();
         if (isCustomer) {
-          if (authMode === "password") {
+          const finishCustomer = (res?: any) => {
+            if (res?.totpRequired) {
+              setNeedsTotp(true);
+              setMfaToken(res.mfaToken || "");
+              return;
+            }
+            clearMfa();
+            after?.();
+          };
+          if (registerMode) {
             act(
               {
                 op: "login",
-                authType: "password",
-                register: registerMode,
-                name,
+                authType: "register",
+                username,
+                email,
                 phone,
+                name,
+                password,
+                pin,
+              },
+              () => {
+                setNotRegisteredHint("");
+                clearMfa();
+                after?.();
+              },
+            );
+            return;
+          }
+          if (needsTotp && mfaToken) {
+            act(
+              {
+                op: "login",
+                mfaToken,
+                totpCode: totpCode.trim(),
+              },
+              finishCustomer,
+            );
+            return;
+          }
+          if (authMode === "totp") {
+            act(
+              {
+                op: "login",
+                authType: "totp",
+                identifier,
+                totpCode: totpCode.trim(),
+              },
+              finishCustomer,
+              handleNotRegistered,
+            );
+            return;
+          }
+          if (authMode === "userid") {
+            act(
+              {
+                op: "login",
+                authType: "userid",
+                identifier,
                 password,
               },
-              after,
+              finishCustomer,
+              handleNotRegistered,
+            );
+            return;
+          }
+          if (authMode === "pin") {
+            act(
+              {
+                op: "login",
+                authType: "pin",
+                phone,
+                pin: password,
+              },
+              finishCustomer,
+              handleNotRegistered,
             );
             return;
           }
           if (authMode === "email") {
             if (!emailSent) {
-              act({ op: "email_otp", email }, () => setEmailSent(true));
+              act(
+                { op: "email_otp", email },
+                () => setEmailSent(true),
+                handleNotRegistered,
+              );
             } else {
               act(
                 {
@@ -234,16 +679,21 @@ export function Auth({ after }: { after?: () => void }) {
                   phone,
                   name,
                 },
-                after,
+                finishCustomer,
+                handleNotRegistered,
               );
             }
             return;
           }
           if (!otpSent && !code) {
-            act({ op: "otp", phone }, (r) => {
-              setOtpSent(true);
-              if (r?.code) setCode(r.code);
-            });
+            act(
+              { op: "otp", phone },
+              (r) => {
+                setOtpSent(true);
+                if (r?.code) setCode(r.code);
+              },
+              handleNotRegistered,
+            );
             return;
           }
           act(
@@ -254,7 +704,8 @@ export function Auth({ after }: { after?: () => void }) {
               password,
               code: password,
             },
-            after,
+            finishCustomer,
+            handleNotRegistered,
           );
           return;
         }
@@ -262,32 +713,66 @@ export function Auth({ after }: { after?: () => void }) {
           {
             op: "login",
             name,
+            ...(merchant && merchantAuthMode === "totp"
+              ? { authType: "totp", totpCode: totpCode.trim() }
+              : {}),
+            ...(isAdmin && username.trim() ? { username: username.trim() } : {}),
+            ...(merchantAuthMode !== "totp" && needsTotp && totpCode.trim()
+              ? { totpCode: totpCode.trim() }
+              : {}),
             phone: merchant && !staffLogin ? "" : phone,
             password,
             code: password,
             ...(merchant ? { store: storePick } : {}),
           },
-          after,
+          (res) => {
+            if (res?.totpRequired) {
+              setNeedsTotp(true);
+              return;
+            }
+            clearMfa();
+            after?.();
+          },
         );
       }}
     >
       {isAdmin ? (
         <>
-          <Store size={36} />
-          <h2>Platform admin sign in</h2>
+          <div className="auth-head">
+            <h2>Platform Admin Sign in</h2>
+            <small className="auth-sub">
+              Operations, compliance alerts &amp; store oversight
+            </small>
+          </div>
           {state.defaultAdminPassword && (
-            <aside>
-              Local demo admin password <b>neki-admin</b>
+            <aside className="auth-info-note">
+              Dev credentials · ID <b>vignesh</b> · Password <b>neki-admin</b>
             </aside>
           )}
+          <label>
+            Admin ID
+            <input
+              maxLength={32}
+              placeholder="e.g. vignesh (optional for owner)"
+              autoComplete="username"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+            />
+          </label>
         </>
       ) : merchant ? (
         <>
-          <Store size={36} />
-          <h2>Merchant sign in</h2>
+          <div className="auth-head">
+            <h2>Store Partner Sign in</h2>
+            <small className="auth-sub">
+              {staffLogin
+                ? "Sign in with your registered staff phone"
+                : "Sign in to manage orders, inventory & UPI settlements"}
+            </small>
+          </div>
           {state.defaultPassword && (
-            <aside>
-              Local demo password <b>neki-demo</b>
+            <aside className="auth-info-note">
+              Dev store password: <b>neki-demo</b>
             </aside>
           )}
           {state.stores && state.stores.length > 1 && (
@@ -308,277 +793,658 @@ export function Auth({ after }: { after?: () => void }) {
               </select>
             </label>
           )}
-          {staffLogin ? (
+          <div className="auth-segmented" role="group" aria-label="Staff role mode">
+            <button
+              type="button"
+              className={"auth-seg-btn " + (!staffLogin ? "active" : "")}
+              onClick={() => {
+                setStaffLogin(false);
+                P("");
+              }}
+            >
+              Store Owner
+            </button>
+            <button
+              type="button"
+              className={"auth-seg-btn " + (staffLogin ? "active" : "")}
+              onClick={() => {
+                setStaffLogin(true);
+              }}
+            >
+              Team Member
+            </button>
+          </div>
+          {staffLogin && (
             <label>
               Staff mobile
               <input
                 type="tel"
+                required
                 name="staff_phone"
                 autoComplete="off"
-                placeholder="10-digit staff phone"
+                placeholder="10-digit mobile number"
                 maxLength={10}
                 value={phone}
                 onChange={(e) => P(e.target.value)}
               />
             </label>
-          ) : null}
-          <button
-            type="button"
-            onClick={() => {
-              setStaffLogin(!staffLogin);
-              P("");
-            }}
-          >
-            {staffLogin
-              ? "Use default store owner login"
-              : "Sign in as team member (Manager / Packer / Cashier)"}
-          </button>
-        </>
-      ) : (
-        <>
-          <p>Sign in to order from {state.store?.name || "Pooja Kiranam"}.</p>
-          <div className="row tabs">
-            {otpAvailable && (
-              <button
-                type="button"
-                className={authMode === "otp" ? "outline" : ""}
-                onClick={() => {
-                  setAuthMode("otp");
-                  S("");
-                }}
-              >
-                Mobile OTP
-              </button>
-            )}
+          )}
+          <div className="auth-segmented" role="tablist" aria-label="Merchant login method">
             <button
               type="button"
-              className={authMode === "password" ? "outline" : ""}
+              role="tab"
+              aria-selected={merchantAuthMode === "password"}
+              className={
+                "auth-seg-btn " + (merchantAuthMode === "password" ? "active" : "")
+              }
               onClick={() => {
-                setAuthMode("password");
+                setMerchantAuthMode("password");
+                clearMfa();
+              }}
+            >
+              <KeyRound size={14} />
+              <span>Password</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={merchantAuthMode === "totp"}
+              className={
+                "auth-seg-btn " + (merchantAuthMode === "totp" ? "active" : "")
+              }
+              onClick={() => {
+                setMerchantAuthMode("totp");
+                clearMfa();
                 S("");
               }}
             >
-              Mobile + PIN
+              <ShieldCheck size={14} />
+              <span>2FA Code</span>
             </button>
-            {caps?.emailOtp && (
-              <button
-                type="button"
-                className={authMode === "email" ? "outline" : ""}
-                onClick={() => {
-                  setAuthMode("email");
-                  S("");
-                }}
-              >
-                Email OTP
-              </button>
-            )}
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="auth-head">
+            <h2>{registerMode ? "Create account" : "Sign in"}</h2>
+            <small className="auth-sub">
+              {registerMode
+                ? `Set up your account for ${state.store?.name || "Pooja Kiranam"}`
+                : `Welcome back to ${state.store?.name || "Pooja Kiranam"}`}
+            </small>
           </div>
 
-          {authMode === "password" && (
-            <>
+          {registerMode ? (
+            <div className="stack">
+              {notRegisteredHint && (
+                <aside className="auth-warn-note">{notRegisteredHint}</aside>
+              )}
               <div className="row wrap">
-                <button
-                  type="button"
-                  className={!registerMode ? "outline blue-tint" : ""}
-                  onClick={() => setRegisterMode(false)}
-                >
-                  Existing account
-                </button>
-                <button
-                  type="button"
-                  className={registerMode ? "outline blue-tint" : ""}
-                  onClick={() => setRegisterMode(true)}
-                >
-                  Create account
-                </button>
-              </div>
-              {registerMode && (
-                <label>
-                  Your name
+                <label className="grow">
+                  Full name
                   <input
                     required
                     maxLength={60}
+                    placeholder="e.g. Ravi Kumar"
                     value={name}
                     onChange={(e) => N(e.target.value)}
                   />
                 </label>
-              )}
-              <label>
-                Mobile number
-                <input
-                  type="tel"
-                  required
-                  pattern="[6-9][0-9]{9}"
-                  placeholder="10-digit mobile number"
-                  maxLength={10}
-                  value={phone}
-                  onChange={(e) => P(e.target.value)}
-                />
-              </label>
-              <label>
-                PIN or password
-                <input
-                  type="password"
-                  required
-                  minLength={4}
-                  maxLength={64}
-                  placeholder="4+ characters"
-                  autoComplete={
-                    registerMode ? "new-password" : "current-password"
-                  }
-                  value={password}
-                  onChange={(e) => S(e.target.value)}
-                />
-              </label>
-            </>
-          )}
-
-          {authMode === "email" && (
-            <>
-              <label>
-                Your name
-                <input
-                  required
-                  maxLength={60}
-                  value={name}
-                  onChange={(e) => N(e.target.value)}
-                />
-              </label>
-              <label>
-                Mobile number (for shop pickup pass)
-                <input
-                  type="tel"
-                  required
-                  pattern="[6-9][0-9]{9}"
-                  placeholder="10-digit mobile number"
-                  maxLength={10}
-                  value={phone}
-                  onChange={(e) => P(e.target.value)}
-                />
-              </label>
-              <label>
-                Email address
-                <input
-                  type="email"
-                  required
-                  placeholder="you@example.com"
-                  value={email}
-                  onChange={(e) => {
-                    E(e.target.value);
-                    setEmailSent(false);
-                  }}
-                />
-              </label>
-              {emailSent && (
-                <label>
-                  Email verification code
+                <label className="grow">
+                  Mobile number
                   <input
-                    type="text"
+                    type="tel"
                     required
-                    autoComplete="one-time-code"
-                    placeholder="6-digit code from your email"
+                    pattern="[6-9][0-9]{9}"
+                    placeholder="10-digit mobile"
+                    maxLength={10}
+                    value={phone}
+                    onChange={(e) => P(e.target.value)}
+                  />
+                </label>
+              </div>
+              <div className="row wrap">
+                <label className="grow">
+                  Username / User ID
+                  <input
+                    required
+                    minLength={3}
+                    maxLength={32}
+                    placeholder="e.g. ravi_k"
+                    autoComplete="username"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                  />
+                </label>
+                <label className="grow">
+                  Email address
+                  <input
+                    type="email"
+                    placeholder="you@example.com"
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => E(e.target.value)}
+                  />
+                </label>
+              </div>
+              <label>
+                Password
+                <div className="pw-input-wrap">
+                  <input
+                    type={showPw ? "text" : "password"}
+                    required
+                    minLength={8}
+                    maxLength={64}
+                    placeholder="8+ chars (A-Z, a-z, 0-9, !@#)"
+                    autoComplete="new-password"
                     value={password}
                     onChange={(e) => S(e.target.value)}
                   />
-                </label>
-              )}
-            </>
-          )}
-
-          {authMode === "otp" && (
+                  <button
+                    type="button"
+                    className="pw-eye-btn"
+                    aria-label={showPw ? "Conceal secret" : "Reveal secret"}
+                    onClick={() => setShowPw(!showPw)}
+                  >
+                    {showPw ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                </div>
+                <PasswordStrength password={password} />
+              </label>
+              <label>
+                Quick PIN (4–6 digits, optional)
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  pattern="\d{4,6}"
+                  maxLength={6}
+                  placeholder="e.g. 2580"
+                  value={pin}
+                  onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
+                />
+              </label>
+            </div>
+          ) : (
             <>
-              <label>
-                Your name
-                <input
-                  required
-                  maxLength={60}
-                  value={name}
-                  onChange={(e) => N(e.target.value)}
-                />
-              </label>
-              <label>
-                Mobile number
-                <input
-                  type="tel"
-                  required
-                  pattern="[6-9][0-9]{9}"
-                  placeholder={
-                    caps?.smsOtp ? "10-digit mobile number" : "10-digit demo number"
-                  }
-                  maxLength={10}
-                  value={phone}
-                  onChange={(e) => {
-                    P(e.target.value);
-                    setCode("");
-                    setOtpSent(false);
+              <div className="auth-segmented" role="tablist" aria-label="Sign in method">
+                {otpAvailable && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={authMode === "otp"}
+                    className={"auth-seg-btn " + (authMode === "otp" ? "active" : "")}
+                    onClick={() => {
+                      setAuthMode("otp");
+                      clearMfa();
+                      S("");
+                    }}
+                  >
+                    <Smartphone size={14} />
+                    <span>OTP</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={authMode === "userid"}
+                  className={"auth-seg-btn " + (authMode === "userid" ? "active" : "")}
+                  onClick={() => {
+                    setAuthMode("userid");
+                    clearMfa();
+                    S("");
                   }}
-                />
-              </label>
-              {code ? (
-                <aside>
-                  Demo code <strong>{code}</strong> · No SMS sent
-                </aside>
-              ) : otpSent ? (
-                <aside>Verification code sent to +91 {phone}</aside>
-              ) : (
-                <small>
-                  {caps?.smsOtp
-                    ? "We will send a 6-digit verification code via SMS."
-                    : "Local simulation. Use a fictional number."}
-                </small>
+                >
+                  <UserCheck size={14} />
+                  <span>Password</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={authMode === "pin"}
+                  className={"auth-seg-btn " + (authMode === "pin" ? "active" : "")}
+                  onClick={() => {
+                    setAuthMode("pin");
+                    clearMfa();
+                    S("");
+                  }}
+                >
+                  <KeyRound size={14} />
+                  <span>PIN</span>
+                </button>
+                {caps?.emailOtp && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={authMode === "email"}
+                    className={"auth-seg-btn " + (authMode === "email" ? "active" : "")}
+                    onClick={() => {
+                      setAuthMode("email");
+                      clearMfa();
+                      S("");
+                    }}
+                  >
+                    <Mail size={14} />
+                    <span>Email</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={authMode === "totp"}
+                  className={"auth-seg-btn " + (authMode === "totp" ? "active" : "")}
+                  onClick={() => {
+                    setAuthMode("totp");
+                    clearMfa();
+                    S("");
+                  }}
+                >
+                  <ShieldCheck size={14} />
+                  <span>2FA</span>
+                </button>
+              </div>
+
+              {authMode === "userid" && (
+                <div className="stack">
+                  <label>
+                    Phone, Email ID, or User ID
+                    <input
+                      required
+                      maxLength={64}
+                      placeholder="Enter phone, email or username"
+                      autoComplete="username"
+                      value={identifier}
+                      onChange={(e) => setIdentifier(e.target.value)}
+                    />
+                  </label>
+                  <div className="stack auth-field">
+                    <div className="row between auth-label-row">
+                      <label htmlFor="auth-cust-pw">Password</label>
+                      <button
+                        type="button"
+                        className="auth-forgot-inline"
+                        onClick={() => {
+                          setForgotMode(true);
+                          setResetChallenge(undefined);
+                        }}
+                      >
+                        Forgot password?
+                      </button>
+                    </div>
+                    <div className="pw-input-wrap">
+                      <input
+                        id="auth-cust-pw"
+                        type={showPw ? "text" : "password"}
+                        required
+                        minLength={4}
+                        maxLength={64}
+                        placeholder="Enter your password"
+                        autoComplete="current-password"
+                        value={password}
+                        onChange={(e) => S(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="pw-eye-btn"
+                        aria-label={showPw ? "Conceal secret" : "Reveal secret"}
+                        onClick={() => setShowPw(!showPw)}
+                      >
+                        {showPw ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {authMode === "pin" && (
+                <div className="stack">
+                  <label>
+                    Mobile number
+                    <input
+                      type="tel"
+                      required
+                      pattern="[6-9][0-9]{9}"
+                      placeholder="10-digit mobile number"
+                      maxLength={10}
+                      value={phone}
+                      onChange={(e) => P(e.target.value)}
+                    />
+                  </label>
+                  <div className="stack auth-field">
+                    <div className="row between auth-label-row">
+                      <label htmlFor="auth-cust-pin">4–6 digit PIN</label>
+                      <button
+                        type="button"
+                        className="auth-forgot-inline"
+                        onClick={() => {
+                          setForgotMode(true);
+                          setResetChallenge(undefined);
+                        }}
+                      >
+                        Forgot PIN?
+                      </button>
+                    </div>
+                    <input
+                      id="auth-cust-pin"
+                      type={showPw ? "text" : "password"}
+                      inputMode="numeric"
+                      required
+                      pattern="\d{4,6}"
+                      maxLength={6}
+                      placeholder="Enter your PIN"
+                      value={password}
+                      onChange={(e) => S(e.target.value.replace(/\D/g, ""))}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {authMode === "email" && (
+                <div className="stack">
+                  <label>
+                    Email address
+                    <input
+                      type="email"
+                      required
+                      placeholder="you@example.com"
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => {
+                        E(e.target.value);
+                        setEmailSent(false);
+                      }}
+                    />
+                  </label>
+                  {emailSent && (
+                    <label>
+                      Email OTP code
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        required
+                        autoComplete="one-time-code"
+                        placeholder="6-digit code from your email"
+                        value={password}
+                        onChange={(e) => S(e.target.value)}
+                      />
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    className="auth-link-btn"
+                    onClick={() => {
+                      setIdentifier(email);
+                      setAuthMode("userid");
+                      S("");
+                    }}
+                  >
+                    Use Email + Password instead
+                  </button>
+                </div>
+              )}
+
+              {authMode === "otp" && (
+                <div className="stack">
+                  <label>
+                    Mobile number
+                    <input
+                      type="tel"
+                      required
+                      pattern="[6-9][0-9]{9}"
+                      placeholder="Enter 10-digit mobile number"
+                      maxLength={10}
+                      value={phone}
+                      onChange={(e) => {
+                        P(e.target.value);
+                        setCode("");
+                        setOtpSent(false);
+                      }}
+                    />
+                  </label>
+                  {code ? (
+                    <aside className="auth-info-note">
+                      One-time verification code: <strong>{code}</strong>
+                    </aside>
+                  ) : otpSent ? (
+                    <aside className="auth-info-note">
+                      6-digit OTP sent to +91 {phone}
+                    </aside>
+                  ) : null}
+                </div>
+              )}
+
+              {authMode === "totp" && (
+                <div className="stack">
+                  <label>
+                    Phone, Email ID, or User ID
+                    <input
+                      required
+                      maxLength={64}
+                      placeholder="Enter phone, email or username"
+                      autoComplete="username"
+                      value={identifier}
+                      onChange={(e) => setIdentifier(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    6-digit 2FA Authenticator Code
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      required
+                      maxLength={6}
+                      autoComplete="one-time-code"
+                      placeholder="Enter 6-digit code from Authenticator app"
+                      value={totpCode}
+                      onChange={(e) =>
+                        setTotpCode(e.target.value.replace(/\D/g, ""))
+                      }
+                    />
+                  </label>
+                  <small className="auth-sub">
+                    Works with Google Authenticator or Authy after enabling 2FA in My account.
+                  </small>
+                </div>
               )}
             </>
           )}
         </>
       )}
-      {(merchant || isAdmin || (authMode === "otp" && (otpSent || code))) && (
+      {((isAdmin || (merchant && merchantAuthMode === "password"))) && (
+        <div className="stack auth-field">
+          <div className="row between auth-label-row">
+            <label htmlFor="auth-staff-pw">Password</label>
+            <button
+              type="button"
+              className="auth-forgot-inline"
+              onClick={() => {
+                setForgotMode(true);
+                setResetChallenge(undefined);
+              }}
+            >
+              Forgot password?
+            </button>
+          </div>
+          <div className="pw-input-wrap">
+            <input
+              id="auth-staff-pw"
+              type={showPw ? "text" : "password"}
+              required
+              autoComplete="current-password"
+              placeholder="Enter password"
+              value={password}
+              onChange={(e) => S(e.target.value)}
+            />
+            <button
+              type="button"
+              className="pw-eye-btn"
+              aria-label={showPw ? "Conceal secret" : "Reveal secret"}
+              onClick={() => setShowPw(!showPw)}
+            >
+              {showPw ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
+          </div>
+        </div>
+      )}
+      {merchant && merchantAuthMode === "totp" && (
+        <div className="stack auth-field">
+          <label>
+            6-digit 2FA Authenticator Code
+            <input
+              type="text"
+              inputMode="numeric"
+              required
+              maxLength={6}
+              autoComplete="one-time-code"
+              placeholder="Enter 6-digit code from Authenticator app"
+              value={totpCode}
+              onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ""))}
+            />
+          </label>
+          <small className="auth-sub">
+            Sign in directly with your store Authenticator App code (enable 2FA inside Store Security first).
+          </small>
+        </div>
+      )}
+      {isCustomer && !registerMode && authMode === "otp" && (otpSent || code) && !needsTotp && (
         <label>
-          {merchant || isAdmin ? "Password" : "Verification code"}
+          Verification code
           <input
-            type={merchant || isAdmin ? "password" : "text"}
+            type="text"
+            inputMode="numeric"
             required
-            autoComplete={
-              merchant || isAdmin ? "current-password" : "one-time-code"
-            }
+            autoComplete="one-time-code"
+            placeholder="Enter 6-digit OTP"
             value={password}
             onChange={(e) => S(e.target.value)}
           />
         </label>
       )}
-      <button className="primary">
+      {((merchant && merchantAuthMode === "password") || isAdmin || (isCustomer && !registerMode && authMode !== "totp")) &&
+        needsTotp && (
+        <div className="stack">
+          <aside className="auth-info-note">
+            2-step verification is active on this account. Enter your 6-digit Authenticator App code.
+          </aside>
+          <label>
+            2FA Authenticator Code
+            <input
+              type="text"
+              inputMode="numeric"
+              required
+              maxLength={6}
+              autoComplete="one-time-code"
+              placeholder="6-digit Authenticator code"
+              value={totpCode}
+              onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ""))}
+            />
+          </label>
+        </div>
+      )}
+      <button className="primary auth-submit-btn">
         {isAdmin
-          ? "Open platform admin"
+          ? needsTotp
+            ? "Verify 2FA & open admin"
+            : "Open platform admin"
           : merchant
-            ? "Open dashboard"
-            : authMode === "password"
-              ? registerMode
-                ? "Create account & continue"
-                : "Sign in"
-              : authMode === "email"
-                ? emailSent
-                  ? "Verify email & continue"
-                  : "Send email code"
-                : otpSent || code
-                  ? "Verify & continue"
-                  : caps?.smsOtp
-                    ? "Send SMS code"
-                    : "Get demo code"}
+            ? merchantAuthMode === "totp"
+              ? "Sign in with 2FA"
+              : needsTotp
+                ? "Verify 2FA & open dashboard"
+                : "Open dashboard"
+            : registerMode
+              ? "Create account"
+              : needsTotp
+                ? "Verify 2FA & sign in"
+                : authMode === "totp"
+                  ? "Sign in with 2FA"
+                  : authMode === "userid"
+                    ? "Sign in"
+                    : authMode === "pin"
+                      ? "Sign in with PIN"
+                      : authMode === "email"
+                        ? emailSent
+                          ? "Verify & continue"
+                          : "Send email code"
+                        : otpSent || code
+                          ? "Verify & continue"
+                          : "Get OTP"}
       </button>
-      {isCustomer && authMode === "otp" && (otpSent || code) && (
+      {isCustomer && needsTotp && (
         <button
           type="button"
+          className="auth-link-btn"
+          onClick={() => clearMfa()}
+        >
+          Cancel 2FA &amp; choose another method
+        </button>
+      )}
+      {isCustomer && !registerMode && authMode === "otp" && (otpSent || code) && (
+        <button
+          type="button"
+          className="auth-link-btn"
           onClick={() => {
             setCode("");
             setOtpSent(false);
           }}
         >
-          Change number or resend
+          Change mobile number or resend OTP
         </button>
       )}
-      {isCustomer && caps?.googleOAuth && (
-        <a className="outline auth-google-btn" href="/api/auth/google">
-          Continue with Google
-        </a>
+      {isCustomer && !registerMode && caps?.googleOAuth && (
+        <>
+          <div className="auth-divider">
+            <span>or</span>
+          </div>
+          {new URLSearchParams(location.search).get("oauth") === "setup" && (
+            <aside className="auth-warn-note stack">
+              <b>Enable Google Sign-In (1-step setup)</b>
+              <small>
+                Google Cloud OAuth credentials are not saved yet. Add{" "}
+                <code>GOOGLE_CLIENT_ID</code> and{" "}
+                <code>GOOGLE_CLIENT_SECRET</code> to <code>.env</code> (Redirect URI:{" "}
+                <code>{location.origin}/api/auth/google/callback</code>), or enable the Google provider in your Supabase Auth Dashboard.
+              </small>
+            </aside>
+          )}
+          <a className="outline auth-google-btn" href="/api/auth/google">
+            Continue with Google
+          </a>
+        </>
+      )}
+      {isCustomer && (
+        <div className="auth-switch-row">
+          {registerMode ? (
+            <>
+              Already have an account?{" "}
+              <button
+                type="button"
+                className="auth-switch-cta"
+                onClick={() => {
+                  setRegisterMode(false);
+                  setNotRegisteredHint("");
+                  S("");
+                }}
+              >
+                Sign in
+              </button>
+            </>
+          ) : (
+            <>
+              New to NearbyKiranam?{" "}
+              <button
+                type="button"
+                className="auth-switch-cta"
+                onClick={() => {
+                  setRegisterMode(true);
+                  setNotRegisteredHint("");
+                  S("");
+                }}
+              >
+                Create account
+              </button>
+            </>
+          )}
+        </div>
       )}
     </form>
   );
@@ -1546,20 +2412,28 @@ export function Scanner({ read }: { read: (s: string) => void }) {
     </>
   );
 }
-export function QR({ value }: { value: string }) {
+export function QR({
+  value,
+  size = 210,
+  label = "Pickup QR",
+}: {
+  value: string;
+  size?: number;
+  label?: string;
+}) {
   const [url, set] = useState("");
   useEffect(() => {
     let valid = true;
     import("qrcode")
-      .then((m) => m.default.toDataURL(value, { width: 210 }))
+      .then((m) => m.default.toDataURL(value, { width: size, margin: 1 }))
       .then((u) => {
         if (valid) set(u);
       });
     return () => {
       valid = false;
     };
-  }, [value]);
+  }, [value, size]);
   return url ? (
-    <img src={url} width="210" height="210" alt="Pickup QR" />
+    <img src={url} width={size} height={size} alt={label} />
   ) : null;
 }

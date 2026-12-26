@@ -21,7 +21,9 @@ import {
 import {
   Auth,
   Brand,
+  PasswordStrength,
   Pop,
+  QR,
   useApp,
   Photo,
   Step,
@@ -82,9 +84,23 @@ export default function Shop() {
     phase: "idle" | "working" | "ready" | "empty" | "error";
     progress: number;
   }>({ phase: "idle", progress: 0 });
+  const [aiPlan, setAiPlan] = useState<{
+    busy?: boolean;
+    engine?: string;
+    reply?: string;
+    items?: { id: number; name: string; unit: string; qty: number; price: number }[];
+    unavailable?: { query: string; suggestion?: string }[];
+  }>();
   const photoScanId = useRef(0);
   const extractedPhotoText = useRef("");
   const anchor = useRef<HTMLElement>(null);
+  const [pwOpen, setPwOpen] = useState(false);
+  const [curPw, setCurPw] = useState("");
+  const [nextPw, setNextPw] = useState("");
+  const [nextPin, setNextPin] = useState("");
+  const [totpOpen, setTotpOpen] = useState(false);
+  const [totpSetup, setTotpSetup] = useState<{ secret: string; uri: string }>();
+  const [totpCode, setTotpCode] = useState("");
   const products = s.products;
   const ls = asLines(products, b),
     total = bill(ls),
@@ -179,7 +195,65 @@ export default function Shop() {
   const priceKey = JSON.stringify(payload(ls));
   const [reviewed, review] = useState("");
   const changed = panel === "Checkout" && priceKey !== reviewed;
-  function checkout() {
+  async function checkout() {
+    if (method === "Razorpay") {
+      try {
+        if (!(window as any).Razorpay) {
+          await new Promise<void>((res, rej) => {
+            const sc = document.createElement("script");
+            sc.src = "https://checkout.razorpay.com/v1/checkout.js";
+            sc.onload = () => res();
+            sc.onerror = () => rej(new Error("Could not load Razorpay"));
+            document.head.appendChild(sc);
+          });
+        }
+        const ordRes = await fetch("/api/payments/razorpay/order", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-neki": "customer" },
+          body: JSON.stringify({ amountPaise: total, receipt: "neki_" + Date.now() }),
+        });
+        const ord = await ordRes.json();
+        if (!ordRes.ok) {
+          notice(ord.message || "Could not start online payment", true);
+          return;
+        }
+        const rzp = new (window as any).Razorpay({
+          key: ord.keyId,
+          amount: ord.amount,
+          currency: ord.currency || "INR",
+          name: s.store?.name || "NearbyKiranam",
+          description: "Kirana order payment",
+          order_id: ord.id,
+          prefill: { name: s.user?.name || "", contact: s.user?.phone || "" },
+          handler: (resp: any) => {
+            act(
+              {
+                op: "checkout",
+                lines: payload(ls),
+                total,
+                method: "Razorpay",
+                razorpayOrderId: resp.razorpay_order_id,
+                razorpayPaymentId: resp.razorpay_payment_id,
+                razorpaySignature: resp.razorpay_signature,
+                bag,
+                slot: activeSlot,
+                ...link,
+              },
+              ({ id }) => {
+                B({});
+                K(undefined);
+                H(0);
+                openOrder(id);
+              },
+            );
+          },
+        });
+        rzp.open();
+      } catch {
+        notice("Unable to open Razorpay checkout", true);
+      }
+      return;
+    }
     act(
       {
         op: "checkout",
@@ -445,11 +519,34 @@ export default function Shop() {
           </button>
           <button
             aria-label="Account"
-            className="icon account"
+            className={"icon account" + (s.user ? " signed-in" : "")}
             onClick={() => V("My account")}
+            title={
+              s.user
+                ? `Signed in as ${s.user.name || s.user.phone}`
+                : "Account"
+            }
           >
             <UserRound />
+            {s.user && (
+              <span className="account-name-chip">
+                {s.user.name || s.user.phone}
+              </span>
+            )}
           </button>
+          {s.user && (
+            <button
+              type="button"
+              className="outline login-nav-pill"
+              onClick={() =>
+                act({ op: "logout" }, () => {
+                  notice("Signed out");
+                })
+              }
+            >
+              Sign out
+            </button>
+          )}
           <button className="primary cart" onClick={() => V("My basket")}>
             <ShoppingBag />
             Basket <span>{ls.length}</span>
@@ -591,6 +688,7 @@ export default function Shop() {
             {storeName} · NearbyKiranam
           </span>
           <div className="row">
+            {!s.user && <a href="/login">Customer login</a>}
             <button
               type="button"
               className="linklike"
@@ -757,6 +855,192 @@ export default function Shop() {
                 <button
                   type="button"
                   className="row between account-row"
+                  onClick={() => setPwOpen(!pwOpen)}
+                >
+                  <b>Password &amp; Quick PIN</b>
+                  <small>{pwOpen ? "Close" : "Change ›"}</small>
+                </button>
+                {pwOpen && (
+                  <form
+                    className="stack auth-reset-box"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      act(
+                        {
+                          op: "change_password",
+                          currentPassword: curPw,
+                          newPassword: nextPw,
+                          ...(nextPin ? { newPin: nextPin } : {}),
+                        },
+                        () => {
+                          setCurPw("");
+                          setNextPw("");
+                          setNextPin("");
+                          setPwOpen(false);
+                          notice("Password updated & other devices signed out!");
+                        },
+                      );
+                    }}
+                  >
+                    <label>
+                      Current password or PIN (if set)
+                      <input
+                        type="password"
+                        maxLength={64}
+                        placeholder="Current password / PIN"
+                        value={curPw}
+                        onChange={(e) => setCurPw(e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      New Corporate Password (8+ chars, A–Z, a–z, 0–9, !@#)
+                      <input
+                        type="password"
+                        required
+                        minLength={8}
+                        maxLength={64}
+                        placeholder="e.g. StorePass@2026"
+                        value={nextPw}
+                        onChange={(e) => setNextPw(e.target.value)}
+                      />
+                      <PasswordStrength password={nextPw} />
+                    </label>
+                    <label>
+                      New Quick PIN (4–6 digits, optional)
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        pattern="\d{4,6}"
+                        maxLength={6}
+                        placeholder="e.g. 2580"
+                        value={nextPin}
+                        onChange={(e) =>
+                          setNextPin(e.target.value.replace(/\D/g, ""))
+                        }
+                      />
+                    </label>
+                    <button type="submit" className="primary">
+                      Update password &amp; PIN
+                    </button>
+                  </form>
+                )}
+                <button
+                  type="button"
+                  className="row between account-row"
+                  onClick={() => setTotpOpen(!totpOpen)}
+                >
+                  <b>2FA Authenticator App</b>
+                  <small>
+                    {s.customerTotpEnabled
+                      ? "Active ✓"
+                      : totpOpen
+                        ? "Close"
+                        : "Set up ›"}
+                  </small>
+                </button>
+                {totpOpen && (
+                  <div className="stack auth-reset-box">
+                    {s.customerTotpEnabled ? (
+                      <>
+                        <small>
+                          2FA is enabled. You can use your 6-digit Authenticator
+                          code both as a 2nd verification step and via the{" "}
+                          <b>2FA</b> tab on the login screen.
+                        </small>
+                        <button
+                          type="button"
+                          className="outline"
+                          onClick={() =>
+                            act({ op: "disable_totp" }, () => {
+                              setTotpSetup(undefined);
+                              notice("Customer 2FA disabled");
+                            })
+                          }
+                        >
+                          Disable 2FA
+                        </button>
+                      </>
+                    ) : totpSetup ? (
+                      <form
+                        className="stack"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          act(
+                            { op: "confirm_totp", code: totpCode },
+                            () => {
+                              setTotpSetup(undefined);
+                              setTotpCode("");
+                              notice(
+                                "2FA Authenticator activated! You can now sign in with 2FA too.",
+                              );
+                            },
+                          );
+                        }}
+                      >
+                        <small>
+                          Scan with Google Authenticator, Microsoft
+                          Authenticator, or Authy:
+                        </small>
+                        <div className="row wrap">
+                          <QR
+                            value={totpSetup.uri}
+                            size={136}
+                            label="Customer 2FA QR"
+                          />
+                          <div className="stack grow">
+                            <code className="mfa-secret">{totpSetup.secret}</code>
+                            <input
+                              required
+                              inputMode="numeric"
+                              maxLength={6}
+                              placeholder="Enter 6-digit code"
+                              value={totpCode}
+                              onChange={(e) =>
+                                setTotpCode(e.target.value.replace(/\D/g, ""))
+                              }
+                            />
+                            <div className="row wrap">
+                              <button type="submit" className="primary">
+                                Confirm 2FA
+                              </button>
+                              <button
+                                type="button"
+                                className="outline"
+                                onClick={() => {
+                                  setTotpSetup(undefined);
+                                  setTotpCode("");
+                                }}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        <small>
+                          Link an Authenticator app for stronger login security
+                          plus fast one-code sign-in via the <b>2FA</b> tab.
+                        </small>
+                        <button
+                          type="button"
+                          className="outline blue-tint"
+                          onClick={() =>
+                            act({ op: "setup_totp" }, (res) =>
+                              setTotpSetup(res),
+                            )
+                          }
+                        >
+                          Enable 2FA Authenticator
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="row between account-row"
                   onClick={() => V("Support")}
                 >
                   <b>Help &amp; support</b>
@@ -767,19 +1051,34 @@ export default function Shop() {
                   </small>
                 </button>
               </div>
-              <button
-                className="outline"
-                onClick={() =>
-                  act({ op: "logout" }, () => {
-                    B({});
-                    L([]);
-                    K(undefined);
-                    closed();
-                  })
-                }
-              >
-                Sign out
-              </button>
+              <div className="row wrap">
+                <button
+                  className="outline grow"
+                  onClick={() =>
+                    act({ op: "logout" }, () => {
+                      B({});
+                      L([]);
+                      K(undefined);
+                      closed();
+                    })
+                  }
+                >
+                  Sign out
+                </button>
+                <button
+                  className="outline"
+                  onClick={() =>
+                    act({ op: "logout_all" }, () => {
+                      B({});
+                      L([]);
+                      K(undefined);
+                      closed();
+                    })
+                  }
+                >
+                  Sign out all devices
+                </button>
+              </div>
             </div>
           ) : panel === "Product details" && p ? (
             <div className="stack">
@@ -975,6 +1274,83 @@ export default function Shop() {
                 onChange={(e) => N(e.target.value)}
                 placeholder="2 kg rice, 1 packet milk…"
               />
+              <div className="row wrap">
+                <button
+                  type="button"
+                  className="outline blue-tint"
+                  disabled={!note.trim() || aiPlan?.busy}
+                  onClick={async () => {
+                    setAiPlan({ busy: true });
+                    try {
+                      const res = await fetch("/api/ai/shop-assistant", {
+                        method: "POST",
+                        headers: {
+                          "Content-Type": "application/json",
+                          "x-neki": "customer",
+                        },
+                        body: JSON.stringify({ message: note, store: s.store?.id }),
+                      });
+                      const data = await res.json();
+                      if (!res.ok) throw new Error(data.message || "AI failed");
+                      setAiPlan(data);
+                    } catch (e: any) {
+                      setAiPlan(undefined);
+                      notice(e?.message || "Could not run AI matcher", true);
+                    }
+                  }}
+                >
+                  {aiPlan?.busy ? "Matching with AI..." : "AI Match & Fill Basket"}
+                </button>
+              </div>
+              {aiPlan && !aiPlan.busy && (
+                <aside className="stack upi-verify-box">
+                  <div className="row between wrap">
+                    <b>{aiPlan.engine || "AI Assistant"}</b>
+                    <button type="button" onClick={() => setAiPlan(undefined)}>
+                      Dismiss
+                    </button>
+                  </div>
+                  <small>{aiPlan.reply}</small>
+                  {aiPlan.items && aiPlan.items.length > 0 && (
+                    <>
+                      <div className="stack">
+                        {aiPlan.items.map((it) => (
+                          <small key={it.id}>
+                            + <b>{it.name}</b> ({it.unit === "kg" ? `${it.qty} g` : `${it.qty} × ${it.unit}`})
+                          </small>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        className="primary"
+                        onClick={() => {
+                          B((prev) => {
+                            const next = { ...prev };
+                            for (const it of aiPlan.items!) {
+                              const p = s.products.find((x) => x.id === it.id);
+                              if (p) next[it.id] = Math.min(p.stock, (next[it.id] || 0) + it.qty);
+                            }
+                            return next;
+                          });
+                          notice(`Added ${aiPlan.items!.length} matched item(s) to basket`);
+                          setAiPlan(undefined);
+                          V("My basket");
+                        }}
+                      >
+                        Add {aiPlan.items.length} item(s) to basket
+                      </button>
+                    </>
+                  )}
+                  {aiPlan.unavailable && aiPlan.unavailable.length > 0 && (
+                    <small>
+                      Needs shop check:{" "}
+                      {aiPlan.unavailable
+                        .map((u) => (u.suggestion ? `${u.query} (${u.suggestion})` : u.query))
+                        .join(", ")}
+                    </small>
+                  )}
+                </aside>
+              )}
               <ListAvailability note={note} products={s.products} />
               <details className="original-list-text">
                 <summary>Or import from a text / CSV file</summary>
@@ -1148,10 +1524,44 @@ export default function Shop() {
                           value={method}
                           onChange={(e) => M(e.target.value)}
                         >
-                          <option value="Counter">Cash or UPI at pickup</option>
+                          <option value="Counter">
+                            Pay at Store (Offline Cash / Counter UPI)
+                          </option>
+                          <option value="UPI">
+                            Pay Online Now via UPI ({s.store?.settlementUpi || "7997238424@ibl"})
+                          </option>
+                          {s.payments?.razorpay && (
+                            <option value="Razorpay">
+                              Pay Online (Razorpay UPI / Card)
+                            </option>
+                          )}
                           <option>Demo prepaid</option>
                         </select>
                       </label>
+                      {method === "Counter" && (
+                        <aside className="stack store-pay-box">
+                          <span className="zone-pill zone-offline">
+                            OFFLINE STORE PAY · DUE AT PICKUP
+                          </span>
+                          <small>
+                            Pay <b>{money(total)}</b> by Cash or shop UPI QR
+                            after you visit the store to collect your packed bag.
+                          </small>
+                        </aside>
+                      )}
+                      {method === "UPI" && (
+                        <aside className="stack upi-pay-box pay-zone-card">
+                          <span className="zone-pill zone-pay">
+                            ONLINE UPI · PAY {money(total)} TO{" "}
+                            {s.store?.settlementUpi || "7997238424@ibl"}
+                          </span>
+                          <small>
+                            Tap &ldquo;Place order &amp; Pay via UPI&rdquo; to
+                            scan the store&apos;s QR code or open PhonePe / GPay
+                            immediately.
+                          </small>
+                        </aside>
+                      )}
                       {method === "Demo prepaid" && (
                         <aside>Simulated payment. No money will move.</aside>
                       )}
@@ -1190,7 +1600,11 @@ export default function Shop() {
                         ? "Checkout"
                         : method === "Counter"
                           ? "Place order"
-                          : "Simulate payment & order"}
+                          : method === "UPI"
+                            ? "Place order & Pay via UPI"
+                            : method === "Razorpay"
+                              ? "Pay & Place order"
+                              : "Simulate payment & order"}
                     <ArrowRight />
                   </button>
                 </>

@@ -50,6 +50,11 @@ export type Order = {
   total: number;
   paid: number;
   method: string;
+  upiRef?: string;
+  paymentId?: string;
+  refundDue?: number;
+  refundStatus?: "Pending" | "Refunded";
+  customerUpi?: string;
   bag: string;
   created: number;
   arrival?: boolean;
@@ -94,6 +99,7 @@ export type StoreSummary = {
   locality: string;
   postalCode: string;
   address: string;
+  settlementUpi?: string;
   status: StoreStatus;
   open: number;
   close: number;
@@ -109,6 +115,7 @@ export type StaffMember = {
   phone: string;
   name: string;
   role: StaffRole;
+  hasTotp?: boolean;
   active: boolean;
   createdAt: number;
 };
@@ -173,6 +180,28 @@ export type AuditEntry = {
   target: string;
   reason: string;
   createdAt: number;
+};
+export type ComplianceAlert = {
+  id: string;
+  severity: "critical" | "warning" | "info";
+  category: string;
+  actorRole: string;
+  actorId: string;
+  storeId: string;
+  title: string;
+  detail: string;
+  ip: string;
+  status: "Open" | "Acknowledged" | "Resolved";
+  resolvedBy?: string;
+  resolutionNote?: string;
+  createdAt: number;
+  resolvedAt?: number;
+};
+export type ActiveLockout = {
+  key: string;
+  fails: number;
+  lockedUntil: number;
+  lastFail: number;
 };
 export type LedgerEntry = {
   id: string;

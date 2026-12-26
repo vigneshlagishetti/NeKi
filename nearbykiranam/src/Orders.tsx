@@ -540,6 +540,9 @@ export function Ticket({
   const [expanded, expand] = useState(false);
   const [edit, E] = useState(false);
   const [receiptBusy, setReceiptBusy] = useState(false);
+  const [utr, setUtr] = useState("");
+  const [showUpiBox, setShowUpiBox] = useState(false);
+  const [refundUpi, setRefundUpi] = useState(o.customerUpi || "");
   const done = terminal(o),
     ready = o.status === "Ready",
     packing = ["Accepted", "Packing"].includes(o.status);
@@ -650,10 +653,66 @@ export function Ticket({
             </b>
             <p>{o.reason}</p>
             <small>
-              {o.method === "Demo prepaid"
-                ? "Demo refund · " + money(o.total)
-                : "No payment taken"}
+              {o.refundDue ? (
+                o.method === "Demo prepaid" ? (
+                  `Demo refund · ${money(o.refundDue)}`
+                ) : o.method === "Razorpay" ? (
+                  `Razorpay refund initiated · ${money(o.refundDue)}`
+                ) : o.refundStatus === "Refunded" ? (
+                  `UPI refund sent · ${money(o.refundDue)}`
+                ) : (
+                  `UPI refund pending · ${money(o.refundDue)} (shop to return via UPI)`
+                )
+              ) : o.method === "Demo prepaid" ? (
+                "Demo refund · " + money(o.total)
+              ) : (
+                "No payment taken"
+              )}
             </small>
+            {Boolean(o.refundDue) && o.refundStatus === "Pending" && (
+              <div className="stack">
+                {merchant ? (
+                  <>
+                    {o.customerUpi && (
+                      <small>
+                        Send refund to customer UPI: <b>{o.customerUpi}</b>
+                      </small>
+                    )}
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() =>
+                        send("mark_upi_refund", {}, () =>
+                          notice("UPI refund marked sent · #" + o.id),
+                        )
+                      }
+                    >
+                      Mark UPI refund sent ({money(o.refundDue!)})
+                    </button>
+                  </>
+                ) : (
+                  <form
+                    className="row wrap"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      send("set_refund_upi", { customerUpi: refundUpi }, () =>
+                        notice("Refund UPI ID saved for shop"),
+                      );
+                    }}
+                  >
+                    <input
+                      required
+                      placeholder="Your UPI ID for refund (e.g. name@upi)"
+                      value={refundUpi}
+                      onChange={(e) => setRefundUpi(e.target.value)}
+                    />
+                    <button type="submit" className="outline">
+                      Save refund UPI
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -679,28 +738,277 @@ export function Ticket({
           {!merchant && (!done || o.status === "Collected") && (
             <OrderSteps order={o} />
           )}
+          {!merchant && !done && o.paid >= o.total && (
+            <aside className="paid-banner">
+              <b>✓ Paid {money(o.total)} ({o.method})</b>
+              <small>
+                {ready
+                  ? "Bag is ready! Show the Store Pickup QR or PIN below at the counter."
+                  : "No more payment needed. Wait for READY, then show the Store QR or PIN below."}
+              </small>
+            </aside>
+          )}
+          {!done && o.paid < o.total && (() => {
+            const due = o.total - o.paid;
+            const upiId = state.store?.settlementUpi || "7997238424@ibl";
+            const storeName = state.store?.name || "Pooja Kiranam";
+            const upiUri = `upi://pay?${new URLSearchParams({
+              pa: upiId,
+              pn: storeName.slice(0, 50),
+              am: (due / 100).toFixed(2),
+              cu: "INR",
+              tn: "NeKi Order #" + o.id,
+            }).toString()}`;
+            if (merchant) {
+              return (o.upiRef || o.method === "UPI") ? (
+                <aside className="stack upi-verify-box">
+                  <div className="row between wrap">
+                    <b>
+                      {o.upiRef
+                        ? `UPI Ref submitted: ${o.upiRef}`
+                        : "Customer chose UPI payment"}
+                    </b>
+                    <span className="inv-badge low">{money(due)} due</span>
+                  </div>
+                  <small>
+                    Verify {money(due)} received in <b>{upiId}</b>, then confirm:
+                  </small>
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() =>
+                      send("confirm_upi", {}, () =>
+                        notice("UPI payment verified · #" + o.id),
+                      )
+                    }
+                  >
+                    Confirm UPI received ({money(due)})
+                  </button>
+                </aside>
+              ) : null;
+            }
+            const upiOpen = o.method === "UPI" || Boolean(o.upiRef) || showUpiBox;
+            return (
+              <div className="stack pay-mode-wrap">
+                <div className="pay-mode-switch" role="tablist" aria-label="Choose how to pay">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={upiOpen}
+                    className={"pay-mode-tab pay-online " + (upiOpen ? "active" : "")}
+                    onClick={() => setShowUpiBox(true)}
+                  >
+                    <div className="row between" style={{ width: "100%" }}>
+                      <b>Pay Online (UPI QR)</b>
+                      <span className="mode-badge mode-online">
+                        {upiOpen ? "ACTIVE" : "QR / APP"}
+                      </span>
+                    </div>
+                    <small>Scan QR or GPay / PhonePe now</small>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={!upiOpen}
+                    disabled={Boolean(o.upiRef)}
+                    className={"pay-mode-tab pay-store " + (!upiOpen ? "active" : "")}
+                    onClick={() => {
+                      if (o.method === "UPI" && !o.upiRef) {
+                        send("switch_to_counter", {}, () => {
+                          setShowUpiBox(false);
+                          notice("Switched to Pay at Store (Offline)");
+                        });
+                      } else {
+                        setShowUpiBox(false);
+                      }
+                    }}
+                  >
+                    <div className="row between" style={{ width: "100%" }}>
+                      <b>Pay at Store (Offline)</b>
+                      <span className="mode-badge mode-offline">
+                        {!upiOpen ? "ACTIVE" : "CASH / SHOP"}
+                      </span>
+                    </div>
+                    <small>Pay Cash or UPI when picking up</small>
+                  </button>
+                </div>
+
+                {upiOpen ? (
+                  <aside className="stack upi-pay-box pay-zone-card">
+                    <div className="row between wrap">
+                      <span className="zone-pill zone-pay">
+                        <span className="pulse-dot" /> STEP 1 · PAYMENT QR (UPI ONLY)
+                      </span>
+                      <button
+                        type="button"
+                        className="outline upi-copy-pill"
+                        title="Click to copy store UPI ID"
+                        onClick={async () => {
+                          await navigator.clipboard?.writeText(upiId).catch(() => {});
+                          notice("UPI ID copied: " + upiId);
+                        }}
+                      >
+                        {upiId} · Copy
+                      </button>
+                    </div>
+                    <div className="row between wrap">
+                      <b>Pay {money(due)} directly to {storeName}</b>
+                      <small>₹0 extra fee</small>
+                    </div>
+                    {o.upiRef && (
+                      <div className="proposal-note">
+                        <b>UTR {o.upiRef} submitted</b> · Shop will verify and mark Paid shortly.
+                      </div>
+                    )}
+                    <div className="upi-pay-body">
+                      <div
+                        className="upi-qr-frame"
+                        title="Scan this QR ONLY inside PhonePe, GPay, Paytm, or BHIM to pay money"
+                      >
+                        <QR value={upiUri} size={136} label="UPI payment QR" />
+                        <span className="qr-ribbon qr-ribbon-pay">
+                          UPI PAY QR · {money(due)}
+                        </span>
+                      </div>
+                      <div className="stack grow" style={{ gap: 8 }}>
+                        <div className="guide-mini">
+                          <b>How to pay:</b> Scan this QR or tap below, then
+                          enter the 12-digit UTR number from your UPI receipt.
+                        </div>
+                        <a className="primary upi-app-btn" href={upiUri}>
+                          Open UPI App · Pay {money(due)}
+                        </a>
+                      </div>
+                    </div>
+                    <form
+                      className="upi-utr-row"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        send("submit_upi", { utr }, () => {
+                          setUtr("");
+                          notice("UPI UTR submitted · Shop will verify");
+                        });
+                      }}
+                    >
+                      <input
+                        required
+                        inputMode="numeric"
+                        minLength={6}
+                        maxLength={24}
+                        placeholder="Enter 12-digit UPI UTR / Ref"
+                        value={utr}
+                        onChange={(e) => setUtr(e.target.value)}
+                      />
+                      <button type="submit" className="primary">
+                        Verify Payment
+                      </button>
+                    </form>
+                  </aside>
+                ) : (
+                  <aside className="stack store-pay-box">
+                    <div className="row between wrap">
+                      <span className="zone-pill zone-offline">
+                        <span className="pulse-dot amber" /> OFFLINE · PAY AT STORE COUNTER
+                      </span>
+                      <b>{money(due)} due at pickup</b>
+                    </div>
+                    <div className="offline-steps">
+                      <div className={"guide-step " + (!ready ? "current" : "done")}>
+                        <b>1. {ready ? "Bag Ready!" : "Wait for Ready"}</b>
+                        <small>
+                          {ready
+                            ? `${storeName} packed your items. Head to the shop now!`
+                            : `Shop is packing (${count}/${o.lines.length}). No need to visit yet.`}
+                        </small>
+                      </div>
+                      <div className={"guide-step " + (ready ? "current" : "")}>
+                        <b>2. Pay &amp; Collect at Shop</b>
+                        <small>
+                          Pay {money(due)} by Cash or shop UPI QR at the counter, then show your Store Pass below.
+                        </small>
+                      </div>
+                    </div>
+                  </aside>
+                )}
+              </div>
+            );
+          })()}
           {!merchant &&
             !done &&
             (Date.now() >= o.slot + 7200000 ? (
               <aside>Pickup code expired. Please contact the shop.</aside>
             ) : o.pass && o.pin ? (
-              <div className="pass pickup-pass">
-                <QR value={o.pass} />
-                <div className="pickup-pass-meta stack">
-                  <strong>Pickup pass · #{o.id}</strong>
-                  <small>Pickup PIN</small>
-                  <h2>{o.pin}</h2>
-                  <b>
-                    {ready
-                      ? "Ready for pickup"
-                      : "Wait for the shop to mark your bag ready."}
-                  </b>
-                  <small>
-                    Show this QR or PIN at the counter by{" "}
-                    {time(o.slot + 7200000)}.
-                  </small>
+              o.paid < o.total && (o.method === "UPI" || Boolean(o.upiRef) || showUpiBox) ? (
+                <details className="original-list-text pickup-collapsed">
+                  <summary className="pickup-summary-bar">
+                    <span className="zone-pill zone-wait">STORE PASS</span>
+                    <span className="pin-inline-chip">PIN · {o.pin}</span>
+                    <small>Tap for Store QR (show to shopkeeper)</small>
+                  </summary>
+                  <div className={"pass pickup-pass pickup-zone-card " + (ready ? "ready-pulse" : "")}>
+                    <div className="pickup-qr-frame" title="Shopkeeper scans this QR at counter to verify bag handover">
+                      <QR value={o.pass} size={140} />
+                      <span className="qr-ribbon qr-ribbon-store">
+                        STORE SCAN QR
+                      </span>
+                    </div>
+                    <div className="pickup-pass-meta stack">
+                      <span className={"zone-pill " + (ready ? "zone-ready" : "zone-wait")}>
+                        <span className="pulse-dot" />
+                        {ready ? "READY · SHOW AT SHOP" : "WAIT · DO NOT SCAN WITH GPAY"}
+                      </span>
+                      <div
+                        className="pickup-pin-box"
+                        title="Click to copy Pickup PIN"
+                        onClick={async () => {
+                          await navigator.clipboard?.writeText(o.pin!).catch(() => {});
+                          notice("Pickup PIN copied: " + o.pin);
+                        }}
+                      >
+                        <small>STORE PICKUP PIN · TAP TO COPY</small>
+                        <h2>{o.pin}</h2>
+                      </div>
+                      <small>
+                        Show this QR or tell PIN <b>{o.pin}</b> to {state.store?.name || "shop"} staff by {time(o.slot + 7200000)}.
+                      </small>
+                    </div>
+                  </div>
+                </details>
+              ) : (
+                <div className={"pass pickup-pass pickup-zone-card " + (ready ? "ready-pulse" : "")}>
+                  <div className="pickup-qr-frame" title="Shopkeeper scans this QR at counter to verify bag handover">
+                    <QR value={o.pass} size={148} />
+                    <span className="qr-ribbon qr-ribbon-store">
+                      STORE SCAN QR
+                    </span>
+                  </div>
+                  <div className="pickup-pass-meta stack">
+                    <span className={"zone-pill " + (ready ? "zone-ready" : "zone-wait")}>
+                      <span className="pulse-dot" />
+                      {ready ? "READY · SHOW AT SHOP NOW" : `WAIT · PACKING (${count}/${o.lines.length})`}
+                    </span>
+                    <div
+                      className="pickup-pin-box"
+                      title="Click to copy Pickup PIN"
+                      onClick={async () => {
+                        await navigator.clipboard?.writeText(o.pin!).catch(() => {});
+                        notice("Pickup PIN copied: " + o.pin);
+                      }}
+                    >
+                      <small>STORE PICKUP PIN · TAP TO COPY</small>
+                      <h2>{o.pin}</h2>
+                    </div>
+                    <b>
+                      {ready
+                        ? "Ready for pickup"
+                        : "Wait for the shop to mark your bag ready (do NOT scan with GPay)."}
+                    </b>
+                    <small>
+                      Valid at counter until {time(o.slot + 7200000)}.
+                    </small>
+                  </div>
                 </div>
-              </div>
+              )
             ) : (
               <aside>Pickup pass unavailable. Refresh to try again.</aside>
             ))}
@@ -758,6 +1066,56 @@ export function Ticket({
             </b>
             <strong>{money(o.total)}</strong>
           </div>
+          {!failed && Boolean(o.refundDue) && (
+            <aside className="stack upi-verify-box">
+              <b>
+                {o.refundStatus === "Refunded"
+                  ? `Refunded ${money(o.refundDue!)} (${o.method})`
+                  : `UPI refund pending: ${money(o.refundDue!)}`}
+              </b>
+              {o.refundStatus === "Pending" && merchant && (
+                <>
+                  {o.customerUpi && (
+                    <small>
+                      Customer refund UPI: <b>{o.customerUpi}</b>
+                    </small>
+                  )}
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() =>
+                      send("mark_upi_refund", {}, () =>
+                        notice("UPI refund marked sent · #" + o.id),
+                      )
+                    }
+                  >
+                    Mark UPI refund sent ({money(o.refundDue!)})
+                  </button>
+                </>
+              )}
+              {o.refundStatus === "Pending" && !merchant && (
+                <form
+                  className="row wrap"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    send("set_refund_upi", { customerUpi: refundUpi }, () =>
+                      notice("Refund UPI ID saved"),
+                    );
+                  }}
+                >
+                  <input
+                    required
+                    placeholder="Your UPI ID for refund (e.g. name@upi)"
+                    value={refundUpi}
+                    onChange={(e) => setRefundUpi(e.target.value)}
+                  />
+                  <button type="submit" className="outline">
+                    Save refund UPI
+                  </button>
+                </form>
+              )}
+            </aside>
+          )}
         </>
       )}
       {canIssue && item && (

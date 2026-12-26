@@ -17,6 +17,12 @@ async function start(database = "platform") {
   const server = spawn(process.execPath, ["server/launch.mjs"], {
     env: {
       ...process.env,
+      NEKI_NO_DOTENV: "1",
+      DATABASE_URL: "",
+      SUPABASE_URL: "",
+      SUPABASE_ANON_KEY: "",
+      SUPABASE_SERVICE_ROLE_KEY: "",
+      R2_ACCOUNT_ID: "",
       PORT: "3197",
       NEKI_DATA: join(root, database),
       NEKI_STAFF_PASSWORD: "test-login",
@@ -74,8 +80,16 @@ function client(role = "customer", store = "") {
 }
 
 const loginCustomer = async (c, phone, name = "Shopper") => {
+  await c.call({
+    op: "login",
+    authType: "register",
+    username: "cust_" + phone.slice(-4),
+    phone,
+    name,
+    password: "CustPass@" + phone.slice(-4),
+  });
   const { code } = await c.call({ op: "otp", phone });
-  await c.call({ op: "login", name, phone, code });
+  await c.call({ op: "login", phone, code });
 };
 
 test("RBAC rules restrict Packer and Cashier permissions", () => {
@@ -360,6 +374,18 @@ test("Browser shopper denying GPS switches stores while keeping independent cart
     page.setDefaultTimeout(12000);
 
     await page.goto(url);
+    await page.locator(".login-welcome").getByText("Skip the queue.").waitFor();
+    // Unregistered mobile number -> says not registered and automatically switches to Create account pre-filled
+    assert.equal(await page.locator(".login-portal-card").getByLabel("Your name").count(), 0);
+    await page.locator(".login-portal-card").getByLabel("Mobile number").fill("9000000021");
+    await page.locator(".login-portal-card").getByRole("button", { name: "Get OTP" }).click();
+    await page.locator(".login-portal-card aside").getByText(/not registered/i).waitFor();
+    assert.equal(await page.locator(".login-portal-card").getByLabel("Mobile number").inputValue(), "9000000021");
+    await page.locator(".login-portal-card").getByLabel("Full name").fill("Platform Shopper");
+    await page.locator(".login-portal-card").getByLabel(/Username/i).fill("plat_shopper");
+    await page.locator(".login-portal-card").getByLabel("Password").fill("PlatPass@2026");
+    await page.locator(".login-portal-card").getByRole("button", { name: "Create account", exact: true }).click();
+
     await page.getByRole("button", { name: "Add" }).first().click();
     await page.locator(".basket-bubble").getByText("1 item").waitFor();
 
@@ -376,6 +402,16 @@ test("Browser shopper denying GPS switches stores while keeping independent cart
     // Switch back to Pooja Kiranam and verify earlier cart is intact
     await page.goto(url + "/store/PK1001");
     await page.locator(".basket-bubble").getByText("1 item").waitFor();
+
+    // Sign out redirects cleanly back to dedicated /login page -> verify login tabs & reset UI
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await page.locator(".login-welcome").getByText("Skip the queue.").waitFor();
+    await page.locator(".login-portal-card").getByRole("button", { name: /Create account/i }).click();
+    await page.locator(".login-portal-card").getByPlaceholder(/ravi_k/i).waitFor();
+    await page.locator(".login-portal-card").getByRole("button", { name: /^Sign in$/i }).click();
+    await page.locator(".login-portal-card").getByRole("tab", { name: /Password/i }).click();
+    await page.locator(".login-portal-card").getByRole("button", { name: /Forgot password/i }).click();
+    await page.locator(".login-portal-card").getByRole("heading", { name: /Reset Password & PIN/i }).waitFor();
 
     // Navigate from /admin to /apply via Partner apply link
     await page.goto(url + "/admin");
@@ -641,6 +677,18 @@ test("Browser shopper denying GPS switches stores while keeping independent cart
     assert.match(scanListJson.text || "", /tomato/i);
 
     // Upload list: fuzzy-matches OCR errors ("ce cream", "tomatos") & filters checkbox noise ("౨ ik i")
+    await page.request.post(url + "/api/action", {
+      headers: { "x-neki": "customer" },
+      data: {
+        key: randomUUID(),
+        op: "login",
+        authType: "register",
+        username: "list_tester",
+        phone: "9000000077",
+        name: "List Tester",
+        password: "ListPass@2026",
+      },
+    });
     const otpRes = await page.request.post(url + "/api/action", {
       headers: { "x-neki": "customer" },
       data: { key: randomUUID(), op: "otp", phone: "9000000077" },
@@ -651,7 +699,6 @@ test("Browser shopper denying GPS switches stores while keeping independent cart
       data: {
         key: randomUUID(),
         op: "login",
-        name: "List Tester",
         phone: "9000000077",
         code: custOtp,
       },

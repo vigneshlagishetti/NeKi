@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -13,14 +14,60 @@ import {
   slots,
 } from "../build/server/shop.js";
 import {
+  assertNotLocked,
+  assertStrongPassword,
+  assertStrongPin,
+  authenticatePlatformAdmin,
+  changeAuthenticatedPassword,
+  clearAuthFailure,
+  completePasswordReset,
   deleteSession,
+  generateTotpSecret,
+  getCustomerTotpSecret,
   getSession,
   hashPassword,
+  issueMobileOtp,
+  listPlatformAdmins,
+  loginCustomerWithTotp,
+  loginWithIdentifierPassword,
+  loginWithPhonePin,
+  recordAuthFailure,
+  registerCustomerAccount,
   registerOrLoginCustomerPassword,
+  requestPasswordReset,
+  revokeSessionsBySubject,
   saveSession,
+  upsertPlatformAdmin,
   verifyPassword,
+  verifySupabaseJwt,
+  verifyTotpCode,
 } from "../build/server/auth.js";
-import { initDatabase } from "../build/server/db.js";
+import {
+  buildUpiLink,
+  verifyRazorpaySignature,
+} from "../build/server/payments.js";
+import {
+  runMerchantRestockAgent,
+  runShopAssistantAgent,
+  runSupportTriageAgent,
+} from "../build/server/agents.js";
+import {
+  authenticateStaff,
+  authenticateStaffWithTotp,
+  initDatabase,
+  listActiveLockouts,
+  listComplianceAlerts,
+  listMaintenanceStats,
+  runDatabaseMaintenance,
+} from "../build/server/db.js";
+import {
+  getStorageProvider,
+  signR2Request,
+} from "../build/server/storage.js";
+import {
+  resolveComplianceAlert,
+  writeCompliance,
+} from "../build/server/platform.js";
 import { stockSeed } from "../build/src/model.js";
 const user = { phone: "9000000018", name: "Test" };
 function setup() {
@@ -592,6 +639,268 @@ test("durable scrypt auth, customer PIN login, and persistent DB sessions surviv
     });
     assert.equal(signedIn.phone, "9876543210");
 
+    // Weak passwords & weak sequential PINs are rejected under corporate policy
+    assert.throws(() => assertStrongPassword("weakpass"));
+    assert.throws(() => assertStrongPin("1234"));
+    assert.throws(() => assertStrongPin("0000"));
+    assertStrongPassword("MyPass@2026");
+    assertStrongPin("2580");
+
+    // Full account signup with Username + Email + Phone + Corporate Password + Quick PIN
+    const fullAcc = await registerCustomerAccount(db, {
+      username: "kiran_shopper",
+      email: "kiran@example.com",
+      phone: "9876543211",
+      name: "Kiran",
+      password: "MyPassword@9",
+      pin: "2580",
+    });
+    assert.equal(fullAcc.phone, "9876543211");
+    assert.equal(
+      (
+        await loginWithIdentifierPassword(db, {
+          identifier: "kiran_shopper",
+          password: "MyPassword@9",
+        })
+      ).phone,
+      "9876543211",
+    );
+    assert.equal(
+      (
+        await loginWithIdentifierPassword(db, {
+          identifier: "kiran@example.com",
+          password: "MyPassword@9",
+        })
+      ).phone,
+      "9876543211",
+    );
+    assert.equal(
+      (
+        await loginWithIdentifierPassword(db, {
+          identifier: "9876543211",
+          password: "MyPassword@9",
+        })
+      ).phone,
+      "9876543211",
+    );
+    assert.equal(
+      (
+        await loginWithPhonePin(db, {
+          phone: "9876543211",
+          pin: "2580",
+        })
+      ).phone,
+      "9876543211",
+    );
+    await assert.rejects(() =>
+      loginWithPhonePin(db, { phone: "9876543211", pin: "0000" }),
+    );
+
+    // 5 consecutive failed logins trigger 15-minute DB account lockout
+    for (let i = 0; i < 5; i++) {
+      await recordAuthFailure(db, "cust:lock_test");
+    }
+    await assert.rejects(() => assertNotLocked(db, "cust:lock_test"));
+    await clearAuthFailure(db, "cust:lock_test");
+    await assertNotLocked(db, "cust:lock_test");
+
+    // TOTP 2FA authenticator setup & code verification
+    const secret = generateTotpSecret();
+    assert.ok(secret.length >= 16);
+    const b32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let bits = 0;
+    let val = 0;
+    const raw = [];
+    for (const c of secret) {
+      val = (val << 5) | b32.indexOf(c);
+      bits += 5;
+      if (bits >= 8) {
+        raw.push((val >>> (bits - 8)) & 255);
+        bits -= 8;
+      }
+    }
+    const step = Buffer.alloc(8);
+    step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+    const dig = createHmac("sha1", Buffer.from(raw)).update(step).digest();
+    const off = dig[dig.length - 1] & 0x0f;
+    const bin =
+      ((dig[off] & 0x7f) << 24) |
+      ((dig[off + 1] & 0xff) << 16) |
+      ((dig[off + 2] & 0xff) << 8) |
+      (dig[off + 3] & 0xff);
+    const validTotp = String(bin % 1000000).padStart(6, "0");
+    assert.equal(verifyTotpCode(secret, validTotp), true);
+    assert.equal(verifyTotpCode(secret, "000001"), false);
+
+    // Direct 2FA login helpers for Merchant & Customer
+    const beforeMfaStaff = await authenticateStaffWithTotp(
+      db,
+      "pooja",
+      validTotp,
+    );
+    assert.equal(beforeMfaStaff.status, "not_enabled");
+    await db.query(
+      "update store_memberships set totp_secret=$1 where store_id='pooja' and role='Owner'",
+      [secret],
+    );
+    const badMfaStaff = await authenticateStaffWithTotp(db, "pooja", "000001");
+    assert.equal(badMfaStaff.status, "invalid");
+    const okMfaStaff = await authenticateStaffWithTotp(db, "pooja", validTotp);
+    assert.equal(okMfaStaff.status, "ok");
+
+    await assert.rejects(
+      () => loginCustomerWithTotp(db, { identifier: "unknown_2fa", code: validTotp }),
+      (err) => err?.notRegistered === true,
+    );
+    await db.query(
+      "update customer_accounts set totp_secret=$1 where phone='9876543211'",
+      [secret],
+    );
+    assert.equal(await getCustomerTotpSecret(db, "9876543211"), secret);
+    const directCust = await loginCustomerWithTotp(db, {
+      identifier: "kiran_shopper",
+      code: validTotp,
+    });
+    assert.equal(directCust.phone, "9876543211");
+    await assert.rejects(() =>
+      loginCustomerWithTotp(db, { identifier: "kiran_shopper", code: "000001" }),
+    );
+    // Customer with 2FA enabled can also reset password using Authenticator App
+    const custTotpReset = await requestPasswordReset(db, {
+      role: "customer",
+      identifier: "kiran_shopper",
+    });
+    assert.equal(custTotpReset.method, "totp");
+    await completePasswordReset(db, {
+      role: "customer",
+      resetId: "totp",
+      identifier: "kiran_shopper",
+      code: validTotp,
+      newPassword: "ResetWith2fa@99",
+    });
+    await loginWithIdentifierPassword(db, {
+      identifier: "kiran_shopper",
+      password: "ResetWith2fa@99",
+    });
+    await db.query(
+      "update customer_accounts set totp_secret=null where phone='9876543211'",
+    );
+    await db.query(
+      "update store_memberships set totp_secret=null where store_id='pooja' and role='Owner'",
+    );
+
+    // Unregistered mobile, PIN, and username/email trigger NotRegisteredError before account creation
+    await assert.rejects(
+      () => issueMobileOtp(db, "9876599999"),
+      (err) => err?.notRegistered === true,
+    );
+    await assert.rejects(
+      () =>
+        loginWithIdentifierPassword(db, {
+          identifier: "unknown_user",
+          password: "SomePassword@1",
+        }),
+      (err) => err?.notRegistered === true,
+    );
+    await assert.rejects(
+      () => loginWithPhonePin(db, { phone: "9876599999", pin: "2580" }),
+      (err) => err?.notRegistered === true,
+    );
+
+    // Direct Google OAuth pending completion token links to customer account cleanly
+    await db.query(
+      `insert into otp_challenges(id, target, channel, code_hash, tries, expires)
+       values('goog_test123', $1, 'google_pending', 'ok', 0, $2)`,
+      [
+        JSON.stringify({
+          uid: "google:sub_001",
+          email: "google_buyer@example.com",
+          name: "Google Buyer",
+        }),
+        Date.now() + 60000,
+      ],
+    );
+    const pendingRes = await verifySupabaseJwt(db, "goog_test123");
+    assert.equal(pendingRes.needsPhone, true);
+    assert.equal(pendingRes.email, "google_buyer@example.com");
+    const completedRes = await verifySupabaseJwt(
+      db,
+      "goog_test123",
+      "9876511111",
+      "Google Buyer",
+    );
+    assert.equal(completedRes.user?.phone, "9876511111");
+    assert.equal(completedRes.user?.name, "Google Buyer");
+
+    // Separate Admin vs Merchant (Pooja) vs Customer credentials
+    const primaryAdmin = await authenticatePlatformAdmin(
+      db,
+      process.env.NEKI_ADMIN_ID || "vignesh",
+      process.env.NEKI_ADMIN_PASSWORD || "neki-admin",
+    );
+    assert.equal(primaryAdmin?.role, "SuperAdmin");
+    // Co-admin created by SuperAdmin works; regular Admin cannot create other Admins
+    await upsertPlatformAdmin(db, primaryAdmin?.role, {
+      username: "ops_helper",
+      name: "Ops Helper",
+      role: "Admin",
+      password: "OpsPass@99",
+    });
+    const ops = await authenticatePlatformAdmin(db, "ops_helper", "OpsPass@99");
+    assert.equal(ops?.role, "Admin");
+    await assert.rejects(() =>
+      upsertPlatformAdmin(db, ops?.role, {
+        username: "rogue_admin",
+        password: "BadPass@1",
+      }),
+    );
+    assert.equal((await listPlatformAdmins(db)).length, 2);
+    // Customer password cannot authenticate as Pooja Kiranam staff or Platform Admin
+    assert.equal(await authenticateStaff(db, "pooja", "MyPassword@9"), undefined);
+    assert.equal(await authenticatePlatformAdmin(db, "kiran_shopper", "MyPassword@9"), undefined);
+
+    // Global session revocation ("Sign out all devices")
+    await saveSession(db, "sess_a", {
+      kind: "customer",
+      subject: "customer:9876543211",
+      user: fullAcc,
+      expires: Date.now() + 60000,
+    });
+    await saveSession(db, "sess_b", {
+      kind: "customer",
+      subject: "customer:9876543211",
+      user: fullAcc,
+      expires: Date.now() + 60000,
+    });
+    assert.equal(await revokeSessionsBySubject(db, "customer:9876543211"), 2);
+    assert.equal(await getSession(db, "sess_a"), undefined);
+
+    // Idle timeout expiry (passive reads must NOT extend lastActive; active touch MUST extend it)
+    const oldTs = Date.now() - 10 * 60 * 1000;
+    await saveSession(db, "sess_idle_check", {
+      kind: "customer",
+      subject: "customer:9876543211",
+      user: fullAcc,
+      createdAt: oldTs,
+      lastActive: oldTs,
+      expires: Date.now() + 600000,
+    });
+    const passive = await getSession(db, "sess_idle_check");
+    assert.equal(passive?.lastActive, oldTs);
+    const touched = await getSession(db, "sess_idle_check", { touch: true });
+    assert.ok((touched?.lastActive || 0) > oldTs);
+
+    // Expired idle token returns undefined and deletes row from user_sessions
+    await saveSession(db, "sess_idle", {
+      kind: "customer",
+      subject: "customer:9876543211",
+      user: fullAcc,
+      createdAt: Date.now() - 40 * 60 * 1000,
+      lastActive: Date.now() - 35 * 60 * 1000,
+      expires: Date.now() + 60000,
+    });
+    assert.equal(await getSession(db, "sess_idle"), undefined);
+
     const sessToken = "tok_" + Math.random().toString(36).slice(2);
     await saveSession(db, sessToken, {
       kind: "customer",
@@ -609,5 +918,408 @@ test("durable scrypt auth, customer PIN login, and persistent DB sessions surviv
     await reopened.close();
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("password reset for customer, merchant, and admin + compliance alerts workflow", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "neki-reset-"));
+  try {
+    const db = await initDatabase(dir);
+
+    // 1. Customer reset + PIN reset + lockout clearing + session revocation
+    const cust = await registerCustomerAccount(db, {
+      username: "reset_buyer",
+      email: "buyer@example.com",
+      phone: "9876500001",
+      name: "Buyer",
+      password: "OldPass@2025",
+      pin: "2580",
+    });
+    await recordAuthFailure(db, "cust:9876500001");
+    await saveSession(db, "cust_old_sess", {
+      kind: "customer",
+      subject: "customer:9876500001",
+      user: cust,
+      expires: Date.now() + 60000,
+    });
+    const custReq = await requestPasswordReset(db, {
+      role: "customer",
+      identifier: "reset_buyer",
+    });
+    assert.ok(custReq.code);
+    const custDone = await completePasswordReset(db, {
+      role: "customer",
+      resetId: custReq.resetId,
+      code: custReq.code,
+      newPassword: "NewPass@2026",
+      newPin: "7391",
+    });
+    assert.equal(custDone.revokedSessions, 1);
+    assert.equal(await getSession(db, "cust_old_sess"), undefined);
+    await assert.rejects(() =>
+      loginWithIdentifierPassword(db, {
+        identifier: "reset_buyer",
+        password: "OldPass@2025",
+      }),
+    );
+    assert.equal(
+      (
+        await loginWithIdentifierPassword(db, {
+          identifier: "reset_buyer",
+          password: "NewPass@2026",
+        })
+      ).phone,
+      "9876500001",
+    );
+    assert.equal(
+      (await loginWithPhonePin(db, { phone: "9876500001", pin: "7391" })).phone,
+      "9876500001",
+    );
+
+    // 2. Merchant reset + Store Code check + authenticated change password
+    const merchReq = await requestPasswordReset(db, {
+      role: "merchant",
+      storeId: "pooja",
+    });
+    assert.ok(merchReq.code);
+    await assert.rejects(() =>
+      completePasswordReset(db, {
+        role: "merchant",
+        resetId: merchReq.resetId,
+        code: merchReq.code,
+        newPassword: "ShopReset@2026",
+        storeId: "pooja",
+        storeCode: "WRONG1",
+        expectedStoreCode: "PK1001",
+      }),
+    );
+    await completePasswordReset(db, {
+      role: "merchant",
+      resetId: merchReq.resetId,
+      code: merchReq.code,
+      newPassword: "ShopReset@2026",
+      storeId: "pooja",
+      storeCode: "PK1001",
+      expectedStoreCode: "PK1001",
+    });
+    assert.ok(await authenticateStaff(db, "pooja", "ShopReset@2026"));
+
+    // 3. Platform Admin reset + persistence across DB reopen
+    const admReq = await requestPasswordReset(db, {
+      role: "admin",
+      username: process.env.NEKI_ADMIN_ID || "vignesh",
+    });
+    assert.ok(admReq.code);
+    await completePasswordReset(db, {
+      role: "admin",
+      resetId: admReq.resetId,
+      code: admReq.code,
+      newPassword: "AdminReset@2026",
+      username: process.env.NEKI_ADMIN_ID || "vignesh",
+    });
+    assert.ok(
+      await authenticatePlatformAdmin(
+        db,
+        process.env.NEKI_ADMIN_ID || "vignesh",
+        "AdminReset@2026",
+      ),
+    );
+    await changeAuthenticatedPassword(db, {
+      role: "admin",
+      subjectKey: process.env.NEKI_ADMIN_ID || "vignesh",
+      currentPassword: "AdminReset@2026",
+      newPassword: "AdminRotated@2026",
+    });
+    assert.ok(
+      await authenticatePlatformAdmin(
+        db,
+        process.env.NEKI_ADMIN_ID || "vignesh",
+        "AdminRotated@2026",
+      ),
+    );
+    await db.close();
+
+    // Ensure custom Admin & Merchant reset passwords survive server DB reopen
+    const db2 = await initDatabase(dir);
+    assert.ok(
+      await authenticatePlatformAdmin(
+        db2,
+        process.env.NEKI_ADMIN_ID || "vignesh",
+        "AdminRotated@2026",
+      ),
+    );
+    assert.ok(await authenticateStaff(db2, "pooja", "ShopReset@2026"));
+
+    // 4. Compliance Alerts + Active Lockout listing & resolution
+    for (let i = 0; i < 5; i++) {
+      await recordAuthFailure(db2, "cust:9988776655");
+    }
+    const lockouts = await listActiveLockouts(db2);
+    assert.equal(lockouts.length, 1);
+    assert.equal(lockouts[0].key, "cust:9988776655");
+
+    const alertId = await writeCompliance(db2, {
+      severity: "critical",
+      category: "lockout",
+      actorRole: "Customer",
+      actorId: "cust:9988776655",
+      title: "Customer Brute Force Lockout",
+      detail: "5/5 failed logins",
+      ip: "127.0.0.1",
+    });
+    const alertsBefore = await listComplianceAlerts(db2);
+    assert.equal(alertsBefore.length, 1);
+    assert.equal(alertsBefore[0].status, "Open");
+
+    await resolveComplianceAlert(
+      db2,
+      alertId,
+      "vignesh",
+      "Resolved",
+      "Verified caller",
+    );
+    const alertsAfter = await listComplianceAlerts(db2);
+    assert.equal(alertsAfter[0].status, "Resolved");
+    assert.equal(alertsAfter[0].resolvedBy, "vignesh");
+
+    // 5. Cloudflare R2 SigV4 signing & storage mode detection + DB cleanup & order archival
+    const signed = signR2Request({
+      method: "PUT",
+      accountId: "acc123",
+      accessKeyId: "key123",
+      secretAccessKey: "sec123",
+      bucket: "neki-media",
+      keyPath: "product-photos/pooja/1.webp",
+      payload: Buffer.from("webpdata"),
+      contentType: "image/webp",
+      now: new Date("2026-12-26T00:00:00Z"),
+    });
+    assert.equal(
+      signed.url,
+      "https://acc123.r2.cloudflarestorage.com/neki-media/product-photos/pooja/1.webp",
+    );
+    assert.ok(signed.headers.Authorization.startsWith("AWS4-HMAC-SHA256 "));
+    assert.equal(getStorageProvider(), "database");
+
+    await db2.query(
+      "insert into otp_challenges(id, target, channel, code_hash, tries, expires) values('expired_otp_1', '999', 'mobile', 'x', 0, $1)",
+      [Date.now() - 60000],
+    );
+    await db2.query(
+      "insert into user_sessions(token, kind, subject, data, expires, created_at) values('expired_sess_1', 'customer', 'customer:999', '{}'::jsonb, $1, $1)",
+      [Date.now() - 60000],
+    );
+    await db2.query(
+      "insert into operations(key, hash, action, response, created) values('old_op_1', 'h', 'test', '{}'::jsonb, $1)",
+      [new Date(Date.now() - 10 * 86400000).toISOString()],
+    );
+    // Insert one old Collected order (40 days old) + one active order inside pooja store doc
+    const stRes = await db2.query("select doc from stores where id='pooja'");
+    const doc = stRes.rows[0].doc;
+    doc.orders.push(
+      {
+        id: "ARC101",
+        status: "Collected",
+        created: Date.now() - 40 * 86400000,
+        total: 5000,
+        paid: 5000,
+        lines: [],
+        user: { phone: "9876543210", name: "Old Buyer" },
+      },
+      {
+        id: "LIVE102",
+        status: "Accepted",
+        created: Date.now() - 40 * 86400000,
+        total: 5000,
+        paid: 5000,
+        lines: [],
+        user: { phone: "9876543210", name: "Active Buyer" },
+      },
+    );
+    await db2.query("update stores set doc=$1::jsonb where id='pooja'", [
+      JSON.stringify(doc),
+    ]);
+
+    const maint = await runDatabaseMaintenance(db2, {
+      opTtlMs: 7 * 86400000,
+      orderArchiveAgeMs: 30 * 86400000,
+    });
+    assert.equal(maint.expiredOtp >= 1, true);
+    assert.equal(maint.expiredSessions >= 1, true);
+    assert.equal(maint.prunedOperations >= 1, true);
+    assert.equal(maint.archivedOrders, 1);
+
+    // Migration marker must survive cleanup intact
+    const migRow = await db2.query(
+      "select id from otp_challenges where id='mig:corp_session_reset_v1'",
+    );
+    assert.equal(migRow.rows.length, 1);
+
+    const statsAfter = await listMaintenanceStats(db2);
+    assert.equal(statsAfter.archivedOrders, 1);
+    const updatedStore = await db2.query("select doc from stores where id='pooja'");
+    const remainingIds = updatedStore.rows[0].doc.orders.map((o) => o.id);
+    assert.equal(remainingIds.includes("ARC101"), false);
+    assert.equal(remainingIds.includes("LIVE102"), true);
+
+    await db2.close();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("UPI QR/UTR checkout, merchant verification, and Razorpay HMAC signature validation", () => {
+  const s = {
+    products: stockSeed(),
+    orders: [],
+    requests: [],
+    settings: { ...seedSettings },
+  };
+  const ledger = [];
+  const { id } = command(
+    s,
+    {
+      op: "checkout",
+      lines: [{ id: 0, qty: 1, price: s.products[0].price }],
+      total: s.products[0].price,
+      slot: slots(s)[2],
+      bag: "Own",
+      method: "UPI",
+    },
+    false,
+    user,
+    { onLedger: (e) => ledger.push(e) },
+  );
+  const o = s.orders.find((x) => x.id === id);
+  assert.equal(o.method, "UPI");
+  assert.equal(o.paid, 0);
+
+  const link = buildUpiLink({
+    upiId: "pooja.kiranam@upi",
+    storeName: "Pooja Kiranam",
+    amountPaise: o.total,
+    orderId: o.id,
+  });
+  assert.ok(link.startsWith("upi://pay?"));
+  assert.ok(link.includes("pa=pooja.kiranam%40upi"));
+
+  command(
+    s,
+    { op: "submit_upi", id: o.id, version: o.version, utr: "435612987654" },
+    false,
+    user,
+    { onLedger: (e) => ledger.push(e) },
+  );
+  assert.equal(o.upiRef, "435612987654");
+  assert.equal(ledger[0].status, "Pending");
+
+  command(s, { op: "confirm_upi", id: o.id, version: o.version }, true, undefined, {
+    onLedger: (e) => ledger.push(e),
+  });
+  assert.equal(o.paid, o.total);
+  assert.equal(ledger[1].status, "Captured");
+
+  // Cancelling a UPI-paid order tracks Pending UPI refund until customer shares UPI / shop marks sent
+  command(
+    s,
+    {
+      op: "cancel",
+      id: o.id,
+      version: o.version,
+      reason: "Customer requested cancellation",
+    },
+    false,
+    user,
+    { onLedger: (e) => ledger.push(e) },
+  );
+  assert.equal(o.refundDue, o.total || ledger[1].amount);
+  assert.equal(o.refundStatus, "Pending");
+  assert.equal(ledger[2].kind, "Refund");
+  assert.equal(ledger[2].status, "Pending");
+  command(
+    s,
+    { op: "set_refund_upi", id: o.id, customerUpi: "ravi@upi" },
+    false,
+    user,
+  );
+  assert.equal(o.customerUpi, "ravi@upi");
+  command(s, { op: "mark_upi_refund", id: o.id }, true);
+  assert.equal(o.refundStatus, "Refunded");
+
+  const prevSecret = process.env.RAZORPAY_KEY_SECRET;
+  process.env.RAZORPAY_KEY_SECRET = "test_rzp_secret";
+  try {
+    const sig = createHmac("sha256", "test_rzp_secret")
+      .update("order_1|pay_1")
+      .digest("hex");
+    assert.equal(
+      verifyRazorpaySignature({
+        razorpayOrderId: "order_1",
+        razorpayPaymentId: "pay_1",
+        razorpaySignature: sig,
+      }),
+      true,
+    );
+    assert.equal(
+      verifyRazorpaySignature({
+        razorpayOrderId: "order_1",
+        razorpayPaymentId: "pay_1",
+        razorpaySignature: "tampered",
+      }),
+      false,
+    );
+  } finally {
+    if (prevSecret === undefined) delete process.env.RAZORPAY_KEY_SECRET;
+    else process.env.RAZORPAY_KEY_SECRET = prevSecret;
+  }
+});
+
+test("AI Shop Assistant, Merchant Restock Planner, and Ticket Triage agents bound outputs safely", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  try {
+    const products = stockSeed();
+    products[0].stock = 5;
+    products[1].stock = 0;
+
+    const shopRes = await runShopAssistantAgent({
+      message: "1 Fresh toned milk\nWhole wheat atta\nDragon fruit",
+      products,
+      storeName: "Pooja Kiranam",
+    });
+    assert.ok(shopRes.items.some((i) => i.id === products[0].id));
+    assert.ok(!shopRes.items.some((i) => i.id === products[1].id));
+    assert.ok(shopRes.unavailable.length >= 1);
+
+    const restockRes = await runMerchantRestockAgent({
+      products,
+      orders: [],
+      storeName: "Pooja Kiranam",
+    });
+    assert.ok(
+      restockRes.restock.some(
+        (r) => r.productId === products[1].id && r.priority === "High",
+      ),
+    );
+
+    const triageRes = await runSupportTriageAgent({
+      ticket: {
+        id: "TKT999",
+        storeId: "pooja",
+        customerPhone: "9876543210",
+        subject: "UPI check",
+        message: "Refund status?",
+        status: "Disputed",
+        disputeReason: "Pending refund",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      actorRole: "Admin",
+      storeName: "Pooja Kiranam",
+    });
+    assert.ok(triageRes.draftReply.includes("TKT999"));
+    assert.equal(triageRes.suggestedAction, "message_merchant");
+  } finally {
+    if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
   }
 });

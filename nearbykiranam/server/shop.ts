@@ -225,6 +225,8 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "ready",
     "verify",
     "collect",
+    "confirm_upi",
+    "mark_upi_refund",
     "missed",
     "cancel",
   ]),
@@ -243,6 +245,8 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "ready",
     "verify",
     "collect",
+    "confirm_upi",
+    "mark_upi_refund",
     "missed",
     "cancel",
   ]),
@@ -257,7 +261,7 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "resolve",
     "ready",
   ]),
-  Cashier: new Set(["verify", "collect", "missed"]),
+  Cashier: new Set(["verify", "collect", "confirm_upi", "mark_upi_refund", "missed"]),
 };
 
 export function canStaffPerform(role: StaffRole, op: string) {
@@ -523,18 +527,23 @@ export function command(
     }
     const total = bill(ls);
     check(total === a.total && total > 0, "Confirm the new total");
-    check(["Counter", "Demo prepaid"].includes(a.method));
+    check(["Counter", "UPI", "Razorpay", "Demo prepaid"].includes(a.method));
+    const isPrepaidOnline =
+      a.method === "Demo prepaid" || a.method === "Razorpay";
     const order: Order = {
       id: "PK" + (1001 + s.orders.length),
       user: u,
       lines: ls,
       ...(preDeducted ? { preDeducted } : {}),
       total,
-      paid: a.method === "Counter" ? 0 : total,
+      paid: isPrepaidOnline ? total : 0,
       status: "Submitted",
       created: Date.now(),
       version: 1,
       method: a.method,
+      ...(a.method === "Razorpay" && a.razorpayPaymentId
+        ? { paymentId: String(a.razorpayPaymentId).slice(0, 60) }
+        : {}),
       bag: str(a.bag, 40),
       slot: a.slot,
       history: [
@@ -542,7 +551,13 @@ export function command(
           message:
             "Order placed · " +
             money(total) +
-            (a.method === "Counter" ? " due at pickup" : " paid (demo)"),
+            (a.method === "Razorpay"
+              ? " paid via Razorpay"
+              : a.method === "UPI"
+                ? " due via UPI"
+                : a.method === "Counter"
+                  ? " due at pickup"
+                  : " paid (demo)"),
           at: Date.now(),
         },
       ],
@@ -556,16 +571,39 @@ export function command(
         method: order.method,
         amount: order.paid,
         status: "Captured",
-        providerRef: "pay_" + order.id + "_" + token().slice(0, 6),
+        providerRef:
+          order.paymentId || "pay_" + order.id + "_" + token().slice(0, 6),
       });
     }
     return { id: order.id };
   }
   const o = s.orders.find((x) => x.id === a.id);
-  check(
-    o && (staff || u?.phone === o.user.phone) && !terminal(o),
-    "Order not available",
-  );
+  check(o && (staff || u?.phone === o.user.phone), "Order not available");
+  if (op === "set_refund_upi") {
+    check(!staff && Boolean(o.refundDue), "No refund pending");
+    const upi = String(a.customerUpi || "")
+      .trim()
+      .slice(0, 60);
+    check(/^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$/.test(upi), "Enter a valid UPI ID");
+    o.customerUpi = upi;
+    o.version++;
+    o.history.push({ message: "Refund UPI ID shared: " + upi, at: Date.now() });
+    return {};
+  }
+  if (op === "mark_upi_refund") {
+    check(
+      staff && Boolean(o.refundDue) && o.refundStatus !== "Refunded",
+      "No pending refund",
+    );
+    o.refundStatus = "Refunded";
+    o.version++;
+    o.history.push({
+      message: "UPI refund sent · " + money(o.refundDue!),
+      at: Date.now(),
+    });
+    return {};
+  }
+  check(!terminal(o), "Order not available");
   check(o.version === a.version, "Order changed. Check the latest details.");
   const packing = ["Submitted", "Packing", "Accepted"].includes(o.status);
   let event: string;
@@ -586,14 +624,23 @@ export function command(
         " · " +
         o.reason;
       if (o.paid) {
-        event += " · Demo refund " + money(o.paid);
+        const refLabel =
+          o.method === "Demo prepaid"
+            ? " · Demo refund "
+            : o.method === "UPI"
+              ? " · UPI refund pending "
+              : " · Refund initiated ";
+        event += refLabel + money(o.paid);
+        o.refundDue = (o.refundDue || 0) + o.paid;
+        o.refundStatus = o.method === "UPI" ? "Pending" : "Refunded";
         hooks?.onLedger?.({
           orderId: o.id,
           kind: "Refund",
           method: o.method,
           amount: o.paid,
-          status: "Refunded",
-          providerRef: "ref_" + o.id + "_" + token().slice(0, 6),
+          status: o.method === "UPI" ? "Pending" : "Refunded",
+          providerRef:
+            o.paymentId || "ref_" + o.id + "_" + token().slice(0, 6),
         });
       }
       o.paid = 0;
@@ -761,21 +808,29 @@ export function command(
     case "resolve": {
       const applyTotalUpdate = (nextTotal: number, nextLines: Line[]) => {
         let msg = "Changes approved · New total " + money(nextTotal);
-        if (o.method === "Demo prepaid") {
-          if (nextTotal < o.total) {
-            const diff = o.total - nextTotal;
-            msg += " · Demo refund " + money(diff);
+        if (o.paid > 0) {
+          if (nextTotal < o.paid) {
+            const diff = o.paid - nextTotal;
+            msg +=
+              (o.method === "Demo prepaid"
+                ? " · Demo refund "
+                : o.method === "UPI"
+                  ? " · UPI refund pending "
+                  : " · Refund initiated ") + money(diff);
+            o.refundDue = (o.refundDue || 0) + diff;
+            o.refundStatus = o.method === "UPI" ? "Pending" : "Refunded";
             hooks?.onLedger?.({
               orderId: o.id,
               kind: "Refund",
               method: o.method,
               amount: diff,
-              status: "Refunded",
-              providerRef: "ref_" + o.id + "_" + token().slice(0, 6),
+              status: o.method === "UPI" ? "Pending" : "Refunded",
+              providerRef:
+                o.paymentId || "ref_" + o.id + "_" + token().slice(0, 6),
             });
-          }
-          if (nextTotal > o.total) {
-            const diff = nextTotal - o.total;
+            o.paid = nextTotal;
+          } else if (nextTotal > o.paid && o.method === "Demo prepaid") {
+            const diff = nextTotal - o.paid;
             msg += " · Demo charge " + money(diff);
             hooks?.onLedger?.({
               orderId: o.id,
@@ -785,8 +840,8 @@ export function command(
               status: "Captured",
               providerRef: "pay_" + o.id + "_" + token().slice(0, 6),
             });
+            o.paid = nextTotal;
           }
-          o.paid = nextTotal;
         }
         o.total = nextTotal;
         o.lines = nextLines;
@@ -876,6 +931,51 @@ export function command(
       o.atStore = true;
       event = "The shop knows you’ve arrived";
       break;
+    case "submit_upi": {
+      check(!staff && o.paid < o.total, "Order is already paid");
+      const utr = String(a.utr || "")
+        .trim()
+        .replace(/[^A-Za-z0-9]/g, "")
+        .slice(0, 24);
+      check(utr.length >= 6, "Enter a valid 12-digit UPI UTR / reference number");
+      o.method = "UPI";
+      o.upiRef = utr;
+      event = `UPI ref ${utr} submitted · Awaiting shop verification`;
+      hooks?.onLedger?.({
+        orderId: o.id,
+        kind: "Capture",
+        method: "UPI",
+        amount: o.total - o.paid,
+        status: "Pending",
+        providerRef: "UTR:" + utr,
+      });
+      break;
+    }
+    case "confirm_upi": {
+      check(staff && o.paid < o.total, "Order is already paid");
+      const due = o.total - o.paid;
+      o.method = "UPI";
+      o.paid = o.total;
+      event = "UPI payment verified · " + money(o.total);
+      hooks?.onLedger?.({
+        orderId: o.id,
+        kind: "Capture",
+        method: "UPI",
+        amount: due,
+        status: "Captured",
+        providerRef: o.upiRef ? "UTR:" + o.upiRef : "upi_" + o.id,
+      });
+      break;
+    }
+    case "switch_to_counter": {
+      check(
+        !staff && o.method === "UPI" && o.paid === 0 && !o.upiRef,
+        "Cannot switch payment after payment is submitted",
+      );
+      o.method = "Counter";
+      event = "Switched to Cash / UPI at pickup";
+      break;
+    }
     case "share":
       check(!staff && o.status === "Ready");
       o.family = a.revoke ? undefined : token();
