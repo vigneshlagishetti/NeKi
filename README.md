@@ -1,10 +1,38 @@
-# NearbyKiranam
+<p align="center">
+  <a href="public/logo.svg" title="Open the NeKi brand mark">
+    <img src="public/logo.svg" alt="NeKi shopping bag brand mark" width="76" height="76" />
+  </a>
+</p>
+
+<h1 align="center">NearbyKiranam</h1>
+
+<p align="center"><strong>Neighbourhood commerce for local grocery shops</strong></p>
+<p align="center"><strong>Tap. Pack. Pick.</strong></p>
+
+<p align="center">
+  <a href="public/hero.webp" title="Open the full-size NeKi store illustration">
+    <img src="public/hero.webp" alt="A local shopkeeper preparing a grocery pickup bag" width="960" />
+  </a>
+</p>
+
+<p align="center"><sub>Click the artwork to open the full-size image.</sub></p>
 
 **NeKi** is a local commerce platform for neighbourhood grocery shops. It gives customers a simple way to order ahead and gives shop teams tools to manage inventory, prepare orders and hand them over at the counter.
 
 The first pilot is **Pooja Kiranam**. The product is designed to support additional independent stores while each shop controls its own catalogue, stock, pricing and customer orders.
 
 > **Product principle:** help local shops serve online orders without losing the personal service and convenience of shopping nearby.
+
+## Storefront imagery
+
+<p align="center">
+  <a href="public/0.webp" title="Milk catalogue image"><img src="public/0.webp" alt="Milk product image" width="112" /></a>
+  <a href="public/1.webp" title="Atta catalogue image"><img src="public/1.webp" alt="Atta product image" width="112" /></a>
+  <a href="public/2.webp" title="Sunflower oil catalogue image"><img src="public/2.webp" alt="Sunflower oil product image" width="112" /></a>
+  <a href="public/3.webp" title="Basmati rice catalogue image"><img src="public/3.webp" alt="Basmati rice product image" width="112" /></a>
+</p>
+
+<p align="center"><sub>Hover over an image for its label, or click to view it at full size.</sub></p>
 
 ## Capabilities
 
