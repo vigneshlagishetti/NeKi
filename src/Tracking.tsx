@@ -1,16 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowRight,
   Bell,
   Check,
   ChevronRight,
+  Clock,
+  Package,
   PackageCheck,
+  QrCode,
   ShoppingBag,
   CircleX,
   X,
 } from "lucide-react";
 import { Line, Order, money, time, unavailableIds } from "./model";
 import { Photo, useApp } from "./shared";
+import { playNotificationChime, showLocalBrowserNotification } from "./push";
 
 const stages = ["Submitted", "Accepted", "Packing", "Ready", "Collected"];
 const labels = ["Placed", "Accepted", "Packing", "Ready", "Picked up"];
@@ -40,6 +45,7 @@ export function updatesFor(order: Order) {
 type Update = ReturnType<typeof updatesFor>[number] & {
   list?: boolean;
   ticket?: boolean;
+  restock?: boolean;
 };
 
 export function OrderSteps({ order }: { order: Order }) {
@@ -64,7 +70,15 @@ export function OrderSteps({ order }: { order: Order }) {
 // bring several packing updates in one response.
 export function useOrderUpdates(reading: boolean) {
   const {
-    state: { orders, user, staff, requests, tickets = [] },
+    state: {
+      orders,
+      user,
+      staff,
+      requests,
+      tickets = [],
+      restockAlerts = [],
+      store,
+    },
   } = useApp();
   const feed = useMemo(
     () =>
@@ -120,9 +134,28 @@ export function useOrderUpdates(reading: boolean) {
         })),
     [tickets, staff],
   );
+  const restockEvents = useMemo(
+    () =>
+      !staff
+        ? restockAlerts
+            .filter((r) => r.inStock)
+            .map((r) => ({
+              restock: true,
+              id: String(r.productId),
+              key: `restock-${r.storeId}-${r.productId}-in`,
+              at: r.notifiedAt || 0,
+              cancelled: false,
+              message: `${r.productName || "Subscribed item"} is back in stock!`,
+            }))
+        : [],
+    [restockAlerts, staff],
+  );
   const combinedFeed = useMemo(
-    () => [...lists, ...ticketEvents, ...feed].sort((a, b) => b.at - a.at),
-    [lists, ticketEvents, feed],
+    () =>
+      [...lists, ...ticketEvents, ...restockEvents, ...feed].sort(
+        (a, b) => b.at - a.at,
+      ),
+    [lists, ticketEvents, restockEvents, feed],
   );
   const previous = useRef<{ user: string; keys: Set<string> } | undefined>(
     undefined,
@@ -148,20 +181,45 @@ export function useOrderUpdates(reading: boolean) {
         (event) =>
           !last.keys.has(event.key) &&
           (!staff ||
-            /^(Order placed|Order cancelled|Extra items|The shop knows|Changes approved|Change request declined)/.test(
+            /^(Order placed|Order cancelled|Extra items|The shop knows|Changes approved|Change request declined|UPI ref|Switched to Cash|Refund UPI ID shared)/.test(
               event.message,
             )),
       );
       const listChange = lists.find((entry) => !last.keys.has(entry.key));
       const ticketChange = ticketEvents.find((entry) => !last.keys.has(entry.key));
-      if (latestChange || listChange || ticketChange)
-        setNotification(latestChange || listChange || ticketChange);
-      else
+      const restockChange = restockEvents.find(
+        (entry) => !last.keys.has(entry.key),
+      );
+      const next: Update | undefined =
+        latestChange || listChange || ticketChange || restockChange;
+      if (next) {
+        setNotification(next);
+        playNotificationChime(next.cancelled);
+        void showLocalBrowserNotification({
+          title: next.ticket
+            ? `Support Update · #${next.id}`
+            : next.list
+              ? "Grocery List Update"
+              : next.restock
+                ? `Back in Stock · ${store?.name || "NearbyKiranam"}`
+                : `Order #${next.id}`,
+          body: next.message,
+          url: staff ? "/merchant" : "/",
+          tag: next.key,
+          requireInteraction: next.cancelled,
+        });
+      } else
         setNotification((current) => {
           if (!current) return;
           // Retire a prompt once that list or order has advanced.
           const latestForItem = (
-            current.ticket ? ticketEvents : current.list ? lists : feed
+            current.ticket
+              ? ticketEvents
+              : current.list
+                ? lists
+                : current.restock
+                  ? restockEvents
+                  : feed
           ).find((item) => item.id === current.id);
           return latestForItem?.key === current.key ? current : undefined;
         });
@@ -176,9 +234,21 @@ export function useOrderUpdates(reading: boolean) {
     }
     previous.current = {
       user: account,
-      keys: new Set([...feed, ...lists, ...ticketEvents].map((e) => e.key)),
+      keys: new Set(
+        [...feed, ...lists, ...ticketEvents, ...restockEvents].map((e) => e.key),
+      ),
     };
-  }, [feed, account, marker, staff, lists, ticketEvents, latest]);
+  }, [
+    feed,
+    account,
+    marker,
+    staff,
+    lists,
+    ticketEvents,
+    restockEvents,
+    latest,
+    store?.name,
+  ]);
 
   useEffect(() => {
     if (reading && marker && latest) {
@@ -194,11 +264,25 @@ export function useOrderUpdates(reading: boolean) {
     );
     return () => clearTimeout(timer);
   }, [notification]);
+  const baseTitleRef = useRef<string>(
+    typeof document !== "undefined" ? document.title : "NeKi",
+  );
+  const unread = Boolean(latest && latest !== seen);
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const base = baseTitleRef.current.replace(/^\(\d+\)\s*/, "");
+    if (unread && account) {
+      document.title = `(1) ${base}`;
+    } else if (document.title !== base) {
+      document.title = base;
+    }
+  }, [unread, account]);
+
   return {
     feed: combinedFeed,
     notification,
     dismiss: () => setNotification(undefined),
-    unread: Boolean(latest && latest !== seen),
+    unread,
   };
 }
 
@@ -235,7 +319,9 @@ export function LiveUpdate({
             ? "Support ticket"
             : event.list
               ? "Shopping list"
-              : "Order #" + event.id}
+              : event.restock
+                ? "Back in stock"
+                : "Order #" + event.id}
         </small>
         {event.message}
       </div>
@@ -256,7 +342,7 @@ export function UpdateFeed({
   open,
 }: {
   feed: Update[];
-  open: (id: string, kind?: "order" | "list" | "ticket") => void;
+  open: (id: string, kind?: "order" | "list" | "ticket" | "restock") => void;
 }) {
   return (
     <section className="update-feed">
@@ -266,7 +352,16 @@ export function UpdateFeed({
         <button
           key={event.key}
           onClick={() =>
-            open(event.id, event.ticket ? "ticket" : event.list ? "list" : "order")
+            open(
+              event.id,
+              event.ticket
+                ? "ticket"
+                : event.list
+                  ? "list"
+                  : event.restock
+                    ? "restock"
+                    : "order",
+            )
           }
         >
           <span>
@@ -275,7 +370,9 @@ export function UpdateFeed({
                 ? `Ticket #${event.id}`
                 : event.list
                   ? "Shopping list"
-                  : `#${event.id}`}
+                  : event.restock
+                    ? "Back in stock"
+                    : `#${event.id}`}
               {event.at ? " · " + time(event.at) : ""}
             </small>
             {event.message}
@@ -303,6 +400,50 @@ function headline(o: Order) {
   if (o.status === "Ready") return "Ready for pickup";
   return o.status === "Submitted" ? "Order placed" : "Order accepted";
 }
+function dockStage(o: Order) {
+  const missingCount = unavailableIds(o).length;
+  if (missingCount > 0 || o.proposal) {
+    return {
+      tone: "attention" as const,
+      Icon: AlertTriangle,
+      cta: "Review",
+      pct: o.status === "Packing" ? 68 : 45,
+    };
+  }
+  if (o.status === "Ready") {
+    return {
+      tone: "ready" as const,
+      Icon: QrCode,
+      cta: "Show QR",
+      pct: 100,
+    };
+  }
+  if (o.status === "Packing") {
+    const packed = o.lines.filter((l) => l.packed).length;
+    const total = Math.max(1, o.lines.length);
+    return {
+      tone: "packing" as const,
+      Icon: Package,
+      cta: "Track",
+      pct: Math.round(55 + (packed / total) * 35),
+    };
+  }
+  if (o.status === "Accepted") {
+    return {
+      tone: "accepted" as const,
+      Icon: PackageCheck,
+      cta: "Track",
+      pct: 48,
+    };
+  }
+  return {
+    tone: "placed" as const,
+    Icon: Clock,
+    cta: "Track",
+    pct: 22,
+  };
+}
+
 export function ShopDock({
   lines,
   total,
@@ -336,15 +477,24 @@ export function ShopDock({
     active.find((o) => o.status === "Ready") ||
     active[0];
   if (!lines.length && !order) return null;
+  const stage = order ? dockStage(order) : null;
   return (
     <div className="shop-dock">
-      {order && (
-        <button className="order-bubble" onClick={() => openOrder(order.id)}>
-          <PackageCheck />
+      {order && stage && (
+        <button
+          className={`order-bubble stage-${stage.tone}`}
+          onClick={() => openOrder(order.id)}
+        >
+          <span className="dock-icon" aria-hidden="true">
+            <stage.Icon size={20} />
+          </span>
           <span className="grow">
-            <b>{headline(order)}</b>
+            <b className="dock-title">
+              <span className="dock-dot" aria-hidden="true" />
+              <span>{headline(order)}</span>
+            </b>
             <small>
-              #{order.id} ·{" "}
+              <span className="dock-order-id">#{order.id}</span> ·{" "}
               {order.proposalNote ||
               order.stockProposals?.find((sp) => sp.note)?.note
                 ? order.proposalNote ||
@@ -357,13 +507,24 @@ export function ShopDock({
               {active.length > 1 ? " · +" + (active.length - 1) + " more" : ""}
             </small>
           </span>
-          <span>{order.status === "Ready" ? "Show QR" : "Track"}</span>
-          <ChevronRight />
+          <span className="dock-cta">
+            <span>{stage.cta}</span>
+            <ChevronRight size={15} />
+          </span>
+          <span className="dock-progress" aria-hidden="true">
+            <span style={{ width: `${stage.pct}%` }} />
+          </span>
         </button>
       )}
       {lines.length > 0 && (
         <button className="basket-bubble" onClick={openBasket}>
-          {lines.length === 1 ? <Photo p={lines[0]} /> : <ShoppingBag />}
+          {lines.length === 1 ? (
+            <Photo p={lines[0]} />
+          ) : (
+            <span className="dock-icon" aria-hidden="true">
+              <ShoppingBag size={20} />
+            </span>
+          )}
           <span className="grow" aria-live="polite">
             <b>{added || "Your basket"}</b>
             <small>
@@ -371,7 +532,10 @@ export function ShopDock({
               {money(total)}
             </small>
           </span>
-          View basket <ArrowRight />
+          <span className="dock-cta">
+            <span>View basket</span>
+            <ArrowRight size={15} />
+          </span>
         </button>
       )}
     </div>

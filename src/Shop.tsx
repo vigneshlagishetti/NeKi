@@ -42,7 +42,7 @@ import { ListAvailability } from "./ListAvailability";
 import { readShoppingListPhoto } from "./ocr";
 import { StoreDiscovery, SupportPanel } from "./Discovery";
 import { LiveUpdate, ShopDock, UpdateFeed, useOrderUpdates } from "./Tracking";
-import { PhonePushControl } from "./push";
+import { NotificationPromptBanner, PhonePushControl } from "./push";
 import {
   Basket,
   Product,
@@ -463,6 +463,11 @@ export default function Shop() {
                     V("Support");
                     return;
                   }
+                  if (notification.restock) {
+                    const prod = products.find((x) => String(x.id) === notification.id);
+                    if (prod) detail(prod);
+                    return;
+                  }
                   openOrder(
                     notification.list ? "" : notification.id,
                     notification.cancelled ? "Cancelled" : "All",
@@ -581,6 +586,7 @@ export default function Shop() {
         </div>
       </header>
       <main className="wrap shop">
+        <NotificationPromptBanner roleLabel="customer" />
         {(storeSuspended || !first) && (
           <aside className="stock-warning">
             <b>
@@ -735,18 +741,18 @@ export default function Shop() {
             </button>
           </div>
         </section>
+        <ShopDock
+          lines={ls}
+          total={total}
+          active={active}
+          openOrder={openOrder}
+          openBasket={() => V("My basket")}
+        />
         <SiteFooter
           storeLabel={`${storeName} (${s.store?.code || "PK1001"})`}
           showCustomerLink={!s.user}
         />
       </main>
-      <ShopDock
-        lines={ls}
-        total={total}
-        active={active}
-        openOrder={openOrder}
-        openBasket={() => V("My basket")}
-      />
       <nav className="mobile">
         <button
           onClick={() => {
@@ -857,7 +863,11 @@ export default function Shop() {
                     feed={feed}
                     open={(id, kind) => {
                       if (kind === "ticket") V("Support");
-                      else openOrder(kind === "list" ? "" : id);
+                      else if (kind === "restock") {
+                        const prod = products.find((x) => String(x.id) === id);
+                        if (prod) detail(prod);
+                        else closed();
+                      } else openOrder(kind === "list" ? "" : id);
                     }}
                   />
                 </>

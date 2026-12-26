@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   BarChart3,
+  Bell,
   FileText,
   LifeBuoy,
   ScrollText,
@@ -18,12 +19,18 @@ import {
   SiteFooter,
   useApp,
 } from "./shared";
-import { PhonePushControl } from "./push";
+import {
+  NotificationPromptBanner,
+  PhonePushControl,
+  playNotificationChime,
+  showLocalBrowserNotification,
+} from "./push";
 import { money, time } from "./model";
 
 export default function Admin() {
   const { state: s, act, notice } = useApp();
   const [tab, setTab] = useState("Applications");
+  const [alertsOpen, setAlertsOpen] = useState(false);
   const [ticketFilter, setTicketFilter] = useState("Escalated");
   const [replies, setReplies] = useState<Record<string, string>>({});
   const [draftBusy, setDraftBusy] = useState("");
@@ -86,14 +93,24 @@ export default function Admin() {
         (t) => !seenKeys.current!.has(`${t.id}:${t.status}:${t.updatedAt}`),
       );
       if (changed) {
-        notice(
+        const msg =
           changed.status === "Disputed"
             ? `New dispute #${changed.id}: ${changed.disputeReason || changed.subject}`
             : changed.createdByRole === "Admin"
               ? `Merchant replied on #${changed.id}: ${changed.reply || changed.subject}`
-              : `Ticket update #${changed.id}: ${changed.subject}`,
-          changed.status === "Disputed",
-        );
+              : `Ticket update #${changed.id}: ${changed.subject}`;
+        notice(msg, changed.status === "Disputed");
+        playNotificationChime(changed.status === "Disputed");
+        void showLocalBrowserNotification({
+          title:
+            changed.status === "Disputed"
+              ? `Dispute Raised · #${changed.id}`
+              : `Admin Ticket Update · #${changed.id}`,
+          body: msg,
+          url: "/admin",
+          tag: `adm-tkt-${changed.id}`,
+          requireInteraction: changed.status === "Disputed",
+        });
       }
     }
     seenKeys.current = new Set(keys);
@@ -110,7 +127,16 @@ export default function Admin() {
         (a) => a.status === "Pending" && !seenAppIds.current!.has(a.id),
       );
       if (freshApp) {
-        notice(`New store application: ${freshApp.shopName} (${freshApp.locality})`);
+        const body = `${freshApp.shopName} (${freshApp.locality})`;
+        notice(`New store application: ${body}`);
+        playNotificationChime(false);
+        void showLocalBrowserNotification({
+          title: "New Partner Store Application",
+          body,
+          url: "/admin",
+          tag: `adm-app-${freshApp.id}`,
+          requireInteraction: true,
+        });
       }
     }
     seenAppIds.current = new Set(applications.map((a) => a.id));
@@ -130,10 +156,16 @@ export default function Admin() {
           !seenCompIds.current!.has(c.id),
       );
       if (fresh) {
-        notice(
-          `Compliance ${fresh.severity.toUpperCase()}: ${fresh.title}`,
-          fresh.severity === "critical",
-        );
+        const body = `Compliance ${fresh.severity.toUpperCase()}: ${fresh.title}`;
+        notice(body, fresh.severity === "critical");
+        playNotificationChime(fresh.severity === "critical");
+        void showLocalBrowserNotification({
+          title: `${fresh.severity === "critical" ? "Security Alert" : "Compliance"} · ${fresh.title}`,
+          body: fresh.detail,
+          url: "/admin",
+          tag: `adm-cmp-${fresh.id}`,
+          requireInteraction: fresh.severity === "critical",
+        });
       }
     }
     seenCompIds.current = new Set(compliance.map((c) => c.id));
@@ -146,6 +178,14 @@ export default function Admin() {
     (t) => t.status === "Disputed",
   ).length;
   const pendingApps = applications.filter((a) => a.status === "Pending").length;
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const totalAlerts = openCompliance.length + openTicketsCount + pendingApps;
+    document.title =
+      s.admin && totalAlerts > 0
+        ? `(${totalAlerts}) NeKi Admin`
+        : "NeKi · Platform Admin";
+  }, [s.admin, openCompliance.length, openTicketsCount, pendingApps]);
   const visibleTickets = (
     ticketFilter === "All shop tickets"
       ? tickets
@@ -171,7 +211,22 @@ export default function Admin() {
           <a href="/merchant">Merchant portal ↗</a>
           <a href="/apply">Partner apply ↗</a>
           {s.admin && (
-            <AccountMenu
+            <>
+              <button
+                type="button"
+                aria-label="Admin Notifications"
+                className="icon bell-btn"
+                title="Applications, tickets, disputes & compliance alerts"
+                onClick={() => setAlertsOpen(true)}
+              >
+                <Bell />
+                {(openCompliance.length > 0 ||
+                  openTicketsCount > 0 ||
+                  pendingApps > 0) && (
+                  <span className="unread" title="Pending admin alerts" />
+                )}
+              </button>
+              <AccountMenu
               name={s.adminId || "vignesh"}
               subtitle={`${s.adminRole || "SuperAdmin"} · Platform Operations`}
               badge={s.adminRole || "SuperAdmin"}
@@ -201,6 +256,7 @@ export default function Admin() {
               onLogout={() => act({ op: "logout" })}
               onLogoutAll={() => act({ op: "logout_all" })}
             />
+            </>
           )}
         </div>
       </div>
@@ -250,6 +306,7 @@ export default function Admin() {
       ) : (
         <>
           <div className="stack">
+            <NotificationPromptBanner roleLabel="admin" />
             <div>
               <h1>NearbyKiranam · Platform Operations</h1>
               <small>
@@ -1542,6 +1599,70 @@ export default function Admin() {
         </>
       )}
       <SiteFooter storeLabel="Platform Operations" showMerchantLinks={false} />
+      {alertsOpen && (
+        <Pop title="Admin Notifications" close={() => setAlertsOpen(false)}>
+          <div className="stack">
+            <PhonePushControl roleLabel="admin" compact />
+            <section className="update-feed">
+              <h3>Active alerts &amp; escalations</h3>
+              {openCompliance.slice(0, 8).map((c) => (
+                <button
+                  key={c.id}
+                  onClick={() => {
+                    setAlertsOpen(false);
+                    setTab("Compliance");
+                  }}
+                >
+                  <span>
+                    <small>
+                      {c.severity.toUpperCase()} · {time(c.createdAt)}
+                    </small>
+                    {c.title}
+                  </span>
+                </button>
+              ))}
+              {escalatedTickets
+                .filter((t) => t.status !== "Resolved")
+                .slice(0, 8)
+                .map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={() => {
+                      setAlertsOpen(false);
+                      setTab("Support");
+                    }}
+                  >
+                    <span>
+                      <small>
+                        {t.status} Ticket #{t.id} · {time(t.updatedAt)}
+                      </small>
+                      {t.disputeReason || t.subject}
+                    </span>
+                  </button>
+                ))}
+              {applications
+                .filter((a) => a.status === "Pending")
+                .map((a) => (
+                  <button
+                    key={a.id}
+                    onClick={() => {
+                      setAlertsOpen(false);
+                      setTab("Applications");
+                    }}
+                  >
+                    <span>
+                      <small>Pending Store Application</small>
+                      {a.shopName} · {a.locality}
+                    </span>
+                  </button>
+                ))}
+              {!openCompliance.length &&
+                !openTicketsCount &&
+                !pendingApps && <p>No pending admin alerts right now.</p>}
+            </section>
+          </div>
+        </Pop>
+      )}
     </main>
   );
 }

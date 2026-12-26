@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   BarChart3,
+  Bell,
   Camera,
   ClipboardList,
   FileText,
@@ -24,8 +25,8 @@ import {
   useApp,
 } from "./shared";
 import { Requests, Ticket } from "./Orders";
-import { LiveUpdate, useOrderUpdates } from "./Tracking";
-import { PhonePushControl } from "./push";
+import { LiveUpdate, UpdateFeed, useOrderUpdates } from "./Tracking";
+import { NotificationPromptBanner, PhonePushControl } from "./push";
 import { evaluateEntry } from "./ListAvailability";
 import {
   cats,
@@ -1635,7 +1636,8 @@ function MerchantRestockPlanner() {
 
 export default function Merchant() {
   const { state: s, act, notice } = useApp();
-  const { notification, dismiss } = useOrderUpdates(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const { feed, notification, unread, dismiss } = useOrderUpdates(alertsOpen);
   const role: StaffRole = s.staffRole || "Owner";
   const canManageCatalog = role === "Owner" || role === "Manager";
   const canQuote = role !== "Cashier";
@@ -1766,7 +1768,22 @@ export default function Merchant() {
           </a>
           <a href="/login">Customer login ↗</a>
           {s.staff && (
-            <AccountMenu
+            <>
+              <button
+                type="button"
+                aria-label="Merchant Notifications"
+                className="icon bell-btn"
+                title="Recent order, list, payment & ticket notifications"
+                onClick={() => setAlertsOpen(true)}
+              >
+                <Bell />
+                {(unread ||
+                  orders.some((o) => !terminal(o)) ||
+                  openTicketsCount > 0) && (
+                  <span className="unread" title="Active notifications" />
+                )}
+              </button>
+              <AccountMenu
               name={s.staffName || "Staff"}
               subtitle={`${s.staffRole || "Owner"} · ${storeName} (${storeCode})`}
               badge={s.staffRole || "Owner"}
@@ -1800,6 +1817,7 @@ export default function Merchant() {
               onLogout={() => act({ op: "logout" })}
               onLogoutAll={() => act({ op: "logout_all" })}
             />
+            </>
           )}
         </div>
       </div>
@@ -1849,6 +1867,7 @@ export default function Merchant() {
       ) : (
         <>
           <div className="stack">
+            <NotificationPromptBanner roleLabel="merchant" />
             <div>
               <h1>{storeName}</h1>
               <small>
@@ -2710,6 +2729,30 @@ export default function Merchant() {
         storeLabel={`${storeName} (${storeCode})`}
         showMerchantLinks={false}
       />
+      {alertsOpen && (
+        <Pop title="Store Notifications" close={() => setAlertsOpen(false)}>
+          <div className="stack">
+            <PhonePushControl roleLabel="merchant" compact />
+            <UpdateFeed
+              feed={feed.slice(0, 30)}
+              open={(id, kind) => {
+                setAlertsOpen(false);
+                if (kind === "ticket") {
+                  V("Tickets");
+                  Q("");
+                } else if (kind === "list") {
+                  V("Lists");
+                  Q("");
+                } else {
+                  V("Queue");
+                  F("All");
+                  Q(id);
+                }
+              }}
+            />
+          </div>
+        </Pop>
+      )}
     </main>
   );
 }

@@ -1,5 +1,5 @@
 import { Fragment, useState } from "react";
-import { Check, ScanLine, Share2, CircleX } from "lucide-react";
+import { Check, MessageCircle, ScanLine, Share2, CircleX } from "lucide-react";
 import { OrderSteps, updatesFor } from "./Tracking";
 import { StockIssue, ReviewChange } from "./StockIssue";
 import { ListAvailability } from "./ListAvailability";
@@ -1276,6 +1276,23 @@ export function Ticket({
         ))}
       {!done && (merchant || o.status === "Submitted") && (
         <>
+          {merchant && /^[6-9]\d{9}$/.test(o.user.phone || "") && (
+            <a
+              className="outline whats-btn"
+              target="_blank"
+              rel="noopener noreferrer"
+              href={`https://wa.me/91${o.user.phone}?text=${encodeURIComponent(
+                ready
+                  ? `Hi ${o.user.name}, your ${state.store?.name || "Pooja Kiranam"} order #${o.id} (${money(o.total)}) is READY for pickup! Show PIN ${o.pin} at the counter.`
+                  : hasPendingProposals
+                    ? `Hi ${o.user.name}, ${state.store?.name || "Pooja Kiranam"} suggested an item update on order #${o.id}. Please check NeKi to approve.`
+                    : `Hi ${o.user.name}, update from ${state.store?.name || "Pooja Kiranam"} on order #${o.id} (${o.status}, ${money(o.total)}).`,
+              )}`}
+            >
+              <MessageCircle size={15} />
+              <span>WhatsApp customer</span>
+            </a>
+          )}
           <button className="cancel-link" onClick={() => setCancelReason("")}>
             Cancel order
           </button>

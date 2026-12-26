@@ -56,15 +56,15 @@ flowchart LR
   API -. optional .-> Providers[Auth, SMS and payment providers]
 ```
 
-| Area | Technology | Role |
-|---|---|---|
-| Web | React, TypeScript, Vite | Responsive shopper, merchant and platform-admin experiences |
-| API | NestJS, TypeScript | Authentication, store isolation, catalogue, inventory, orders and platform operations |
-| Local data | PGlite | Zero-configuration PostgreSQL-compatible development and demo storage |
-| Hosted data | PostgreSQL through `DATABASE_URL` | External database adapter for configured hosted environments |
-| Optional AI | Google Gemini | Shopping-list assistance, scanning and merchant workflows, with non-AI fallbacks in supported flows |
-| Optional providers | Supabase, Razorpay, Bird and Cloudflare R2 | Configurable authentication, payments, messaging and media storage |
-| Packaging | Docker | Container build and deployment configuration |
+| Area               | Technology                                 | Role                                                                                                |
+| ------------------ | ------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| Web                | React, TypeScript, Vite                    | Responsive shopper, merchant and platform-admin experiences                                         |
+| API                | NestJS, TypeScript                         | Authentication, store isolation, catalogue, inventory, orders and platform operations               |
+| Local data         | PGlite                                     | Zero-configuration PostgreSQL-compatible development and demo storage                               |
+| Hosted data        | PostgreSQL through `DATABASE_URL`        | External database adapter for configured hosted environments                                        |
+| Optional AI        | Google Gemini                              | Shopping-list assistance, scanning and merchant workflows, with non-AI fallbacks in supported flows |
+| Optional providers | Supabase, Razorpay, Bird and Cloudflare R2 | Configurable authentication, payments, messaging and media storage                                  |
+| Packaging          | Docker                                     | Container build and deployment configuration                                                        |
 
 ## Quick start
 
@@ -98,27 +98,27 @@ Local development may use a visible demo verification code and simulated payment
 
 All optional integrations are disabled until their required environment variables are configured. See [.env.example](.env.example) and the [deployment guide](docs/DEPLOY.md) for the full list.
 
-| Variable | Purpose |
-|---|---|
-| `NEKI_DATA` | Local PGlite data directory when `DATABASE_URL` is not set |
-| `DATABASE_URL` | Hosted PostgreSQL connection string |
-| `GEMINI_API_KEY` | Enables Gemini-backed assistant and scanning features |
-| `SUPABASE_URL`, `SUPABASE_ANON_KEY` | Supabase-backed customer authentication |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server-side Supabase media storage |
-| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | Razorpay checkout and payment verification |
-| `BIRD_API_KEY` and related `BIRD_*` values | Optional Bird messaging integration |
-| `NEKI_STAFF_PASSWORD`, `NEKI_ADMIN_PASSWORD` | Local/demo account setup or private deployment credentials |
+| Variable                                         | Purpose                                                      |
+| ------------------------------------------------ | ------------------------------------------------------------ |
+| `NEKI_DATA`                                    | Local PGlite data directory when `DATABASE_URL` is not set |
+| `DATABASE_URL`                                 | Hosted PostgreSQL connection string                          |
+| `GEMINI_API_KEY`                               | Enables Gemini-backed assistant and scanning features        |
+| `SUPABASE_URL`, `SUPABASE_ANON_KEY`          | Supabase-backed customer authentication                      |
+| `SUPABASE_SERVICE_ROLE_KEY`                    | Server-side Supabase media storage                           |
+| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`     | Razorpay checkout and payment verification                   |
+| `BIRD_API_KEY` and related `BIRD_*` values   | Optional Bird messaging integration                          |
+| `NEKI_STAFF_PASSWORD`, `NEKI_ADMIN_PASSWORD` | Local/demo account setup or private deployment credentials   |
 
 ## Development commands
 
-| Command | Purpose |
-|---|---|
-| `npm run dev` | Build and start the local application |
-| `npm run build` | Prepare OCR assets and build server and web app |
-| `npm run typecheck` | Check client and server TypeScript |
-| `npm test` | Build and run the automated test suite |
-| `npm start` | Start an existing build |
-| `npm run web` | Start Vite for frontend-only development |
+| Command               | Purpose                                         |
+| --------------------- | ----------------------------------------------- |
+| `npm run dev`       | Build and start the local application           |
+| `npm run build`     | Prepare OCR assets and build server and web app |
+| `npm run typecheck` | Check client and server TypeScript              |
+| `npm test`          | Build and run the automated test suite          |
+| `npm start`         | Start an existing build                         |
+| `npm run web`       | Start Vite for frontend-only development        |
 
 ## Documentation
 

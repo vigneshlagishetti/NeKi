@@ -987,6 +987,19 @@ class Api {
         detail: `Password reset verified & saved for ${done.actorId}; revoked ${done.revokedSessions} old session(s).`,
         ip,
       });
+      void dispatchPushEvents(db, [
+        {
+          role,
+          subject: done.actorId,
+          storeId: done.storeId,
+          payload: {
+            title: "Security Alert · Password Reset",
+            body: "Your password was reset and earlier sessions were signed out.",
+            url: role === "admin" ? "/admin" : role === "merchant" ? "/merchant" : "/",
+            tag: "sec-pw-reset",
+          },
+        },
+      ]);
       res.clearCookie(id.cookie);
       revision++;
       notifyStore("all");
@@ -1043,6 +1056,19 @@ class Api {
         detail: `Changed password from active dashboard (${done.revokedSessions} previous session(s) cleared).`,
         ip,
       });
+      void dispatchPushEvents(db, [
+        {
+          role,
+          subject: subjectKey,
+          storeId: done.storeId,
+          payload: {
+            title: "Security Alert · Password Updated",
+            body: "Your password was changed and other active sessions were signed out.",
+            url: role === "admin" ? "/admin" : role === "merchant" ? "/merchant" : "/",
+            tag: "sec-pw-change",
+          },
+        },
+      ]);
       revision++;
       notifyStore("all");
       return { ok: true };
@@ -1963,6 +1989,18 @@ class Api {
           target: id.user.phone,
           reason: "Enabled TOTP 2FA on Customer account",
         });
+        void dispatchPushEvents(db, [
+          {
+            role: "customer",
+            subject: id.user.phone,
+            payload: {
+              title: "2FA Authenticator Enabled ✓",
+              body: "Two-factor security is now active on your NeKi account.",
+              url: "/",
+              tag: "sec-mfa",
+            },
+          },
+        ]);
         revision++;
         return { enabled: true };
       } else if (a.op === "disable_totp") {
@@ -2030,6 +2068,17 @@ class Api {
           str(a.action, 30),
           a.planName,
         );
+        void dispatchPushEvents(db, [
+          {
+            role: "admin",
+            payload: {
+              title: `Store Plan Updated · ${targetStore.name}`,
+              body: `${targetStore.code}: ${str(a.action, 30)}${a.planName ? " (" + str(a.planName, 40) + ")" : ""}`,
+              url: "/admin",
+              tag: `adm-sub-${targetStore.id}`,
+            },
+          },
+        ]);
       } else if (a.op === "create_ticket") {
         resData = await createSupportTicket(
           db,
@@ -2038,6 +2087,18 @@ class Api {
           { ...a, target: a.target === "Developers" ? "Developers" : "Admin" },
           "Merchant",
         );
+        void dispatchPushEvents(db, [
+          {
+            role: "admin",
+            payload: {
+              title: `Merchant Ticket #${resData.id} · ${targetStore.name}`,
+              body: str(a.subject, 90),
+              url: "/admin",
+              tag: `adm-tkt-${resData.id}`,
+              requireInteraction: true,
+            },
+          },
+        ]);
       } else if (a.op === "update_ticket") {
         check(
           id.staffRole === "Owner" || id.staffRole === "Manager",
