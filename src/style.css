@@ -1069,17 +1069,32 @@ body:has(dialog[open]) .live-update {
 footer {
   margin-top: 28px;
   border-top: 1px solid var(--edge);
-  padding: 22px 0 48px;
-  font-size: 13px;
-  color: #52655b;
-  gap: 14px;
+  padding: 20px 0 42px;
+  font-size: 12.5px;
+  color: #5b6d63;
+  gap: 12px;
 }
-.site-footer small {
-  color: #66786e;
-  font-size: 12px;
+.footer-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+}
+.footer-sep {
+  opacity: 0.45;
 }
 .footer-links {
-  gap: 16px;
+  gap: 18px;
+}
+.footer-links a {
+  color: #3f584b;
+  font-weight: 600;
+  font-size: 12.5px;
+  transition: color 0.14s ease;
+}
+.footer-links a:hover {
+  color: var(--green);
 }
 .linklike {
   background: none;

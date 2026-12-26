@@ -2569,7 +2569,6 @@ export function AccountMenu({
 }
 
 export function SiteFooter({
-  storeLabel,
   showCustomerLink = false,
   showMerchantLinks = true,
 }: {
@@ -2580,23 +2579,19 @@ export function SiteFooter({
   const year = new Date().getFullYear();
   return (
     <footer className="row between wrap site-footer">
-      <div className="stack-tight">
-        <span>
-          © {year} <b>NearbyKiranam (NeKi)</b>
-          {storeLabel ? ` · ${storeLabel}` : ""}. All rights reserved.
-        </span>
-        <small>
-          Developed by <b>Lagishetti Vignesh</b> · Local Commerce Platform
-        </small>
+      <div className="footer-copy">
+        <span>© {year} NearbyKiranam. All rights reserved.</span>
+        <span className="footer-sep" aria-hidden="true">·</span>
+        <span>Developed by Lagishetti Vignesh</span>
       </div>
       <div className="row wrap footer-links">
-        {showCustomerLink && <a href="/login">Customer login</a>}
-        <a href="/privacy">Privacy</a>
-        <a href="/terms">Terms</a>
+        {showCustomerLink && <a href="/login">Customer Sign In</a>}
+        <a href="/privacy">Privacy Policy</a>
+        <a href="/terms">Terms of Service</a>
         {showMerchantLinks && (
           <>
-            <a href="/apply">Open a shop ↗</a>
-            <a href="/merchant">Shop owner login ↗</a>
+            <a href="/apply">Partner With Us</a>
+            <a href="/merchant">Merchant Portal</a>
           </>
         )}
       </div>
