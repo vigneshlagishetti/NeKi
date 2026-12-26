@@ -403,6 +403,32 @@ test("Browser shopper denying GPS switches stores while keeping independent cart
     await page.goto(url + "/store/PK1001");
     await page.locator(".basket-bubble").getByText("1 item").waitFor();
 
+    // Verify desktop 1280px search width and uniform navbar action alignment
+    const searchBox = await page.locator(".search").boundingBox();
+    const ordersBox = await page.locator(".nav-actions .order-link").boundingBox();
+    const supportBox = await page.locator(".nav-actions .support-link").boundingBox();
+    const cartBox = await page.locator(".nav-actions .cart").boundingBox();
+    const deskAccBox = await page.locator(".nav-actions .icon.account").boundingBox();
+    assert.ok(searchBox && searchBox.width >= 220);
+    assert.ok(
+      ordersBox &&
+        supportBox &&
+        cartBox &&
+        deskAccBox &&
+        Math.abs(ordersBox.height - supportBox.height) <= 2 &&
+        Math.abs(supportBox.height - cartBox.height) <= 2 &&
+        ordersBox.x < supportBox.x &&
+        supportBox.x < cartBox.x &&
+        cartBox.x < deskAccBox.x,
+    );
+
+    // Verify 375px mobile header keeps Bell and Account avatar on one top row
+    await page.setViewportSize({ width: 375, height: 667 });
+    const bellBox = await page.locator(".bell-btn").boundingBox();
+    const accBox = await page.locator(".icon.account").boundingBox();
+    assert.ok(bellBox && accBox && Math.abs(bellBox.y - accBox.y) < 8);
+    await page.setViewportSize({ width: 1280, height: 800 });
+
     // Sign out inside Account panel redirects cleanly back to dedicated /login page -> verify login tabs & reset UI
     await page.getByRole("button", { name: "Account" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Sign out", exact: true }).click();

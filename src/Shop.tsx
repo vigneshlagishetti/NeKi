@@ -500,73 +500,83 @@ export default function Shop() {
               }}
             />
           </div>
-          <button
-            className={
-              "desktop order-link" + (active.length ? " has-active" : "")
-            }
-            onClick={() => openOrder("")}
-          >
-            <ClipboardList />
-            Orders{active.length ? " (" + active.length + ")" : ""}
-          </button>
-          <button
-            type="button"
-            className={
-              "desktop support-link" + (openTicketsCount ? " has-active" : "")
-            }
-            onClick={() => V(s.user ? "Support" : "My account")}
-            title="Help, Support & Order Tickets"
-          >
-            <LifeBuoy />
-            Help &amp; Support
-            {openTicketsCount > 0 ? " (" + openTicketsCount + ")" : ""}
-          </button>
-          <button
-            className="savedMobile"
-            aria-label="My list"
-            onClick={() => V("Shopping list")}
-          >
-            <Heart fill={saved.length ? "currentColor" : "none"} />
-          </button>
-          <button
-            aria-label="Notifications"
-            className="icon bell-btn"
-            onClick={() => V("Notifications")}
-          >
-            <Bell />
-            {unread && <span className="unread" title="New notifications" />}
-          </button>
-          <button
-            aria-label="Account"
-            className={"icon account" + (s.user ? " signed-in" : "")}
-            onClick={() => V("My account")}
-            title={
-              s.user
-                ? `Account: ${s.user.name || s.user.phone}`
-                : "Sign in / Account"
-            }
-          >
-            {s.user ? (
-              <>
-                <span className="account-avatar-dot">
-                  {(s.user.name || s.user.phone || "U")
-                    .trim()
-                    .charAt(0)
-                    .toUpperCase()}
-                </span>
-                <span className="account-name-chip">
-                  {s.user.name || s.user.phone}
-                </span>
-                <ChevronDown size={14} className="account-caret" />
-              </>
-            ) : (
-              <UserRound />
-            )}
-          </button>
-          <button className="primary cart" onClick={() => V("My basket")}>
-            <ShoppingBag />
-            Basket <span>{ls.length}</span>
-          </button>
+          <div className="nav-actions">
+            <button
+              className={
+                "desktop order-link" + (active.length ? " has-active" : "")
+              }
+              onClick={() => openOrder("")}
+              title="Track active orders & pickup passes"
+            >
+              <ClipboardList size={16} />
+              <span>Orders{active.length ? " (" + active.length + ")" : ""}</span>
+            </button>
+            <button
+              type="button"
+              className={
+                "desktop support-link" + (openTicketsCount ? " has-active" : "")
+              }
+              onClick={() => V(s.user ? "Support" : "My account")}
+              title="Help, Support & Order Tickets"
+            >
+              <LifeBuoy size={16} />
+              <span>
+                Support{openTicketsCount > 0 ? " (" + openTicketsCount + ")" : ""}
+              </span>
+            </button>
+            <button
+              className="savedMobile"
+              aria-label="My list"
+              onClick={() => V("Shopping list")}
+            >
+              <Heart fill={saved.length ? "currentColor" : "none"} />
+            </button>
+            <button
+              aria-label="Notifications"
+              className="icon bell-btn"
+              onClick={() => V("Notifications")}
+              title="Notifications"
+            >
+              <Bell />
+              {unread && <span className="unread" title="New notifications" />}
+            </button>
+            <button
+              className="primary cart"
+              onClick={() => V("My basket")}
+              title="Open shopping basket"
+            >
+              <ShoppingBag size={16} />
+              <span>Basket</span>
+              <span>{ls.length}</span>
+            </button>
+            <button
+              aria-label="Account"
+              className={"icon account" + (s.user ? " signed-in" : "")}
+              onClick={() => V("My account")}
+              title={
+                s.user
+                  ? `Account: ${s.user.name || s.user.phone}`
+                  : "Sign in / Account"
+              }
+            >
+              {s.user ? (
+                <>
+                  <span className="account-avatar-dot">
+                    {(s.user.name || s.user.phone || "U")
+                      .trim()
+                      .charAt(0)
+                      .toUpperCase()}
+                  </span>
+                  <span className="account-name-chip">
+                    {s.user.name || s.user.phone}
+                  </span>
+                  <ChevronDown size={14} className="account-caret" />
+                </>
+              ) : (
+                <UserRound />
+              )}
+            </button>
+          </div>
         </div>
       </header>
       <main className="wrap shop">
