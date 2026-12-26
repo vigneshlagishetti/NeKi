@@ -1,0 +1,17 @@
+{
+  "id": "/shop/",
+  "name": "NeKi · NearbyKiranam",
+  "short_name": "NeKi",
+  "description": "Order groceries online and pick up happy from your neighbourhood kirana.",
+  "start_url": "/shop/",
+  "scope": "/shop/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#006448",
+  "icons": [
+    { "src": "/192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/customer-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/customer-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

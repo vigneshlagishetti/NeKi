@@ -2,10 +2,12 @@ import React, { useEffect, useState, useRef, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Context,
+  customerPath,
   isAdmin,
   isApply,
   isLogin,
   merchant,
+  routePath,
   State,
   QR,
   Pop,
@@ -51,7 +53,7 @@ class ViewBoundary extends React.Component<
 }
 
 function initialStoreFromUrl() {
-  const pathMatch = location.pathname.match(/^\/store\/([A-Za-z0-9_-]+)/);
+  const pathMatch = location.pathname.match(/^(?:\/shop)?\/store\/([A-Za-z0-9_-]+)/);
   if (pathMatch) return pathMatch[1];
   const params = new URLSearchParams(location.search);
   const queryStore = params.get("store");
@@ -149,7 +151,9 @@ function App() {
     if (idOrCode) localStorage.setItem("neki:store", idOrCode);
     else localStorage.removeItem("neki:store");
     if (!merchant && !isAdmin && !isApply && !isLogin) {
-      const url = idOrCode ? "/store/" + encodeURIComponent(idOrCode) : "/";
+      const url = idOrCode
+        ? customerPath("/store/" + encodeURIComponent(idOrCode))
+        : customerPath("/");
       history.replaceState(null, "", url);
     }
     refresh(true);
@@ -271,7 +275,7 @@ function App() {
   }>();
 
   useEffect(() => {
-    if (location.pathname === "/login") {
+    if (routePath === "/login") {
       const q = new URLSearchParams(location.search).get("oauth");
       if (q === "cancelled") notice("Google sign-in was cancelled", true);
       else if (q === "failed") notice("Google sign-in failed. Please try again.", true);
@@ -286,7 +290,7 @@ function App() {
       const errDesc =
         queryParams.get("error_description") || queryParams.get("error");
       if (errDesc) notice(errDesc, true);
-      history.replaceState(null, "", "/login");
+      history.replaceState(null, "", customerPath("/login"));
       return;
     }
     act({ op: "login", authType: "oauth", accessToken }, (res) => {
@@ -298,7 +302,7 @@ function App() {
           phone: "",
         });
       } else {
-        history.replaceState(null, "", "/");
+        history.replaceState(null, "", customerPath("/"));
       }
     });
   }, []);
@@ -362,11 +366,11 @@ function App() {
   useEffect(() => {
     if (
       requireCustomerLogin &&
-      location.pathname !== "/login" &&
-      location.pathname !== "/signin" &&
+      routePath !== "/login" &&
+      routePath !== "/signin" &&
       location.pathname !== "/auth/callback"
     ) {
-      history.replaceState(null, "", "/login");
+      history.replaceState(null, "", customerPath("/login"));
     }
   }, [requireCustomerLogin]);
 
@@ -377,19 +381,19 @@ function App() {
   }, [msg, busy]);
 
   const legal =
-    location.pathname === "/privacy"
+    routePath === "/privacy"
       ? "privacy"
-      : location.pathname === "/terms"
+      : routePath === "/terms"
         ? "terms"
         : "";
   if (legal)
     return (
       <main className="merchant stack">
         <div className="row between">
-          <a href="/login">← Back to NeKi</a>
+          <a href={customerPath("/login")}>← Back to NeKi</a>
           <div className="row wrap">
-            <a href="/privacy">Privacy Policy</a>
-            <a href="/terms">Terms of Service</a>
+            <a href={customerPath("/privacy")}>Privacy Policy</a>
+            <a href={customerPath("/terms")}>Terms of Service</a>
           </div>
         </div>
         <div className="card stack">
@@ -508,7 +512,7 @@ function App() {
                   title="Finish Google sign-in"
                   close={() => {
                     setOauthPending(undefined);
-                    history.replaceState(null, "", "/");
+                    history.replaceState(null, "", customerPath("/"));
                   }}
                 >
                   <form
@@ -526,7 +530,7 @@ function App() {
                         (res) => {
                           if (!res?.needsPhone) {
                             setOauthPending(undefined);
-                            history.replaceState(null, "", "/");
+                            history.replaceState(null, "", customerPath("/"));
                           }
                         },
                       );
@@ -577,10 +581,10 @@ function App() {
 createRoot(document.getElementById("root")!).render(<App />);
 if (typeof document !== "undefined") {
   const manifestHref = merchant
-    ? "/merchant.webmanifest"
+    ? "/merchant/manifest.webmanifest"
     : isAdmin
-      ? "/admin.webmanifest"
-      : "/app.webmanifest";
+      ? "/admin/manifest.webmanifest"
+      : "/shop/manifest.webmanifest";
   document
     .querySelector('link[rel="manifest"]')
     ?.setAttribute("href", manifestHref);
@@ -591,4 +595,20 @@ if (typeof document !== "undefined") {
       merchant ? "/merchant-logo.svg" : isAdmin ? "/admin-logo.svg" : "/logo.svg",
     );
 }
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+if ("serviceWorker" in navigator) {
+  const swScope = merchant ? "/merchant/" : isAdmin ? "/admin/" : "/shop/";
+  const swUrl = swScope + "sw.js";
+  navigator.serviceWorker
+    .getRegistrations()
+    .then((regs) =>
+      Promise.all(
+        regs
+          .filter((r) => new URL(r.scope).pathname === "/")
+          .map((r) => r.unregister()),
+      ),
+    )
+    .catch(() => {})
+    .finally(() => {
+      navigator.serviceWorker.register(swUrl, { scope: swScope });
+    });
+}

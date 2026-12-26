@@ -1710,7 +1710,7 @@ export default function Merchant() {
   const settings = s.settings;
   const storeCode = s.store?.code || "PK1001";
   const storeName = s.store?.name || "Pooja Kiranam";
-  const storeUrl = location.origin + "/store/" + storeCode;
+  const storeUrl = location.origin + "/shop/store/" + storeCode;
   const openTicketsCount = (s.tickets || []).filter(
     (t) => t.status !== "Resolved",
   ).length;
@@ -1770,12 +1770,12 @@ export default function Merchant() {
           </div>
           <InstallAppButton roleLabel="merchant" className="outline" />
           <a
-            href={s.store ? "/store/" + storeCode : "/"}
-            {...portalLinkProps("/")}
+            href={s.store ? "/shop/store/" + storeCode : "/shop/"}
+            {...portalLinkProps("/shop/")}
           >
             {te ? "షాప్ చూడండి ↗" : "Shop view ↗"}
           </a>
-          <a href="/login" {...portalLinkProps("/login")}>
+          <a href="/shop/login" {...portalLinkProps("/shop/login")}>
             Customer login ↗
           </a>
           {s.staff && (

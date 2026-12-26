@@ -2572,19 +2572,73 @@ async function main() {
       )
         return res.sendStatus(403);
     }
+    if (
+      req.method === "GET" &&
+      (req.path === "/shop/sw.js" ||
+        req.path === "/merchant/sw.js" ||
+        req.path === "/admin/sw.js")
+    ) {
+      res.setHeader("Cache-Control", "no-store");
+      res.type("application/javascript; charset=utf-8");
+      return res.send(readFileSync(resolve("dist/sw.js"), "utf8"));
+    }
+    if (
+      req.method === "GET" &&
+      (req.path === "/shop/manifest.webmanifest" ||
+        req.path === "/merchant/manifest.webmanifest" ||
+        req.path === "/admin/manifest.webmanifest" ||
+        req.path === "/app.webmanifest")
+    ) {
+      const sub =
+        req.path === "/merchant/manifest.webmanifest"
+          ? "dist/merchant/manifest.webmanifest"
+          : req.path === "/admin/manifest.webmanifest"
+            ? "dist/admin/manifest.webmanifest"
+            : "dist/shop/manifest.webmanifest";
+      res.setHeader("Cache-Control", "no-cache");
+      res.type("application/manifest+json; charset=utf-8");
+      return res.send(readFileSync(resolve(sub), "utf8"));
+    }
+    if (req.method === "GET") {
+      const queryStr = req.originalUrl.includes("?")
+        ? req.originalUrl.slice(req.originalUrl.indexOf("?"))
+        : "";
+      if (req.path === "/") {
+        return res.redirect(302, "/shop/" + queryStr);
+      }
+      if (req.path === "/login" || req.path === "/signin") {
+        return res.redirect(302, "/shop/login" + queryStr);
+      }
+      if (
+        req.path === "/privacy" ||
+        req.path === "/terms" ||
+        req.path === "/apply"
+      ) {
+        return res.redirect(302, "/shop" + req.path + queryStr);
+      }
+      if (req.path.startsWith("/store/")) {
+        return res.redirect(302, "/shop" + req.path + queryStr);
+      }
+      if (req.path === "/merchant") {
+        return res.redirect(302, "/merchant/" + queryStr);
+      }
+      if (req.path === "/admin") {
+        return res.redirect(302, "/admin/" + queryStr);
+      }
+    }
     const cleanPath = req.path.replace(/\/+$/, "") || "/";
     if (
-      cleanPath === "/" ||
       cleanPath === "/index.html" ||
-      cleanPath === "/login" ||
-      cleanPath === "/signin" ||
-      cleanPath === "/privacy" ||
-      cleanPath === "/terms" ||
+      cleanPath === "/shop" ||
+      cleanPath === "/shop/login" ||
+      cleanPath === "/shop/signin" ||
+      cleanPath === "/shop/privacy" ||
+      cleanPath === "/shop/terms" ||
+      cleanPath === "/shop/apply" ||
+      cleanPath.startsWith("/shop/store/") ||
       cleanPath === "/merchant" ||
       cleanPath === "/admin" ||
-      cleanPath === "/apply" ||
-      cleanPath === "/auth/callback" ||
-      cleanPath.startsWith("/store/")
+      cleanPath === "/auth/callback"
     ) {
       res.setHeader("Cache-Control", "no-store");
       if (cleanPath === "/merchant" || cleanPath === "/admin") {
@@ -2596,7 +2650,7 @@ async function main() {
             .replace('content="NeKi"', 'content="NeKi Merchant"')
             .replace('href="/logo.svg"', 'href="/merchant-logo.svg"')
             .replace('href="/192.png"', 'href="/merchant-192.png"')
-            .replace('href="/app.webmanifest"', 'href="/merchant.webmanifest"');
+            .replace('href="/shop/manifest.webmanifest"', 'href="/merchant/manifest.webmanifest"');
         } else {
           html = html
             .replace("<title>NeKi · Pooja Kiranam</title>", "<title>NeKi Admin · Platform Ops</title>")
@@ -2604,7 +2658,7 @@ async function main() {
             .replace('content="NeKi"', 'content="NeKi Admin"')
             .replace('href="/logo.svg"', 'href="/admin-logo.svg"')
             .replace('href="/192.png"', 'href="/admin-192.png"')
-            .replace('href="/app.webmanifest"', 'href="/admin.webmanifest"');
+            .replace('href="/shop/manifest.webmanifest"', 'href="/admin/manifest.webmanifest"');
         }
         return res.type("html").send(html);
       }

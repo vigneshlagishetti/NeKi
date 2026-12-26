@@ -50,7 +50,19 @@ import {
   money,
   bill,
 } from "./model";
-const routePath = location.pathname.replace(/\/+$/, "") || "/";
+const rawPath = location.pathname.replace(/\/+$/, "") || "/";
+export const routePath =
+  rawPath === "/shop"
+    ? "/"
+    : rawPath.startsWith("/shop/")
+      ? rawPath.slice(5)
+      : rawPath;
+export function customerPath(sub = "/"): string {
+  const clean = sub.startsWith("/") ? sub : "/" + sub;
+  if (clean === "/") return "/shop/";
+  if (clean === "/shop" || clean.startsWith("/shop/")) return clean;
+  return "/shop" + clean;
+}
 export const merchant = routePath === "/merchant";
 export const isAdmin = routePath === "/admin";
 export const isApply = routePath === "/apply";
@@ -2614,22 +2626,22 @@ export function SiteFooter({
       </div>
       <div className="row wrap footer-links">
         {showCustomerLink && (
-          <a href="/login" {...portalLinkProps("/login")}>
+          <a href={customerPath("/login")} {...portalLinkProps(customerPath("/login"))}>
             Customer Sign In
           </a>
         )}
-        <a href="/privacy">Privacy Policy</a>
-        <a href="/terms">Terms of Service</a>
+        <a href={customerPath("/privacy")}>Privacy Policy</a>
+        <a href={customerPath("/terms")}>Terms of Service</a>
         {showMerchantLinks && (
           <>
-            <a href="/apply">Partner With Us</a>
-            <a href="/merchant" {...portalLinkProps("/merchant")}>
+            <a href={customerPath("/apply")}>Partner With Us</a>
+            <a href="/merchant/" {...portalLinkProps("/merchant")}>
               Merchant Portal
             </a>
           </>
         )}
         {showAdminLink && (
-          <a href="/admin" {...portalLinkProps("/admin")}>
+          <a href="/admin/" {...portalLinkProps("/admin")}>
             Admin Portal
           </a>
         )}

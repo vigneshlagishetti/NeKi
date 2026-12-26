@@ -28,6 +28,7 @@ import {
   Pop,
   QR,
   SiteFooter,
+  portalLinkProps,
   useApp,
   Photo,
   Step,
@@ -825,7 +826,7 @@ export default function Shop() {
               >
                 Find or switch stores
               </button>
-              <a href="/merchant">Merchant sign in ↗</a>
+              <a href="/merchant/" {...portalLinkProps("/merchant")}>Merchant sign in ↗</a>
             </div>
           ) : panel === "Notifications" ? (
             <div className="stack">

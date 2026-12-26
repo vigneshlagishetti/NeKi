@@ -8,7 +8,7 @@ import {
   ScanLine,
   Store,
 } from "lucide-react";
-import { Auth, Brand, portalLinkProps, SiteFooter, useApp } from "./shared";
+import { Auth, Brand, customerPath, portalLinkProps, SiteFooter, useApp } from "./shared";
 import { InstallAppButton, NotificationPromptBanner } from "./push";
 import { time } from "./model";
 
@@ -17,8 +17,8 @@ export default function CustomerLogin() {
   const storeName = s.store?.name || "Pooja Kiranam";
   const storeCode = s.store?.code || "PK1001";
   const storeUrl = s.store?.code
-    ? "/store/" + encodeURIComponent(s.store.code)
-    : "/";
+    ? customerPath("/store/" + encodeURIComponent(s.store.code))
+    : customerPath("/");
   const first = s.store?.status === "Suspended" ? undefined : s.slots?.[0];
   const mins = first ? Math.ceil((first - Date.now()) / 60000) : 0;
   const eta =
@@ -53,12 +53,12 @@ export default function CustomerLogin() {
                 <span>Open store</span>
               </a>
             )}
-            <a className="outline login-top-btn" href="/apply">
+            <a className="outline login-top-btn" href={customerPath("/apply")}>
               Open a shop ↗
             </a>
             <a
               className="outline login-top-btn"
-              href="/merchant"
+              href="/merchant/"
               {...portalLinkProps("/merchant")}
             >
               Merchant login ↗
@@ -166,8 +166,8 @@ export default function CustomerLogin() {
             <div className="login-portal-footer row between wrap">
               <small>Managing a store?</small>
               <div className="row wrap">
-                <a href="/merchant">Merchant Portal ↗</a>
-                <a href="/admin">Admin ↗</a>
+                <a href="/merchant/" {...portalLinkProps("/merchant")}>Merchant Portal ↗</a>
+                <a href="/admin/" {...portalLinkProps("/admin")}>Admin ↗</a>
               </div>
             </div>
           </section>

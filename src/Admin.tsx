@@ -109,7 +109,7 @@ export default function Admin() {
               ? `Dispute Raised · #${changed.id}`
               : `Admin Ticket Update · #${changed.id}`,
           body: msg,
-          url: "/admin",
+          url: "/admin/",
           tag: `adm-tkt-${changed.id}`,
           requireInteraction: changed.status === "Disputed",
         });
@@ -135,7 +135,7 @@ export default function Admin() {
         void showLocalBrowserNotification({
           title: "New Partner Store Application",
           body,
-          url: "/admin",
+          url: "/admin/",
           tag: `adm-app-${freshApp.id}`,
           requireInteraction: true,
         });
@@ -164,7 +164,7 @@ export default function Admin() {
         void showLocalBrowserNotification({
           title: `${fresh.severity === "critical" ? "Security Alert" : "Compliance"} · ${fresh.title}`,
           body: fresh.detail,
-          url: "/admin",
+          url: "/admin/",
           tag: `adm-cmp-${fresh.id}`,
           requireInteraction: fresh.severity === "critical",
         });
@@ -209,16 +209,18 @@ export default function Admin() {
         <Brand />
         <div className="row wrap">
           <InstallAppButton roleLabel="admin" className="outline" />
-          <a href="/" {...portalLinkProps("/")}>
+          <a href="/shop/" {...portalLinkProps("/shop/")}>
             Stores ↗
           </a>
-          <a href="/login" {...portalLinkProps("/login")}>
+          <a href="/shop/login" {...portalLinkProps("/shop/login")}>
             Customer login ↗
           </a>
-          <a href="/merchant" {...portalLinkProps("/merchant")}>
+          <a href="/merchant/" {...portalLinkProps("/merchant")}>
             Merchant portal ↗
           </a>
-          <a href="/apply">Partner apply ↗</a>
+          <a href="/shop/apply" {...portalLinkProps("/shop/apply")}>
+            Partner apply ↗
+          </a>
           {s.admin && (
             <>
               <button
@@ -480,8 +482,8 @@ export default function Admin() {
                   {app.storeCode && (
                     <b>
                       Issued Store ID: {app.storeCode} (
-                      <a href={"/store/" + app.storeCode}>
-                        /store/{app.storeCode}
+                      <a href={"/shop/store/" + app.storeCode} {...portalLinkProps("/shop/")}>
+                        /shop/store/{app.storeCode}
                       </a>
                       )
                     </b>

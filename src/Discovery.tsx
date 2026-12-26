@@ -150,7 +150,7 @@ export function StoreDiscovery({ close }: { close: () => void }) {
           <aside>No matching partner stores found yet.</aside>
         )}
       </div>
-      <a href="/apply">Own a kiranam? Apply to join NeKi ↗</a>
+      <a href="/shop/apply">Own a kiranam? Apply to join NeKi ↗</a>
     </div>
   );
 }
@@ -575,7 +575,7 @@ export function PartnerApplyPage() {
             <b>Application submitted · {submitted}</b>
             <span>
               Your application is pending platform approval. Once approved, sign
-              in at <a href="/merchant">/merchant</a> with your mobile number.
+              in at <a href="/merchant/">/merchant/</a> with your mobile number.
             </span>
           </aside>
         ) : (

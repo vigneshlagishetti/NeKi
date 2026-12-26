@@ -204,7 +204,7 @@ export function useOrderUpdates(reading: boolean) {
                 ? `Back in Stock · ${store?.name || "NearbyKiranam"}`
                 : `Order #${next.id}`,
           body: next.message,
-          url: staff ? "/merchant" : "/",
+          url: staff ? "/merchant/" : "/shop/",
           tag: next.key,
           requireInteraction: next.cancelled,
         });
