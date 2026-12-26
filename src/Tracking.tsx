@@ -487,12 +487,10 @@ export function ShopDock({
         >
           <span className="dock-icon" aria-hidden="true">
             <stage.Icon size={20} />
+            <span className="dock-dot" />
           </span>
           <span className="grow">
-            <b className="dock-title">
-              <span className="dock-dot" aria-hidden="true" />
-              <span>{headline(order)}</span>
-            </b>
+            <b className="dock-title">{headline(order)}</b>
             <small>
               <span className="dock-order-id">#{order.id}</span> ·{" "}
               {order.proposalNote ||

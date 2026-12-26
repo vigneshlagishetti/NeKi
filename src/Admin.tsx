@@ -17,9 +17,11 @@ import {
   Pop,
   QR,
   SiteFooter,
+  portalLinkProps,
   useApp,
 } from "./shared";
 import {
+  InstallAppButton,
   NotificationPromptBanner,
   PhonePushControl,
   playNotificationChime,
@@ -206,9 +208,16 @@ export default function Admin() {
       <div className="row between wrap">
         <Brand />
         <div className="row wrap">
-          <a href="/">Stores ↗</a>
-          <a href="/login">Customer login ↗</a>
-          <a href="/merchant">Merchant portal ↗</a>
+          <InstallAppButton roleLabel="admin" className="outline" />
+          <a href="/" {...portalLinkProps("/")}>
+            Stores ↗
+          </a>
+          <a href="/login" {...portalLinkProps("/login")}>
+            Customer login ↗
+          </a>
+          <a href="/merchant" {...portalLinkProps("/merchant")}>
+            Merchant portal ↗
+          </a>
           <a href="/apply">Partner apply ↗</a>
           {s.admin && (
             <>
@@ -261,7 +270,9 @@ export default function Admin() {
         </div>
       </div>
       {!s.admin ? (
-        <div className="portal-login-grid">
+        <div className="stack">
+          <NotificationPromptBanner roleLabel="admin" />
+          <div className="portal-login-grid">
           <section className="login-welcome admin-welcome">
             <div className="welcome-badge">
               <span className="dot" />
@@ -301,6 +312,7 @@ export default function Admin() {
           </section>
           <div className="card login-portal-card">
             <Auth />
+          </div>
           </div>
         </div>
       ) : (

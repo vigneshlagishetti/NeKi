@@ -42,7 +42,7 @@ import { ListAvailability } from "./ListAvailability";
 import { readShoppingListPhoto } from "./ocr";
 import { StoreDiscovery, SupportPanel } from "./Discovery";
 import { LiveUpdate, ShopDock, UpdateFeed, useOrderUpdates } from "./Tracking";
-import { NotificationPromptBanner, PhonePushControl } from "./push";
+import { InstallAppButton, NotificationPromptBanner, PhonePushControl } from "./push";
 import {
   Basket,
   Product,
@@ -1131,6 +1131,7 @@ export default function Shop() {
                 </button>
               </div>
               <PhonePushControl roleLabel="customer" compact />
+              <InstallAppButton roleLabel="customer" className="outline" />
               <div className="row wrap">
                 <button
                   className="outline grow"

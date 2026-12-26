@@ -876,6 +876,7 @@ section {
   flex-shrink: 0;
 }
 .shop-dock .dock-icon {
+  position: relative;
   width: 40px;
   height: 40px;
   border-radius: 12px;
@@ -886,6 +887,9 @@ section {
 }
 .shop-dock button:hover .dock-icon {
   transform: scale(1.05);
+}
+.shop-dock .order-bubble {
+  padding-bottom: 15px;
 }
 .shop-dock .grow {
   min-width: 0;
@@ -898,23 +902,26 @@ section {
   text-overflow: ellipsis;
 }
 .shop-dock .dock-title {
-  display: flex;
-  align-items: center;
-  gap: 7px;
   font-size: 14.5px;
   line-height: 1.25;
 }
-.shop-dock .dock-title > span:last-child {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.shop-dock .dock-dot {
-  width: 8px;
-  height: 8px;
+.shop-dock .dock-icon .dock-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 11px;
+  height: 11px;
   border-radius: 50%;
-  flex-shrink: 0;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 3px #00000028;
+}
+.shop-dock .dock-icon .dock-dot::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
   background: currentColor;
+  opacity: 0;
 }
 .shop-dock .order-bubble small {
   margin-top: 2px;
@@ -948,16 +955,18 @@ section {
 }
 .shop-dock .dock-progress {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  left: 14px;
+  right: 14px;
+  bottom: 5px;
   height: 3px;
-  background: #0b3a2614;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #0b3a2618;
 }
 .shop-dock .dock-progress > span {
   display: block;
   height: 100%;
-  border-radius: 0 3px 3px 0;
+  border-radius: 999px;
   transition: width 0.35s ease;
 }
 
@@ -973,7 +982,9 @@ section {
   box-shadow: inset 0 0 0 1px #9dd4b780;
 }
 .shop-dock .order-bubble.stage-placed .dock-dot {
-  background: #15803d;
+  background: #22c55e;
+  color: #22c55e;
+  border-color: #eaf7f0;
 }
 .shop-dock .order-bubble.stage-placed .dock-cta {
   background: #135d3f;
@@ -995,8 +1006,9 @@ section {
   box-shadow: 0 4px 10px #0d684438;
 }
 .shop-dock .order-bubble.stage-accepted .dock-dot {
-  background: #059669;
-  box-shadow: 0 0 0 3px #10b98133;
+  background: #10b981;
+  color: #10b981;
+  border-color: #e3f8ed;
 }
 .shop-dock .order-bubble.stage-accepted .dock-cta {
   background: #0d6844;
@@ -1019,8 +1031,9 @@ section {
   box-shadow: 0 4px 10px #0369a138;
 }
 .shop-dock .order-bubble.stage-packing .dock-dot {
-  background: #0284c7;
-  box-shadow: 0 0 0 3px #0284c730;
+  background: #0ea5e9;
+  color: #0ea5e9;
+  border-color: #e7f3fe;
 }
 .shop-dock .order-bubble.stage-packing .dock-cta {
   background: #0369a1;
@@ -1045,7 +1058,8 @@ section {
 }
 .shop-dock .order-bubble.stage-ready .dock-dot {
   background: #fde047;
-  box-shadow: 0 0 0 3px #fde04740;
+  color: #fde047;
+  border-color: #116244;
 }
 .shop-dock .order-bubble.stage-ready small {
   color: #d4f7e4;
@@ -1076,8 +1090,9 @@ section {
   box-shadow: 0 4px 10px #d9770640;
 }
 .shop-dock .order-bubble.stage-attention .dock-dot {
-  background: #ea580c;
-  box-shadow: 0 0 0 3px #f9731638;
+  background: #f97316;
+  color: #f97316;
+  border-color: #fff2e2;
 }
 .shop-dock .order-bubble.stage-attention .dock-cta {
   background: #b45309;
@@ -1088,18 +1103,18 @@ section {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .shop-dock .dock-dot {
-    animation: dock-pulse 2s infinite;
+  .shop-dock .dock-icon .dock-dot::after {
+    animation: dock-radar 2.2s cubic-bezier(0, 0, 0.2, 1) infinite;
   }
-  @keyframes dock-pulse {
-    0%,
-    100% {
-      opacity: 1;
-      transform: scale(1);
+  @keyframes dock-radar {
+    0% {
+      opacity: 0.65;
+      transform: scale(0.95);
     }
-    50% {
-      opacity: 0.7;
-      transform: scale(1.18);
+    70%,
+    100% {
+      opacity: 0;
+      transform: scale(2.2);
     }
   }
 }
@@ -1305,11 +1320,25 @@ body:has(dialog[open]) .live-update {
     gap: 9px;
     border-radius: 16px;
   }
+  .shop-dock .order-bubble {
+    padding-bottom: 13px;
+  }
+  .shop-dock .dock-progress {
+    left: 11px;
+    right: 11px;
+    bottom: 4px;
+  }
   .shop-dock .dock-icon,
   .basket-bubble .photo {
     width: 34px;
     height: 34px;
     border-radius: 10px;
+  }
+  .shop-dock .dock-icon .dock-dot {
+    width: 9.5px;
+    height: 9.5px;
+    top: -2px;
+    right: -2px;
   }
   .shop-dock .dock-title {
     font-size: 13.5px;

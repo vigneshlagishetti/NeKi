@@ -8,7 +8,8 @@ import {
   ScanLine,
   Store,
 } from "lucide-react";
-import { Auth, Brand, SiteFooter, useApp } from "./shared";
+import { Auth, Brand, portalLinkProps, SiteFooter, useApp } from "./shared";
+import { InstallAppButton, NotificationPromptBanner } from "./push";
 import { time } from "./model";
 
 export default function CustomerLogin() {
@@ -42,6 +43,10 @@ export default function CustomerLogin() {
             </span>
           </div>
           <div className="row wrap login-top-links">
+            <InstallAppButton
+              roleLabel="customer"
+              className="outline login-top-btn"
+            />
             {s.user && (
               <a className="outline login-top-btn" href={storeUrl}>
                 <Store size={15} />
@@ -51,7 +56,11 @@ export default function CustomerLogin() {
             <a className="outline login-top-btn" href="/apply">
               Open a shop ↗
             </a>
-            <a className="outline login-top-btn" href="/merchant">
+            <a
+              className="outline login-top-btn"
+              href="/merchant"
+              {...portalLinkProps("/merchant")}
+            >
               Merchant login ↗
             </a>
           </div>
@@ -59,6 +68,7 @@ export default function CustomerLogin() {
       </header>
 
       <main className="wrap shop login-page">
+        <NotificationPromptBanner roleLabel="customer" />
         <div className="login-shell">
           <section className="login-welcome">
             <div className="welcome-badge">

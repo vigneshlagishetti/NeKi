@@ -50,11 +50,37 @@ import {
   money,
   bill,
 } from "./model";
-export const merchant = location.pathname === "/merchant";
-export const isAdmin = location.pathname === "/admin";
-export const isApply = location.pathname === "/apply";
+const routePath = location.pathname.replace(/\/+$/, "") || "/";
+export const merchant = routePath === "/merchant";
+export const isAdmin = routePath === "/admin";
+export const isApply = routePath === "/apply";
 export const isLogin =
-  location.pathname === "/login" || location.pathname === "/signin";
+  routePath === "/login" || routePath === "/signin";
+export function isStandalonePwa(): boolean {
+  if (typeof window === "undefined") return false;
+  return Boolean(
+    window.matchMedia?.("(display-mode: standalone)").matches ||
+      (navigator as any).standalone,
+  );
+}
+export function portalLinkProps(targetPath: string): {
+  target?: string;
+  rel?: string;
+} {
+  if (!isStandalonePwa()) return {};
+  const cleanTarget = targetPath.replace(/\/+$/, "") || "/";
+  const currentPortal = merchant ? "/merchant" : isAdmin ? "/admin" : "/customer";
+  const targetPortal =
+    cleanTarget === "/merchant"
+      ? "/merchant"
+      : cleanTarget === "/admin"
+        ? "/admin"
+        : "/customer";
+  if (currentPortal !== targetPortal) {
+    return { target: "_blank", rel: "noopener noreferrer" };
+  }
+  return {};
+}
 export type Statement = {
   captures: number;
   counter: number;
@@ -2571,10 +2597,12 @@ export function AccountMenu({
 export function SiteFooter({
   showCustomerLink = false,
   showMerchantLinks = true,
+  showAdminLink = true,
 }: {
   storeLabel?: string;
   showCustomerLink?: boolean;
   showMerchantLinks?: boolean;
+  showAdminLink?: boolean;
 }) {
   const year = new Date().getFullYear();
   return (
@@ -2585,14 +2613,25 @@ export function SiteFooter({
         <span>Developed by Lagishetti Vignesh</span>
       </div>
       <div className="row wrap footer-links">
-        {showCustomerLink && <a href="/login">Customer Sign In</a>}
+        {showCustomerLink && (
+          <a href="/login" {...portalLinkProps("/login")}>
+            Customer Sign In
+          </a>
+        )}
         <a href="/privacy">Privacy Policy</a>
         <a href="/terms">Terms of Service</a>
         {showMerchantLinks && (
           <>
             <a href="/apply">Partner With Us</a>
-            <a href="/merchant">Merchant Portal</a>
+            <a href="/merchant" {...portalLinkProps("/merchant")}>
+              Merchant Portal
+            </a>
           </>
+        )}
+        {showAdminLink && (
+          <a href="/admin" {...portalLinkProps("/admin")}>
+            Admin Portal
+          </a>
         )}
       </div>
     </footer>

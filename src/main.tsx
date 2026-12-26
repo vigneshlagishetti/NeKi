@@ -12,6 +12,7 @@ import {
 } from "./shared";
 import { CheckCircle2, CircleAlert } from "lucide-react";
 import { PartnerApplyPage } from "./Discovery";
+import { AutoNotificationRequester } from "./push";
 import "@fontsource-variable/outfit/index.css";
 import "@fontsource-variable/manrope/index.css";
 import "./style.css";
@@ -479,6 +480,7 @@ function App() {
               ) : (
                 <Shop />
               )}
+              <AutoNotificationRequester />
               {confirmation && (
                 <Pop
                   title={confirmation.title}
@@ -573,4 +575,20 @@ function App() {
 }
 
 createRoot(document.getElementById("root")!).render(<App />);
+if (typeof document !== "undefined") {
+  const manifestHref = merchant
+    ? "/merchant.webmanifest"
+    : isAdmin
+      ? "/admin.webmanifest"
+      : "/app.webmanifest";
+  document
+    .querySelector('link[rel="manifest"]')
+    ?.setAttribute("href", manifestHref);
+  document
+    .querySelector('link[rel="icon"]')
+    ?.setAttribute(
+      "href",
+      merchant ? "/merchant-logo.svg" : isAdmin ? "/admin-logo.svg" : "/logo.svg",
+    );
+}
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");

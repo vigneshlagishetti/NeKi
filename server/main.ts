@@ -14,6 +14,7 @@ import {
 } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { resolve } from "node:path";
+import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import sharp from "sharp";
 import { StaffRole, StoreStatus, User } from "../src/model";
@@ -2571,20 +2572,42 @@ async function main() {
       )
         return res.sendStatus(403);
     }
+    const cleanPath = req.path.replace(/\/+$/, "") || "/";
     if (
-      req.path === "/" ||
-      req.path === "/index.html" ||
-      req.path === "/login" ||
-      req.path === "/signin" ||
-      req.path === "/privacy" ||
-      req.path === "/terms" ||
-      req.path === "/merchant" ||
-      req.path === "/admin" ||
-      req.path === "/apply" ||
-      req.path === "/auth/callback" ||
-      req.path.startsWith("/store/")
+      cleanPath === "/" ||
+      cleanPath === "/index.html" ||
+      cleanPath === "/login" ||
+      cleanPath === "/signin" ||
+      cleanPath === "/privacy" ||
+      cleanPath === "/terms" ||
+      cleanPath === "/merchant" ||
+      cleanPath === "/admin" ||
+      cleanPath === "/apply" ||
+      cleanPath === "/auth/callback" ||
+      cleanPath.startsWith("/store/")
     ) {
       res.setHeader("Cache-Control", "no-store");
+      if (cleanPath === "/merchant" || cleanPath === "/admin") {
+        let html = readFileSync(resolve("dist/index.html"), "utf8");
+        if (cleanPath === "/merchant") {
+          html = html
+            .replace("<title>NeKi · Pooja Kiranam</title>", "<title>NeKi Merchant · Store Portal</title>")
+            .replace('content="#006448"', 'content="#0a4f39"')
+            .replace('content="NeKi"', 'content="NeKi Merchant"')
+            .replace('href="/logo.svg"', 'href="/merchant-logo.svg"')
+            .replace('href="/192.png"', 'href="/merchant-192.png"')
+            .replace('href="/app.webmanifest"', 'href="/merchant.webmanifest"');
+        } else {
+          html = html
+            .replace("<title>NeKi · Pooja Kiranam</title>", "<title>NeKi Admin · Platform Ops</title>")
+            .replace('content="#006448"', 'content="#1a2b4b"')
+            .replace('content="NeKi"', 'content="NeKi Admin"')
+            .replace('href="/logo.svg"', 'href="/admin-logo.svg"')
+            .replace('href="/192.png"', 'href="/admin-192.png"')
+            .replace('href="/app.webmanifest"', 'href="/admin.webmanifest"');
+        }
+        return res.type("html").send(html);
+      }
       return res.sendFile(resolve("dist/index.html"));
     }
     next();

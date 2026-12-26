@@ -22,11 +22,16 @@ import {
   SiteFooter,
   WeightInput,
   cache,
+  portalLinkProps,
   useApp,
 } from "./shared";
 import { Requests, Ticket } from "./Orders";
 import { LiveUpdate, UpdateFeed, useOrderUpdates } from "./Tracking";
-import { NotificationPromptBanner, PhonePushControl } from "./push";
+import {
+  InstallAppButton,
+  NotificationPromptBanner,
+  PhonePushControl,
+} from "./push";
 import { evaluateEntry } from "./ListAvailability";
 import {
   cats,
@@ -1763,10 +1768,16 @@ export default function Merchant() {
               </button>
             ))}
           </div>
-          <a href={s.store ? "/store/" + storeCode : "/"}>
+          <InstallAppButton roleLabel="merchant" className="outline" />
+          <a
+            href={s.store ? "/store/" + storeCode : "/"}
+            {...portalLinkProps("/")}
+          >
             {te ? "షాప్ చూడండి ↗" : "Shop view ↗"}
           </a>
-          <a href="/login">Customer login ↗</a>
+          <a href="/login" {...portalLinkProps("/login")}>
+            Customer login ↗
+          </a>
           {s.staff && (
             <>
               <button
@@ -1822,7 +1833,9 @@ export default function Merchant() {
         </div>
       </div>
       {!s.staff ? (
-        <div className="portal-login-grid">
+        <div className="stack">
+          <NotificationPromptBanner roleLabel="merchant" />
+          <div className="portal-login-grid">
           <section className="login-welcome merchant-welcome">
             <div className="welcome-badge">
               <span className="dot" />
@@ -1862,6 +1875,7 @@ export default function Merchant() {
           </section>
           <div className="card login-portal-card">
             <Auth />
+          </div>
           </div>
         </div>
       ) : (

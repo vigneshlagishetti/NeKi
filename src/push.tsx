@@ -1,6 +1,119 @@
 import React, { useEffect, useState } from "react";
-import { Bell, BellOff, BellRing, Volume2, VolumeX, X } from "lucide-react";
+import { Bell, BellOff, BellRing, Download, Volume2, VolumeX, X } from "lucide-react";
 import { useApp } from "./shared";
+
+type BeforeInstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+};
+
+let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e as BeforeInstallPromptEvent;
+    window.dispatchEvent(new Event("neki:install-prompt-changed"));
+  });
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    window.dispatchEvent(new Event("neki:install-prompt-changed"));
+  });
+}
+
+export function InstallAppButton({
+  roleLabel = "customer",
+  className = "outline",
+}: {
+  roleLabel?: "customer" | "merchant" | "admin";
+  className?: string;
+}) {
+  const { notice } = useApp();
+  const [canInstallPrompt, setCanInstallPrompt] = useState(
+    () => Boolean(deferredInstallPrompt),
+  );
+  const [standalone, setStandalone] = useState(() =>
+    typeof window !== "undefined"
+      ? Boolean(
+          window.matchMedia?.("(display-mode: standalone)").matches ||
+            (navigator as any).standalone,
+        )
+      : false,
+  );
+
+  useEffect(() => {
+    const sync = () => {
+      setCanInstallPrompt(Boolean(deferredInstallPrompt));
+      setStandalone(
+        Boolean(
+          window.matchMedia?.("(display-mode: standalone)").matches ||
+            (navigator as any).standalone,
+        ),
+      );
+    };
+    window.addEventListener("neki:install-prompt-changed", sync);
+    return () =>
+      window.removeEventListener("neki:install-prompt-changed", sync);
+  }, []);
+
+  if (standalone) return null;
+
+  const appName =
+    roleLabel === "admin"
+      ? "NeKi Admin"
+      : roleLabel === "merchant"
+        ? "NeKi Merchant"
+        : "NeKi App";
+  const label =
+    roleLabel === "admin"
+      ? "Install Admin App"
+      : roleLabel === "merchant"
+        ? "Install Merchant App"
+        : "Install App";
+
+  return (
+    <button
+      type="button"
+      className={className}
+      title={
+        canInstallPrompt
+          ? `Install ${appName} as a standalone app`
+          : `Add ${appName} to your device Home Screen or desktop`
+      }
+      onClick={async () => {
+        if (deferredInstallPrompt) {
+          const ev = deferredInstallPrompt;
+          deferredInstallPrompt = null;
+          setCanInstallPrompt(false);
+          try {
+            await ev.prompt();
+            const choice = await ev.userChoice;
+            if (choice.outcome === "accepted") {
+              notice(`${appName} is installing as its own app!`);
+            }
+          } catch {
+            // Fall through to manual tip
+          }
+          return;
+        }
+        const isIos =
+          /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+          (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+        if (isIos) {
+          notice(
+            `On iPhone/iPad: open this ${appName} page in Safari → tap Share → Add to Home Screen.`,
+          );
+        } else {
+          notice(
+            `Open your browser menu (⋮ or address bar Install icon) on this page to install ${appName} separately.`,
+          );
+        }
+      }}
+    >
+      <Download size={15} />
+      <span>{label}</span>
+    </button>
+  );
+}
 
 export function isSoundEnabled(): boolean {
   try {
@@ -107,22 +220,53 @@ export async function showLocalBrowserNotification(payload: {
   }
 }
 
-async function subscribeBrowserPush(
-  act: (
-    a: Record<string, unknown>,
-    success?: (r: any) => void,
-    onError?: (err: any) => void,
-  ) => Promise<void>,
-  vapidPublicKey?: string,
-): Promise<boolean> {
-  const perm = await Notification.requestPermission();
-  if (perm !== "granted") {
-    throw new Error(
-      perm === "denied"
-        ? "Notifications are blocked in browser settings. Allow them from the address bar icon."
-        : "Notification permission was dismissed",
-    );
+function isPushSupported(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    "serviceWorker" in navigator &&
+    "PushManager" in window &&
+    "Notification" in window
+  );
+}
+
+function getOptOutKey(role: string, subject: string): string {
+  return `neki:push-opted-out:${role}:${subject}`;
+}
+
+function isRoleOptedOut(role: string, subject: string): boolean {
+  try {
+    return localStorage.getItem(getOptOutKey(role, subject)) === "1";
+  } catch {
+    return false;
   }
+}
+
+function setRoleOptOut(role: string, subject: string, optedOut: boolean): void {
+  try {
+    const key = getOptOutKey(role, subject);
+    if (optedOut) localStorage.setItem(key, "1");
+    else localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function notifyPermChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("neki:notif-perm-changed"));
+  }
+}
+
+async function ensureDevicePushSubscription(
+  vapidPublicKey?: string,
+): Promise<PushSubscription | null> {
+  if (!isPushSupported() || Notification.permission !== "granted") {
+    return null;
+  }
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (sub) return sub;
+
   let pubKey = vapidPublicKey || "";
   if (!pubKey) {
     const res = await fetch("/api/push/vapid");
@@ -132,19 +276,190 @@ async function subscribeBrowserPush(
   if (!pubKey) {
     throw new Error("Push notifications are starting up. Retry in a second.");
   }
-  const reg = await navigator.serviceWorker.ready;
-  let sub = await reg.pushManager.getSubscription();
-  if (!sub) {
-    sub = await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(pubKey),
-    });
+  sub = await reg.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: urlBase64ToUint8Array(pubKey),
+  });
+  return sub;
+}
+
+async function subscribeBrowserPush(
+  act: (
+    a: Record<string, unknown>,
+    success?: (r: any) => void,
+    onError?: (err: any) => void,
+  ) => Promise<void>,
+  vapidPublicKey?: string,
+): Promise<boolean> {
+  const perm = await Notification.requestPermission();
+  notifyPermChanged();
+  if (perm !== "granted") {
+    throw new Error(
+      perm === "denied"
+        ? "Notifications are blocked in browser settings. Allow them from the address bar icon."
+        : "Notification permission was dismissed",
+    );
   }
+  const sub = await ensureDevicePushSubscription(vapidPublicKey);
+  if (!sub) return false;
   let ok = false;
   await act({ op: "push_subscribe", subscription: sub.toJSON() }, () => {
     ok = true;
   });
+  notifyPermChanged();
   return ok;
+}
+
+function resolveCurrentIdentity(s: any): {
+  role: "customer" | "merchant" | "admin";
+  subject: string;
+} | null {
+  if (!s) return null;
+  if (s.admin && s.adminId) {
+    return { role: "admin", subject: String(s.adminId) };
+  }
+  if (s.staff && (s.memberId || s.store?.id)) {
+    return {
+      role: "merchant",
+      subject: `${s.store?.id || ""}:${s.memberId || s.store?.id}`,
+    };
+  }
+  if (s.user?.phone) {
+    return { role: "customer", subject: String(s.user.phone) };
+  }
+  return null;
+}
+
+export function AutoNotificationRequester() {
+  const { state: s, act } = useApp();
+  const askingRef = React.useRef(false);
+  const identity = resolveCurrentIdentity(s);
+  const roleKey = identity ? `${identity.role}:${identity.subject}` : "";
+  const optedOut = identity
+    ? isRoleOptedOut(identity.role, identity.subject)
+    : false;
+
+  // Sync device subscription whenever permission is already granted & user is signed in
+  useEffect(() => {
+    if (!isPushSupported() || !identity || optedOut) return;
+    if (Notification.permission !== "granted") return;
+
+    const syncKey = `neki:push:${identity.role}:${identity.subject}`;
+    if (sessionStorage.getItem(syncKey)) return;
+
+    let cancelled = false;
+    ensureDevicePushSubscription(s?.auth?.vapidPublicKey)
+      .then((sub) => {
+        if (cancelled || !sub) return;
+        sessionStorage.setItem(syncKey, "1");
+        return act({ op: "push_subscribe", subscription: sub.toJSON() }, () => {
+          notifyPermChanged();
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    roleKey,
+    optedOut,
+    s?.auth?.vapidPublicKey,
+  ]);
+
+  // Automatically ask for notification permission when app is opened or installed
+  useEffect(() => {
+    if (!isPushSupported() || optedOut) return;
+    if (Notification.permission !== "default") return;
+
+    let cancelled = false;
+    let removeGestureListeners: (() => void) | undefined;
+
+    const requestNow = async () => {
+      if (cancelled || askingRef.current) return;
+      if (Notification.permission !== "default") return;
+      askingRef.current = true;
+      try {
+        const perm = await Notification.requestPermission();
+        notifyPermChanged();
+        if (perm === "granted" && !cancelled) {
+          const sub = await ensureDevicePushSubscription(s?.auth?.vapidPublicKey);
+          if (sub && identity && !isRoleOptedOut(identity.role, identity.subject)) {
+            const syncKey = `neki:push:${identity.role}:${identity.subject}`;
+            sessionStorage.setItem(syncKey, "1");
+            await act({ op: "push_subscribe", subscription: sub.toJSON() }, () => {
+              notifyPermChanged();
+            });
+          }
+        }
+      } catch {
+        // Ignore gesture-blocked or browser-suppressed errors; gesture listener handles retry
+      } finally {
+        askingRef.current = false;
+        if (
+          !cancelled &&
+          Notification.permission === "default" &&
+          !removeGestureListeners &&
+          sessionStorage.getItem("neki:push-banner-dismissed") !== "1"
+        ) {
+          attachGestureRetry();
+        }
+      }
+    };
+
+    const attachGestureRetry = () => {
+      if (cancelled || removeGestureListeners) return;
+      const onGesture = (ev: Event) => {
+        const target = ev.target as Element | null;
+        if (
+          target?.closest?.("[data-notif-dismiss]") ||
+          target?.closest?.("[data-notif-enable]")
+        ) {
+          return;
+        }
+        cleanup();
+        void requestNow();
+      };
+      const cleanup = () => {
+        window.removeEventListener("pointerdown", onGesture, true);
+        window.removeEventListener("keydown", onGesture, true);
+        removeGestureListeners = undefined;
+      };
+      removeGestureListeners = cleanup;
+      window.addEventListener("pointerdown", onGesture, {
+        capture: true,
+        passive: true,
+      });
+      window.addEventListener("keydown", onGesture, {
+        capture: true,
+        passive: true,
+      });
+    };
+
+    const alreadyAutoAsked =
+      sessionStorage.getItem("neki:auto-notif-asked") === "1";
+    const timer = !alreadyAutoAsked
+      ? window.setTimeout(() => {
+          sessionStorage.setItem("neki:auto-notif-asked", "1");
+          void requestNow();
+        }, 550)
+      : undefined;
+
+    if (
+      alreadyAutoAsked &&
+      sessionStorage.getItem("neki:push-banner-dismissed") !== "1"
+    ) {
+      attachGestureRetry();
+    }
+
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+      removeGestureListeners?.();
+    };
+  }, [roleKey, optedOut, s?.auth?.vapidPublicKey]);
+
+  return null;
 }
 
 export function NotificationPromptBanner({
@@ -162,19 +477,28 @@ export function NotificationPromptBanner({
   const [perm, setPerm] = useState<NotificationPermission>(() =>
     typeof Notification !== "undefined" ? Notification.permission : "default",
   );
-  const supported =
-    typeof window !== "undefined" &&
-    "serviceWorker" in navigator &&
-    "PushManager" in window &&
-    "Notification" in window;
+  const supported = isPushSupported();
+  const iosNeedsInstall = isIosBrowserNotStandalone() && !supported;
+  const identity = resolveCurrentIdentity(s);
   const signedIn =
     roleLabel === "admin"
-      ? Boolean(s.admin)
+      ? Boolean(s?.admin)
       : roleLabel === "merchant"
-        ? s.staff
-        : Boolean(s.user);
+        ? Boolean(s?.staff)
+        : Boolean(s?.user);
 
-  if (!signedIn || !supported || dismissed || perm !== "default") {
+  useEffect(() => {
+    const syncPerm = () => {
+      if (typeof Notification !== "undefined") {
+        setPerm(Notification.permission);
+      }
+    };
+    window.addEventListener("neki:notif-perm-changed", syncPerm);
+    return () => window.removeEventListener("neki:notif-perm-changed", syncPerm);
+  }, []);
+
+  if (dismissed) return null;
+  if (!iosNeedsInstall && (!supported || perm !== "default")) {
     return null;
   }
 
@@ -185,44 +509,76 @@ export function NotificationPromptBanner({
           <BellRing size={17} />
         </span>
         <div className="stack-tight">
-          <b>Get instant browser &amp; phone alerts</b>
+          <b>
+            {iosNeedsInstall
+              ? "Install NeKi app for iPhone notifications"
+              : "Allow browser & phone alerts"}
+          </b>
           <small>
-            {roleLabel === "admin"
-              ? "Disputes, escalations, store applications, & compliance alerts even when closed."
-              : roleLabel === "merchant"
-                ? "New orders, grocery lists, UPI payments, & customer tickets on desktop and mobile."
-                : "Order kept, packed, ready (Pickup PIN), paid, delivered, tickets & restock alerts."}
+            {iosNeedsInstall
+              ? "Tap Share → Add to Home Screen, then open NeKi from your Home Screen to get instant updates."
+              : roleLabel === "admin"
+                ? "Disputes, escalations, store applications, & compliance alerts even when closed."
+                : roleLabel === "merchant"
+                  ? "New orders, grocery lists, UPI payments, & customer tickets on desktop and mobile."
+                  : "Order kept, packed, ready (Pickup PIN), paid, delivered, tickets & restock alerts."}
           </small>
         </div>
       </div>
       <div className="row">
-        <button
-          type="button"
-          className="primary"
-          disabled={busy}
-          onClick={async () => {
-            setBusy(true);
-            try {
-              const ok = await subscribeBrowserPush(act, s.auth?.vapidPublicKey);
-              setPerm(Notification.permission);
-              if (ok) {
-                notice(
-                  "Browser & phone notifications enabled! Alerts will arrive even when this tab is closed.",
-                );
+        {!iosNeedsInstall && (
+          <button
+            type="button"
+            className="primary"
+            data-notif-enable="1"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                if (identity) {
+                  setRoleOptOut(identity.role, identity.subject, false);
+                }
+                if (signedIn) {
+                  const ok = await subscribeBrowserPush(act, s?.auth?.vapidPublicKey);
+                  setPerm(Notification.permission);
+                  if (ok) {
+                    notice(
+                      "Browser & phone notifications enabled! Alerts will arrive even when this tab is closed.",
+                    );
+                  }
+                } else {
+                  const p = await Notification.requestPermission();
+                  notifyPermChanged();
+                  setPerm(p);
+                  if (p === "granted") {
+                    await ensureDevicePushSubscription(s?.auth?.vapidPublicKey);
+                    notice(
+                      "Notifications allowed! Alerts will automatically link when you sign in.",
+                    );
+                  } else if (p === "denied") {
+                    notice(
+                      "Notifications blocked in browser settings. Allow them from the address bar icon.",
+                      true,
+                    );
+                  }
+                }
+              } catch (err: any) {
+                if (typeof Notification !== "undefined") {
+                  setPerm(Notification.permission);
+                }
+                notice(err?.message || "Could not enable notifications", true);
+              } finally {
+                setBusy(false);
               }
-            } catch (err: any) {
-              setPerm(Notification.permission);
-              notice(err?.message || "Could not enable notifications", true);
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          {busy ? "Enabling…" : "Enable notifications"}
-        </button>
+            }}
+          >
+            {busy ? "Allowing…" : "Allow notifications"}
+          </button>
+        )}
         <button
           type="button"
           className="icon"
+          data-notif-dismiss="1"
           aria-label="Dismiss notification prompt"
           onClick={() => {
             sessionStorage.setItem("neki:push-banner-dismissed", "1");
@@ -263,39 +619,63 @@ export function PhonePushControl({
         : Boolean(s.user);
 
   useEffect(() => {
-    if (!supported || !signedIn) {
-      setSubscribed(false);
-      return;
-    }
-    setPermission(Notification.permission);
-    let cancelled = false;
-    navigator.serviceWorker.ready
-      .then((reg) => reg.pushManager.getSubscription())
-      .then((sub) => {
-        if (cancelled) return;
-        const active = Boolean(sub);
-        setSubscribed(active);
-        if (active && sub && Notification.permission === "granted") {
+    const syncState = () => {
+      if (!supported || !signedIn) {
+        setSubscribed(false);
+        return;
+      }
+      setPermission(Notification.permission);
+      let cancelled = false;
+      navigator.serviceWorker.ready
+        .then((reg) => reg.pushManager.getSubscription())
+        .then((sub) => {
+          if (cancelled) return;
+          const active = Boolean(sub);
+          setSubscribed(active);
           const identityKey =
             roleLabel === "admin"
               ? s.adminId
               : roleLabel === "merchant"
-                ? s.store?.id
+                ? `${s.store?.id || ""}:${s.memberId || s.store?.id}`
                 : s.user?.phone;
-          const syncKey = `neki:push:${roleLabel}:${identityKey}`;
-          if (!sessionStorage.getItem(syncKey)) {
-            sessionStorage.setItem(syncKey, "1");
-            act({ op: "push_subscribe", subscription: sub.toJSON() }, () => {});
+          if (
+            active &&
+            sub &&
+            Notification.permission === "granted" &&
+            identityKey &&
+            !isRoleOptedOut(roleLabel, String(identityKey))
+          ) {
+            const syncKey = `neki:push:${roleLabel}:${identityKey}`;
+            if (!sessionStorage.getItem(syncKey)) {
+              sessionStorage.setItem(syncKey, "1");
+              act({ op: "push_subscribe", subscription: sub.toJSON() }, () => {});
+            }
           }
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
     };
-  }, [supported, signedIn, roleLabel, s.adminId, s.store?.id, s.user?.phone]);
+    const cleanup = syncState();
+    const onPermChange = () => {
+      void syncState();
+    };
+    window.addEventListener("neki:notif-perm-changed", onPermChange);
+    return () => {
+      cleanup?.();
+      window.removeEventListener("neki:notif-perm-changed", onPermChange);
+    };
+  }, [supported, signedIn, roleLabel, s.adminId, s.store?.id, s.memberId, s.user?.phone]);
 
   if (!signedIn) return null;
+
+  const currentSubject =
+    roleLabel === "admin"
+      ? String(s.adminId || "")
+      : roleLabel === "merchant"
+        ? `${s.store?.id || ""}:${s.memberId || s.store?.id}`
+        : String(s.user?.phone || "");
 
   async function enable() {
     if (!supported) {
@@ -304,6 +684,7 @@ export function PhonePushControl({
     }
     setBusy(true);
     try {
+      if (currentSubject) setRoleOptOut(roleLabel, currentSubject, false);
       const ok = await subscribeBrowserPush(act, s.auth?.vapidPublicKey);
       setPermission(Notification.permission);
       if (ok) {
@@ -324,6 +705,7 @@ export function PhonePushControl({
     if (!supported) return;
     setBusy(true);
     try {
+      if (currentSubject) setRoleOptOut(roleLabel, currentSubject, true);
       const reg = await navigator.serviceWorker.ready;
       const sub = await reg.pushManager.getSubscription();
       if (sub) {
@@ -331,6 +713,7 @@ export function PhonePushControl({
         await sub.unsubscribe();
       }
       setSubscribed(false);
+      notifyPermChanged();
       notice("Browser & phone notifications turned off for this device");
     } catch {
       notice("Could not disable notifications cleanly", true);
