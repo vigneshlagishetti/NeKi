@@ -1959,26 +1959,31 @@ dialog::backdrop {
   letter-spacing: 6px;
 }
 .pass.pickup-pass {
-  display: flex;
-  flex-direction: row;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   text-align: left;
-  gap: 14px;
-  padding: 12px 14px;
+  gap: 16px;
+  padding: 14px 16px;
   background: var(--mint);
   border: 1px dashed #78b59c;
   border-radius: 14px;
   font-size: 13px;
 }
 .pickup-pass img {
-  width: 112px;
-  height: 112px;
+  width: 124px;
+  height: 124px;
+  display: block;
   flex-shrink: 0;
   border-radius: 10px;
 }
 .pickup-pass-meta {
-  gap: 2px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
   min-width: 0;
+  width: 100%;
 }
 .pickup-pass h2 {
   font-size: 24px;
@@ -1986,10 +1991,24 @@ dialog::backdrop {
   font-variant-numeric: tabular-nums;
   color: var(--green);
 }
-@media (max-width: 420px) {
+@media (max-width: 520px) {
   .pass.pickup-pass {
-    flex-direction: column;
+    grid-template-columns: 1fr;
+    justify-items: center;
     text-align: center;
+    gap: 12px;
+    padding: 14px 12px;
+  }
+  .pickup-pass img {
+    width: 136px;
+    height: 136px;
+  }
+  .pickup-pass-meta {
+    align-items: center;
+    text-align: center;
+  }
+  .pickup-pass-meta .zone-pill {
+    margin-inline: auto;
   }
 }
 .pill,
@@ -2531,9 +2550,18 @@ video {
   border-color: #92400e;
   box-shadow: 0 8px 22px rgba(180, 83, 9, 0.28);
 }
+.pickup-zone-card.ready-pulse .pickup-qr-frame {
+  border-color: #16864f;
+  box-shadow: 0 4px 14px rgba(22, 134, 79, 0.16);
+}
+.pickup-zone-card.ready-pulse .qr-ribbon-store {
+  background: #116b40;
+}
 .pickup-pin-box {
-  padding: 8px 12px;
+  width: 100%;
+  padding: 9px 14px;
   border-radius: 12px;
+  text-align: center;
   background: linear-gradient(135deg, #fff2bf, #ffe694);
   border: 2px solid #d97706;
   color: #78350f;
@@ -2541,12 +2569,31 @@ video {
   box-shadow: 0 3px 10px rgba(217, 119, 6, 0.14);
   transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
+.pickup-zone-card.ready-pulse .pickup-pin-box {
+  background: linear-gradient(135deg, #ecfdf5 0%, #fef9c3 100%);
+  border-color: #167a48;
+  color: #0b4a2b;
+  box-shadow: 0 3px 10px rgba(22, 122, 72, 0.14);
+}
 .pickup-pin-box:hover {
   transform: translateY(-2px);
   border-color: #0d6e3f;
   background: linear-gradient(135deg, #dcfce7, #bbf7d0);
   color: #0d5432;
   box-shadow: 0 6px 16px rgba(13, 110, 63, 0.18);
+}
+@media (max-width: 520px) {
+  .upi-pay-body {
+    grid-template-columns: 1fr;
+    justify-items: center;
+    text-align: center;
+  }
+  .upi-pay-body .upi-meta {
+    align-items: center;
+  }
+  .offline-steps {
+    grid-template-columns: 1fr;
+  }
 }
 .pickup-pin-box small {
   font-weight: 700;
