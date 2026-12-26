@@ -595,6 +595,7 @@ export async function updateSupportTicket(
 ) {
   const existing = await db.query<{
     store_id: string;
+    customer_phone: string;
     status: string;
     target: string;
     created_by_role: string;
@@ -605,7 +606,7 @@ export async function updateSupportTicket(
     reply: string | null;
     messages_json: any[];
   }>(
-    "select store_id, status, target, created_by_role, merchant_hidden, dispute_reason, subject, message, reply, messages_json from support_tickets where id=$1",
+    "select store_id, customer_phone, status, target, created_by_role, merchant_hidden, dispute_reason, subject, message, reply, messages_json from support_tickets where id=$1",
     [ticketId],
   );
   check(existing.rows.length > 0, "Ticket not found");
@@ -682,7 +683,13 @@ export async function updateSupportTicket(
       reply,
     });
   }
-  return { storeId: cur.store_id };
+  return {
+    storeId: cur.store_id,
+    customerPhone: cur.customer_phone,
+    subject: cur.subject,
+    status,
+    reply,
+  };
 }
 
 export async function replySupportTicket(
@@ -701,9 +708,10 @@ export async function replySupportTicket(
     target: string;
     merchant_hidden: boolean;
     dispute_reason: string | null;
+    subject: string;
     messages_json: any[];
   }>(
-    "select store_id, customer_phone, created_by_role, status, target, merchant_hidden, dispute_reason, messages_json from support_tickets where id=$1",
+    "select store_id, customer_phone, created_by_role, status, target, merchant_hidden, dispute_reason, subject, messages_json from support_tickets where id=$1",
     [ticketId],
   );
   check(existing.rows.length > 0, "Ticket not found");
@@ -754,7 +762,15 @@ export async function replySupportTicket(
     "update support_tickets set reply=$2, messages_json=$3::jsonb, status=$4, updated_at=$5 where id=$1",
     [ticketId, cleanText, JSON.stringify(nextMsgs), nextStatus, now],
   );
-  return { storeId: cur.store_id, status: nextStatus };
+  return {
+    storeId: cur.store_id,
+    status: nextStatus,
+    customerPhone: cur.customer_phone,
+    createdByRole: cur.created_by_role,
+    target: cur.target,
+    subject: cur.subject,
+    merchantHidden: Boolean(cur.merchant_hidden),
+  };
 }
 
 export async function disputeSupportTicket(

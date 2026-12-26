@@ -9,6 +9,7 @@ import {
 import { StaffRole, User } from "../src/model";
 import type { DbClient } from "./pg-adapter";
 import { getStorageProvider, StorageProvider } from "./storage";
+import { getVapidPublicKey } from "./push";
 import { check, str, token } from "./shop";
 
 export type Session = {
@@ -32,6 +33,7 @@ export type AuthCapabilities = {
   emailOtp: boolean;
   googleOAuth: boolean;
   passwordAuth: boolean;
+  vapidPublicKey?: string;
   idleTimeoutMs?: number;
   storageMode: StorageProvider;
   dbMode: "postgres" | "pglite";
@@ -402,6 +404,7 @@ export function getAuthCapabilities(dbKind: "postgres" | "pglite"): AuthCapabili
     emailOtp: supa.enabled,
     googleOAuth,
     passwordAuth: true,
+    vapidPublicKey: getVapidPublicKey() || undefined,
     idleTimeoutMs: getIdleTimeoutMs(),
     storageMode,
     dbMode: dbKind,

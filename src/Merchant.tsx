@@ -3,6 +3,7 @@ import { Camera } from "lucide-react";
 import { Brand, Auth, PasswordStrength, Photo, Pop, QR, WeightInput, cache, useApp } from "./shared";
 import { Requests, Ticket } from "./Orders";
 import { LiveUpdate, useOrderUpdates } from "./Tracking";
+import { PhonePushControl } from "./push";
 import { evaluateEntry } from "./ListAvailability";
 import {
   cats,
@@ -1389,7 +1390,9 @@ function MerchantSecurityCard() {
   const [curPw, setCurPw] = useState("");
   const [newPw, setNewPw] = useState("");
   return (
-    <div className="card stack mfa-card">
+    <div className="stack">
+      <PhonePushControl roleLabel="merchant" />
+      <div className="card stack mfa-card">
       <div className="row between wrap">
         <b>Store Corporate Security (Password, 2FA &amp; Sessions)</b>
         <span className={"inv-badge " + (s.merchantTotpEnabled ? "ok" : "low")}>
@@ -1519,6 +1522,7 @@ function MerchantSecurityCard() {
           </button>
         </div>
       )}
+      </div>
     </div>
   );
 }

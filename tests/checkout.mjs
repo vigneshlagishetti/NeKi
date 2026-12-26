@@ -665,6 +665,41 @@ test("Customer and merchant 2FA setup, 2-step prompt, and direct 2FA login", asy
     assert.equal(mState.merchantTotpEnabled, true);
     await merchDirect.call({ op: "disable_totp" });
     assert.equal((await merchDirect.state()).merchantTotpEnabled, false);
+
+    // Web Push VAPID public key + subscription lifecycle for customer & merchant
+    const vapidRes = await fetch(url + "/api/push/vapid");
+    assert.equal(vapidRes.ok, true);
+    const { publicKey } = await vapidRes.json();
+    assert.ok(publicKey && publicKey.length > 40);
+
+    await c3.call({
+      op: "push_subscribe",
+      subscription: {
+        endpoint: "https://fcm.googleapis.com/fcm/send/live_cust_test",
+        keys: {
+          p256dh: "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM",
+          auth: "tBHItJI5svbpez7KI4CCXg",
+        },
+      },
+    });
+    assert.equal((await c3.state()).pushSubscribed, true);
+    await c3.call({
+      op: "push_unsubscribe",
+      endpoint: "https://fcm.googleapis.com/fcm/send/live_cust_test",
+    });
+    assert.equal((await c3.state()).pushSubscribed, false);
+
+    await merchDirect.call({
+      op: "push_subscribe",
+      subscription: {
+        endpoint: "https://fcm.googleapis.com/fcm/send/live_merch_test",
+        keys: {
+          p256dh: "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM",
+          auth: "tBHItJI5svbpez7KI4CCXg",
+        },
+      },
+    });
+    assert.equal((await merchDirect.state()).pushSubscribed, true);
   } finally {
     srv.kill();
     await once(srv, "exit");

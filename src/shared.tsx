@@ -90,6 +90,7 @@ export type State = {
   adminTotpEnabled?: boolean;
   merchantTotpEnabled?: boolean;
   customerTotpEnabled?: boolean;
+  pushSubscribed?: boolean;
   admins?: {
     id: string;
     username: string;
@@ -120,6 +121,7 @@ export type State = {
     emailOtp: boolean;
     googleOAuth: boolean;
     passwordAuth: boolean;
+    vapidPublicKey?: string;
     idleTimeoutMs?: number;
     storageMode: "r2" | "supabase" | "database";
     dbMode: "postgres" | "pglite";

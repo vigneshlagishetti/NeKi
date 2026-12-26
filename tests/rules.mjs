@@ -65,6 +65,13 @@ import {
   signR2Request,
 } from "../build/server/storage.js";
 import {
+  buildStorePushEvents,
+  hasPushSubscription,
+  initPush,
+  removePushSubscription,
+  savePushSubscription,
+} from "../build/server/push.js";
+import {
   resolveComplianceAlert,
   writeCompliance,
 } from "../build/server/platform.js";
@@ -1321,5 +1328,128 @@ test("AI Shop Assistant, Merchant Restock Planner, and Ticket Triage agents boun
     assert.equal(triageRes.suggestedAction, "message_merchant");
   } finally {
     if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
+  }
+});
+
+test("Web Push VAPID key persistence, subscriptions, and order lifecycle notification payloads", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "neki-push-"));
+  const db = await initDatabase(dir);
+  try {
+    const pub1 = await initPush(db);
+    assert.ok(pub1.length > 40);
+    const pub2 = await initPush(db);
+    assert.equal(pub1, pub2);
+
+    await savePushSubscription(db, {
+      role: "customer",
+      subject: "9876543210",
+      subscription: {
+        endpoint: "https://fcm.googleapis.com/fcm/send/sample_device_1",
+        keys: {
+          p256dh: "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM",
+          auth: "tBHItJI5svbpez7KI4CCXg",
+        },
+      },
+    });
+    assert.equal(await hasPushSubscription(db, "customer", "9876543210"), true);
+    await removePushSubscription(
+      db,
+      "https://fcm.googleapis.com/fcm/send/sample_device_1",
+    );
+    assert.equal(await hasPushSubscription(db, "customer", "9876543210"), false);
+
+    const sampleOrder = {
+      id: "PK1009",
+      user: { phone: "9876543210", name: "Ravi" },
+      lines: [
+        { id: 0, name: "Milk", qty: 1, packed: true },
+        { id: 1, name: "Atta", qty: 1, packed: true },
+      ],
+      total: 28000,
+      paid: 0,
+      method: "UPI",
+      upiRef: "UTR445566778899",
+      pin: "482910",
+    };
+    const doc = { orders: [sampleOrder], requests: [] };
+
+    const checkoutEv = buildStorePushEvents({
+      op: "checkout",
+      actorIsStaff: false,
+      storeId: "pooja",
+      storeCode: "PK1001",
+      storeName: "Pooja Kiranam",
+      doc,
+      actionPayload: {},
+      result: { id: "PK1009" },
+    });
+    assert.equal(checkoutEv.length, 2);
+    assert.match(checkoutEv[0].payload.title, /Order Kept/);
+    assert.match(checkoutEv[0].payload.body, /482910/);
+    assert.match(checkoutEv[1].payload.title, /New Order #PK1009/);
+
+    const packedEv = buildStorePushEvents({
+      op: "pack",
+      actorIsStaff: true,
+      storeId: "pooja",
+      storeCode: "PK1001",
+      storeName: "Pooja Kiranam",
+      doc,
+      actionPayload: { id: "PK1009", pack: true },
+      result: {},
+    });
+    assert.match(packedEv[0].payload.title, /Order Packed/);
+
+    const readyEv = buildStorePushEvents({
+      op: "ready",
+      actorIsStaff: true,
+      storeId: "pooja",
+      storeCode: "PK1001",
+      storeName: "Pooja Kiranam",
+      doc,
+      actionPayload: { id: "PK1009" },
+      result: {},
+    });
+    assert.match(readyEv[0].payload.title, /Order Ready/);
+    assert.match(readyEv[0].payload.body, /482910/);
+
+    const paidEv = buildStorePushEvents({
+      op: "confirm_upi",
+      actorIsStaff: true,
+      storeId: "pooja",
+      storeCode: "PK1001",
+      storeName: "Pooja Kiranam",
+      doc,
+      actionPayload: { id: "PK1009" },
+      result: {},
+    });
+    assert.match(paidEv[0].payload.title, /Payment Confirmed/);
+
+    const deliveredEv = buildStorePushEvents({
+      op: "collect",
+      actorIsStaff: true,
+      storeId: "pooja",
+      storeCode: "PK1001",
+      storeName: "Pooja Kiranam",
+      doc,
+      actionPayload: { id: "PK1009" },
+      result: {},
+    });
+    assert.match(deliveredEv[0].payload.title, /Delivered/);
+
+    const cancelledEv = buildStorePushEvents({
+      op: "cancel",
+      actorIsStaff: true,
+      storeId: "pooja",
+      storeCode: "PK1001",
+      storeName: "Pooja Kiranam",
+      doc,
+      actionPayload: { id: "PK1009" },
+      result: {},
+    });
+    assert.match(cancelledEv[0].payload.title, /Cancelled/);
+  } finally {
+    await db.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });

@@ -265,6 +265,25 @@ export async function initDatabase(dataDir: string): Promise<DbClient> {
       doc jsonb not null
     );
     create index if not exists idx_order_archives_store_created on order_archives(store_id, created_at desc);
+    create table if not exists platform_config(
+      key text primary key,
+      val text not null,
+      updated_at bigint not null
+    );
+    create table if not exists push_subscriptions(
+      id text primary key,
+      endpoint text unique not null,
+      role text not null,
+      subject text not null,
+      store_id text not null default 'platform',
+      keys_p256dh text not null,
+      keys_auth text not null,
+      user_agent text not null default '',
+      created_at bigint not null,
+      updated_at bigint not null
+    );
+    create index if not exists idx_push_subs_role_subject on push_subscriptions(role, subject);
+    create index if not exists idx_push_subs_store on push_subscriptions(role, store_id);
   `);
 
   const poojaUpi = (process.env.NEKI_POOJA_UPI || "7997238424@ibl").trim();

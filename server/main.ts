@@ -25,6 +25,18 @@ import {
   putMedia,
 } from "./storage";
 import {
+  buildStorePushEvents,
+  dispatchPushEvents,
+  getVapidPublicKey,
+  hasPushSubscription,
+  initPush,
+  PushDispatch,
+  PushRole,
+  removePushSubscription,
+  savePushSubscription,
+  sendTestPushNotification,
+} from "./push";
+import {
   createRazorpayOrder,
   getRazorpayKeyId,
   isRazorpayEnabled,
@@ -302,6 +314,10 @@ class Api {
     };
   }
 
+  @Get("push/vapid") vapidKey() {
+    return { publicKey: getVapidPublicKey() };
+  }
+
   @Get("auth/google") async googleAuth(@Req() req: Request, @Res() res: Response) {
     try {
       const started = await resolveGoogleOAuthStart(resolveOrigin(req));
@@ -530,7 +546,7 @@ class Api {
           tag,
         };
       }
-      const [stores, applications, tickets, audits, ledger, admins, compliance, lockouts, maintenance] =
+      const [stores, applications, tickets, audits, ledger, admins, compliance, lockouts, maintenance, pushSubscribed] =
         await Promise.all([
           discoverStores(db, { includeAll: true }),
           listApplications(db),
@@ -541,6 +557,7 @@ class Api {
           listComplianceAlerts(db),
           listActiveLockouts(db),
           listMaintenanceStats(db),
+          id.adminId ? hasPushSubscription(db, "admin", id.adminId) : Promise.resolve(false),
         ]);
       const selfAdmin = admins.find((x) => x.username === id.adminId);
       return {
@@ -548,6 +565,7 @@ class Api {
         adminId: id.adminId,
         adminRole: id.adminRole,
         adminTotpEnabled: Boolean(selfAdmin?.hasTotp),
+        pushSubscribed,
         admins,
         stores,
         applications,
@@ -596,13 +614,19 @@ class Api {
           defaultPassword: defaultStaffPassword === "neki-demo",
         };
       }
-      const [members, batches, ledger, subscription, tickets] =
+      const [members, batches, ledger, subscription, tickets, pushSubscribed] =
         await Promise.all([
           listMembers(db, store.id),
           listBatches(db, store.id),
           listLedger(db, store.id),
           getSubscription(db, store.id),
           listSupportTickets(db, { storeId: store.id, forMerchant: true }),
+          hasPushSubscription(
+            db,
+            "merchant",
+            id.memberId || store.id,
+            store.id,
+          ),
         ]);
       return {
         ...base,
@@ -610,6 +634,7 @@ class Api {
         staffRole: id.staffRole,
         staffName: id.staffName,
         memberId: id.memberId,
+        pushSubscribed,
         merchantTotpEnabled: Boolean(
           members.find((m) => m.id === id.memberId)?.hasTotp,
         ),
@@ -633,13 +658,14 @@ class Api {
     const homeStoreRecord = profile?.homeStoreId
       ? await findStore(db, profile.homeStoreId)
       : undefined;
-    const [restockAlerts, tickets, customerTotpSecret] = id.user
+    const [restockAlerts, tickets, customerTotpSecret, pushSubscribed] = id.user
       ? await Promise.all([
           listRestockAlerts(db, store.id, id.user.phone),
           listSupportTickets(db, { customerPhone: id.user.phone }),
           getCustomerTotpSecret(db, id.user.phone),
+          hasPushSubscription(db, "customer", id.user.phone),
         ])
-      : [[], [], undefined];
+      : [[], [], undefined, false];
 
     return {
       ...base,
@@ -648,6 +674,7 @@ class Api {
       stores,
       profile,
       customerTotpEnabled: Boolean(customerTotpSecret),
+      pushSubscribed,
       restockAlerts: restockAlerts.map((a) => ({
         ...a,
         productName: store.doc.products.find((p) => p.id === a.productId)?.name,
@@ -779,6 +806,55 @@ class Api {
       await deleteSession(db, id.key);
       res.clearCookie(id.cookie);
       return {};
+    }
+
+    if (
+      a.op === "push_subscribe" ||
+      a.op === "push_unsubscribe" ||
+      a.op === "push_test"
+    ) {
+      const pushRole: PushRole | undefined =
+        id.mode === "admin" && id.admin
+          ? "admin"
+          : id.mode === "merchant" && id.staff
+            ? "merchant"
+            : id.mode === "customer" && id.user
+              ? "customer"
+              : undefined;
+      check(pushRole, "Please sign in to manage phone notifications");
+      const subject =
+        pushRole === "admin"
+          ? id.adminId!
+          : pushRole === "merchant"
+            ? id.memberId || id.storeId!
+            : id.user!.phone;
+      const storeId = pushRole === "merchant" ? id.storeId! : "platform";
+      if (a.op === "push_subscribe") {
+        const saved = await savePushSubscription(db, {
+          role: pushRole!,
+          subject,
+          storeId,
+          subscription: a.subscription,
+          userAgent: req.headers["user-agent"],
+        });
+        revision++;
+        return { ok: true, id: saved.id };
+      }
+      if (a.op === "push_unsubscribe") {
+        await removePushSubscription(db, String(a.endpoint || ""));
+        revision++;
+        return { ok: true };
+      }
+      const st =
+        pushRole === "merchant" && id.storeId
+          ? await findStore(db, id.storeId)
+          : undefined;
+      const sent = await sendTestPushNotification(
+        db,
+        { role: pushRole!, subject, storeId },
+        st?.name,
+      );
+      return { ok: true, sent };
     }
 
     if (a.op === "logout_all") {
@@ -1435,15 +1511,57 @@ class Api {
           "PlatformAdmin",
         );
         if (resTicket?.storeId) notifyStore(String(resTicket.storeId));
+        if (resTicket?.customerPhone && !String(resTicket.customerPhone).startsWith("admin")) {
+          void dispatchPushEvents(db, [
+            {
+              role: "customer",
+              subject: resTicket.customerPhone,
+              payload: {
+                title: `Support Ticket ${resTicket.status} · #${str(a.id, 40)}`,
+                body: resTicket.reply || resTicket.subject || "Admin updated your support request.",
+                url: "/",
+                tag: `tkt-${str(a.id, 40)}`,
+              },
+            },
+          ]);
+        }
       } else if (a.op === "reply_ticket") {
+        const replyText = str(a.message || a.reply, 300);
         const resTicket = await replySupportTicket(
           db,
           str(a.id, 40),
-          str(a.message || a.reply, 300),
+          replyText,
           id.adminId!,
           "Admin",
         );
         if (resTicket?.storeId) notifyStore(String(resTicket.storeId));
+        if (resTicket?.createdByRole === "Customer") {
+          void dispatchPushEvents(db, [
+            {
+              role: "customer",
+              subject: resTicket.customerPhone,
+              payload: {
+                title: `Admin Reply · Ticket #${str(a.id, 40)}`,
+                body: replyText,
+                url: "/",
+                tag: `tkt-${str(a.id, 40)}`,
+              },
+            },
+          ]);
+        } else {
+          void dispatchPushEvents(db, [
+            {
+              role: "merchant",
+              storeId: String(resTicket.storeId),
+              payload: {
+                title: `Admin Reply · #${str(a.id, 40)}`,
+                body: replyText,
+                url: "/merchant",
+                tag: `merch-tkt-${str(a.id, 40)}`,
+              },
+            },
+          ]);
+        }
       } else if (a.op === "create_merchant_ticket") {
         const targetStore = await findStore(db, str(a.storeId, 40));
         check(targetStore, "Store not found");
@@ -1455,6 +1573,19 @@ class Api {
           "Admin",
         );
         notifyStore(targetStore.id);
+        void dispatchPushEvents(db, [
+          {
+            role: "merchant",
+            storeId: targetStore.id,
+            payload: {
+              title: `Message from NeKi Admin · #${result.id}`,
+              body: str(a.subject, 90),
+              url: "/merchant",
+              tag: `merch-tkt-${result.id}`,
+              requireInteraction: true,
+            },
+          },
+        ]);
       } else if (a.op === "update_subscription") {
         result = await updateSubscription(
           db,
@@ -1715,16 +1846,61 @@ class Api {
           "Customer",
         );
         notifyStore(target.id);
+        void dispatchPushEvents(db, [
+          created.target === "Store" && !created.merchantHidden
+            ? {
+                role: "merchant",
+                storeId: target.id,
+                payload: {
+                  title: `New Customer Ticket #${created.id}`,
+                  body: str(a.subject, 90),
+                  url: "/merchant",
+                  tag: `merch-tkt-${created.id}`,
+                },
+              }
+            : {
+                role: "admin",
+                payload: {
+                  title: `New Customer Ticket #${created.id}`,
+                  body: str(a.subject, 90),
+                  url: "/admin",
+                  tag: `adm-tkt-${created.id}`,
+                },
+              },
+        ]);
         return created;
       } else if (a.op === "reply_ticket") {
+        const replyText = str(a.message || a.reply, 300);
         const resTicket = await replySupportTicket(
           db,
           str(a.id, 40),
-          str(a.message || a.reply, 300),
+          replyText,
           id.user.phone,
           "Customer",
         );
         notifyStore(resTicket.storeId);
+        void dispatchPushEvents(db, [
+          resTicket.merchantHidden || resTicket.status === "Disputed"
+            ? {
+                role: "admin",
+                payload: {
+                  title: `Customer Reply · #${str(a.id, 40)}`,
+                  body: replyText,
+                  url: "/admin",
+                  tag: `adm-tkt-${str(a.id, 40)}`,
+                },
+              }
+            : {
+                role: "merchant",
+                storeId: resTicket.storeId,
+                payload: {
+                  title: `Customer Reply · #${str(a.id, 40)}`,
+                  body: replyText,
+                  url: "/merchant",
+                  tag: `merch-tkt-${str(a.id, 40)}`,
+                },
+              },
+        ]);
         return resTicket;
       } else if (a.op === "dispute_ticket") {
         const resTicket = await disputeSupportTicket(
@@ -1734,6 +1910,18 @@ class Api {
           str(a.reason || "Not resolved yet", 250),
         );
         notifyStore(resTicket.storeId);
+        void dispatchPushEvents(db, [
+          {
+            role: "admin",
+            payload: {
+              title: `Dispute Raised · #${str(a.id, 40)}`,
+              body: str(a.reason || "Issue unresolved", 120),
+              url: "/admin",
+              tag: `adm-tkt-${str(a.id, 40)}`,
+              requireInteraction: true,
+            },
+          },
+        ]);
         return resTicket;
       } else if (a.op === "setup_totp") {
         const secret = generateTotpSecret();
@@ -1862,19 +2050,60 @@ class Api {
           id.memberId!,
           id.staffRole!,
         );
+        if (resData?.customerPhone) {
+          void dispatchPushEvents(db, [
+            {
+              role: "customer",
+              subject: resData.customerPhone,
+              payload: {
+                title: `${targetStore.name} · Ticket ${resData.status}`,
+                body: resData.reply || resData.subject || "Your support ticket was updated.",
+                url: "/store/" + encodeURIComponent(targetStore.code),
+                tag: `tkt-${str(a.id, 40)}`,
+              },
+            },
+          ]);
+        }
       } else if (a.op === "reply_ticket") {
         check(
           id.staffRole === "Owner" || id.staffRole === "Manager",
           "Owner or Manager role required",
         );
+        const replyText = str(a.message || a.reply, 300);
         resData = await replySupportTicket(
           db,
           str(a.id, 40),
-          str(a.message || a.reply, 300),
+          replyText,
           id.memberId!,
           "Merchant",
           targetStore.id,
         );
+        if (resData?.createdByRole === "Admin") {
+          void dispatchPushEvents(db, [
+            {
+              role: "admin",
+              payload: {
+                title: `${targetStore.name} replied · #${str(a.id, 40)}`,
+                body: replyText,
+                url: "/admin",
+                tag: `adm-tkt-${str(a.id, 40)}`,
+              },
+            },
+          ]);
+        } else if (resData?.customerPhone) {
+          void dispatchPushEvents(db, [
+            {
+              role: "customer",
+              subject: resData.customerPhone,
+              payload: {
+                title: `${targetStore.name} replied · #${str(a.id, 40)}`,
+                body: replyText,
+                url: "/store/" + encodeURIComponent(targetStore.code),
+                tag: `tkt-${str(a.id, 40)}`,
+              },
+            },
+          ]);
+        }
       } else if (a.op === "record_ledger_exception") {
         check(
           id.staffRole === "Owner" || id.staffRole === "Manager",
@@ -2052,6 +2281,13 @@ class Api {
           ])
         ).rows[0];
         const lockedStore = rowToStore(row);
+        const beforeOrder = a.id
+          ? lockedStore.doc.orders.find((x) => x.id === a.id)
+          : undefined;
+        const beforePackingDone = beforeOrder
+          ? beforeOrder.status === "Packing" ||
+            beforeOrder.lines.some((l) => l.packed)
+          : false;
         let txLedgerQueue: LedgerDraft[] = [];
         const ledgerQueue: LedgerDraft[] = [];
         const restockedIds: number[] = [];
@@ -2066,6 +2302,17 @@ class Api {
           onRestock: (pid) => restockedIds.push(pid),
         });
         txLedgerQueue = ledgerQueue;
+        const pushEvents: PushDispatch[] = buildStorePushEvents({
+          op: a.op,
+          actorIsStaff: Boolean(id.staff),
+          storeId: lockedStore.id,
+          storeCode: lockedStore.code,
+          storeName: lockedStore.name,
+          doc: lockedStore.doc,
+          actionPayload: a,
+          result,
+          beforePackingDone,
+        });
         let mediaAction:
           | { kind: "put" | "delete"; media: "list" | "product"; id: string }
           | undefined;
@@ -2125,6 +2372,27 @@ class Api {
           );
         }
         for (const pid of restockedIds) {
+          const subs = await tx.query<{ customer_phone: string }>(
+            "select customer_phone from restock_subscriptions where store_id=$1 and product_id=$2 and notified_at is null",
+            [lockedStore.id, pid],
+          );
+          if (subs.rows.length) {
+            const pName =
+              lockedStore.doc.products.find((x) => x.id === pid)?.name ||
+              "An item you follow";
+            for (const subRow of subs.rows) {
+              pushEvents.push({
+                role: "customer",
+                subject: subRow.customer_phone,
+                payload: {
+                  title: `Back in Stock · ${lockedStore.name}`,
+                  body: `${pName} is back on shelves! Tap to order before it runs out.`,
+                  url: "/store/" + encodeURIComponent(lockedStore.code),
+                  tag: `restock-${lockedStore.id}-${pid}`,
+                },
+              });
+            }
+          }
           await tx.query(
             "update restock_subscriptions set notified_at=$3 where store_id=$1 and product_id=$2 and notified_at is null",
             [lockedStore.id, pid, Date.now()],
@@ -2135,9 +2403,9 @@ class Api {
           "insert into operations(key,hash,action,response) values($1,$2,$3,$4::jsonb)",
           [scope, hash, a.op, JSON.stringify(result)],
         );
-        return { result, mediaAction, txLedgerQueue };
+        return { result, mediaAction, txLedgerQueue, pushEvents };
       })
-      .then(async ({ result, mediaAction, txLedgerQueue }) => {
+      .then(async ({ result, mediaAction, txLedgerQueue, pushEvents }) => {
         if (mediaAction?.kind === "put" && image) {
           await putMedia(
             db,
@@ -2161,6 +2429,9 @@ class Api {
             }
           }
         }
+        if (pushEvents?.length) {
+          void dispatchPushEvents(db, pushEvents);
+        }
         notifyStore(targetStore.id);
         return result;
       });
@@ -2172,6 +2443,7 @@ class App {}
 
 async function openDatabase() {
   db = await initDatabase(process.env.NEKI_DATA || "./data");
+  await initPush(db);
   const allStores = await listStores(db, true);
   for (const store of allStores) {
     let migrated = false;

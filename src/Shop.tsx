@@ -38,6 +38,7 @@ import { ListAvailability } from "./ListAvailability";
 import { readShoppingListPhoto } from "./ocr";
 import { StoreDiscovery, SupportPanel } from "./Discovery";
 import { LiveUpdate, ShopDock, UpdateFeed, useOrderUpdates } from "./Tracking";
+import { PhonePushControl } from "./push";
 import {
   Basket,
   Product,
@@ -790,6 +791,7 @@ export default function Shop() {
                 </aside>
               ) : (
                 <>
+                  <PhonePushControl roleLabel="customer" compact />
                   {s.restockAlerts && s.restockAlerts.length > 0 && (
                     <div className="card stack">
                       <b>Back-in-stock alerts</b>
@@ -1051,6 +1053,7 @@ export default function Shop() {
                   </small>
                 </button>
               </div>
+              <PhonePushControl roleLabel="customer" compact />
               <div className="row wrap">
                 <button
                   className="outline grow"
