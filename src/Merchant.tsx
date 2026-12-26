@@ -18,6 +18,7 @@ import {
   Photo,
   Pop,
   QR,
+  SiteFooter,
   WeightInput,
   cache,
   useApp,
@@ -2705,6 +2706,10 @@ export default function Merchant() {
           )}
         </>
       )}
+      <SiteFooter
+        storeLabel={`${storeName} (${storeCode})`}
+        showMerchantLinks={false}
+      />
     </main>
   );
 }

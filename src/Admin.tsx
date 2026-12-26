@@ -15,6 +15,7 @@ import {
   PasswordStrength,
   Pop,
   QR,
+  SiteFooter,
   useApp,
 } from "./shared";
 import { PhonePushControl } from "./push";
@@ -1540,6 +1541,7 @@ export default function Admin() {
           )}
         </>
       )}
+      <SiteFooter storeLabel="Platform Operations" showMerchantLinks={false} />
     </main>
   );
 }

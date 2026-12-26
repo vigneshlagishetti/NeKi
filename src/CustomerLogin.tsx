@@ -8,7 +8,7 @@ import {
   ScanLine,
   Store,
 } from "lucide-react";
-import { Auth, Brand, useApp } from "./shared";
+import { Auth, Brand, SiteFooter, useApp } from "./shared";
 import { time } from "./model";
 
 export default function CustomerLogin() {
@@ -163,17 +163,7 @@ export default function CustomerLogin() {
           </section>
         </div>
 
-        <footer className="row between">
-          <span>
-            {storeName} ({storeCode}) · NearbyKiranam
-          </span>
-          <div className="row wrap">
-            <a href="/privacy">Privacy</a>
-            <a href="/terms">Terms</a>
-            <a href="/apply">Open a shop ↗</a>
-            <a href="/merchant">Shop owner login ↗</a>
-          </div>
-        </footer>
+        <SiteFooter storeLabel={`${storeName} (${storeCode})`} />
       </main>
     </>
   );

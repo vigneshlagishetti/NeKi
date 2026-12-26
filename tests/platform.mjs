@@ -390,6 +390,9 @@ test("Browser shopper denying GPS switches stores while keeping independent cart
     await page.locator(".basket-bubble").getByText("1 item").waitFor();
 
     await page.locator(".shopname").click();
+    const modalSearch = await page.getByRole("dialog").locator(".search").boundingBox();
+    const modalCard = await page.getByRole("dialog").locator(".card").first().boundingBox();
+    assert.ok(modalSearch && modalSearch.height <= 56 && (!modalCard || modalSearch.y < modalCard.y));
     await page.getByRole("button", { name: /Find nearby/ }).click();
     await page.getByText(/Location permission declined|Location unavailable/).waitFor();
     await page.getByPlaceholder(/Search shop name/).fill("500081");

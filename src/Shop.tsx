@@ -27,6 +27,7 @@ import {
   PasswordStrength,
   Pop,
   QR,
+  SiteFooter,
   useApp,
   Photo,
   Step,
@@ -734,23 +735,10 @@ export default function Shop() {
             </button>
           </div>
         </section>
-        <footer className="row between">
-          <span>
-            {storeName} · NearbyKiranam
-          </span>
-          <div className="row">
-            {!s.user && <a href="/login">Customer login</a>}
-            <button
-              type="button"
-              className="linklike"
-              onClick={() => V(s.user ? "Support" : "My account")}
-            >
-              Help &amp; support
-            </button>
-            <a href="/apply">Open a shop ↗</a>
-            <a href="/merchant">Shop owner login ↗</a>
-          </div>
-        </footer>
+        <SiteFooter
+          storeLabel={`${storeName} (${s.store?.code || "PK1001"})`}
+          showCustomerLink={!s.user}
+        />
       </main>
       <ShopDock
         lines={ls}

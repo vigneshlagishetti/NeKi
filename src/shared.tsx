@@ -2567,3 +2567,39 @@ export function AccountMenu({
     </div>
   );
 }
+
+export function SiteFooter({
+  storeLabel,
+  showCustomerLink = false,
+  showMerchantLinks = true,
+}: {
+  storeLabel?: string;
+  showCustomerLink?: boolean;
+  showMerchantLinks?: boolean;
+}) {
+  const year = new Date().getFullYear();
+  return (
+    <footer className="row between wrap site-footer">
+      <div className="stack-tight">
+        <span>
+          © {year} <b>NearbyKiranam (NeKi)</b>
+          {storeLabel ? ` · ${storeLabel}` : ""}. All rights reserved.
+        </span>
+        <small>
+          Developed by <b>Lagishetti Vignesh</b> · Local Commerce Platform
+        </small>
+      </div>
+      <div className="row wrap footer-links">
+        {showCustomerLink && <a href="/login">Customer login</a>}
+        <a href="/privacy">Privacy</a>
+        <a href="/terms">Terms</a>
+        {showMerchantLinks && (
+          <>
+            <a href="/apply">Open a shop ↗</a>
+            <a href="/merchant">Shop owner login ↗</a>
+          </>
+        )}
+      </div>
+    </footer>
+  );
+}
