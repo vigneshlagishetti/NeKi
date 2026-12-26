@@ -31,6 +31,7 @@ import {
   InstallAppButton,
   NotificationPromptBanner,
   PhonePushControl,
+  useNotificationDeepLink,
 } from "./push";
 import { evaluateEntry } from "./ListAvailability";
 import {
@@ -1034,12 +1035,17 @@ function BatchModal({
 function MerchantTickets({
   canManage,
   te,
+  initialFilter = "All",
 }: {
   canManage: boolean;
   te: boolean;
+  initialFilter?: string;
 }) {
   const { state: s, act, notice } = useApp();
-  const [filter, setFilter] = useState("All");
+  const [filter, setFilter] = useState(initialFilter);
+  useEffect(() => {
+    if (initialFilter) setFilter(initialFilter);
+  }, [initialFilter]);
   const [subject, setSubject] = useState("");
   const [message, setMessage] = useState("");
   const [replies, setReplies] = useState<Record<string, string>>({});
@@ -1658,7 +1664,26 @@ export default function Merchant() {
     [showImport, setShowImport] = useState(false),
     [showBatch, setShowBatch] = useState(false),
     [showScan, setShowScan] = useState(false),
-    [filter, F] = useState("Active");
+    [filter, F] = useState("Active"),
+    [deepTicketFilter, setDeepTicketFilter] = useState("All");
+
+  useNotificationDeepLink((url) => {
+    const nextTab = url.searchParams.get("tab");
+    const nextQ = url.searchParams.get("q");
+    const tf = url.searchParams.get("ticketFilter");
+    if (nextTab && tabs.includes(nextTab)) {
+      V(nextTab);
+    }
+    if (nextQ !== null) {
+      F("All");
+      Q(nextQ);
+    }
+    if (tf) {
+      setDeepTicketFilter(tf);
+    }
+    setAlertsOpen(false);
+    window.scrollTo(0, 0);
+  });
 
   function openProductModal(p: Product & { reserved?: number }) {
     setEditPhoto("");
@@ -2097,7 +2122,11 @@ export default function Merchant() {
                   ? "కస్టమర్ టికెట్లు లైవ్‌లో వస్తాయి. పరిష్కరించలేని లేదా సాంకేతిక సమస్యలను Admin కు పంపవచ్చు."
                   : "Live customer support tickets. Escalate unresolved or technical issues to Admin."}
               </small>
-              <MerchantTickets canManage={canManageCatalog} te={te} />
+              <MerchantTickets
+                canManage={canManageCatalog}
+                te={te}
+                initialFilter={deepTicketFilter}
+              />
             </div>
           )}
           {page === "Inventory" && (

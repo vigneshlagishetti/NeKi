@@ -26,6 +26,7 @@ import {
   PhonePushControl,
   playNotificationChime,
   showLocalBrowserNotification,
+  useNotificationDeepLink,
 } from "./push";
 import { money, time } from "./model";
 
@@ -56,6 +57,14 @@ export default function Admin() {
   const [compNotes, setCompNotes] = useState<Record<string, string>>({});
   const [myCurPw, setMyCurPw] = useState("");
   const [myNewPw, setMyNewPw] = useState("");
+
+  useNotificationDeepLink((url) => {
+    const nextTab = url.searchParams.get("tab");
+    const tf = url.searchParams.get("ticketFilter");
+    if (nextTab) setTab(nextTab);
+    if (tf) setTicketFilter(tf);
+    setAlertsOpen(false);
+  });
 
   const stores = s.stores || [];
   const admins = s.admins || [];
@@ -109,7 +118,9 @@ export default function Admin() {
               ? `Dispute Raised · #${changed.id}`
               : `Admin Ticket Update · #${changed.id}`,
           body: msg,
-          url: "/admin/",
+          url:
+            "/admin/?tab=Support&ticketFilter=" +
+            (changed.status === "Disputed" ? "Disputed" : "Escalated"),
           tag: `adm-tkt-${changed.id}`,
           requireInteraction: changed.status === "Disputed",
         });
@@ -135,7 +146,7 @@ export default function Admin() {
         void showLocalBrowserNotification({
           title: "New Partner Store Application",
           body,
-          url: "/admin/",
+          url: "/admin/?tab=Applications",
           tag: `adm-app-${freshApp.id}`,
           requireInteraction: true,
         });
@@ -164,7 +175,7 @@ export default function Admin() {
         void showLocalBrowserNotification({
           title: `${fresh.severity === "critical" ? "Security Alert" : "Compliance"} · ${fresh.title}`,
           body: fresh.detail,
-          url: "/admin/",
+          url: "/admin/?tab=Compliance",
           tag: `adm-cmp-${fresh.id}`,
           requireInteraction: fresh.severity === "critical",
         });

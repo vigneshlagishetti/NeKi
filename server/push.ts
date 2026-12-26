@@ -167,10 +167,10 @@ export async function sendTestPushNotification(
         body,
         url:
           target.role === "admin"
-            ? "/admin"
+            ? "/admin/"
             : target.role === "merchant"
-              ? "/merchant"
-              : "/",
+              ? "/merchant/"
+              : "/shop/",
         tag: "neki-test",
       }),
     ),
@@ -301,7 +301,11 @@ export function buildStorePushEvents(params: {
     beforePackingDone,
   } = params;
   const events: PushDispatch[] = [];
-  const storeUrl = "/store/" + encodeURIComponent(storeCode);
+  const storeUrl = "/shop/store/" + encodeURIComponent(storeCode);
+  const orderLink = (oid: string, status?: string) =>
+    `${storeUrl}?order=${encodeURIComponent(oid)}${status ? "&status=" + encodeURIComponent(status) : ""}`;
+  const merchOrderLink = (oid: string) =>
+    `/merchant/?tab=Queue&q=${encodeURIComponent(oid)}`;
 
   if (op === "checkout" && result?.id) {
     const o = doc.orders?.find((x: any) => x.id === result.id);
@@ -318,7 +322,7 @@ export function buildStorePushEvents(params: {
         payload: {
           title: `Order Kept · ${storeName} (#${o.id})`,
           body: `${rupee(o.total)} · ${payNote} · Pickup PIN: ${o.pin}`,
-          url: storeUrl,
+          url: orderLink(o.id),
           tag: `order-${o.id}`,
         },
       });
@@ -326,9 +330,11 @@ export function buildStorePushEvents(params: {
         role: "merchant",
         storeId,
         payload: {
-          title: `New Order #${o.id} · ${rupee(o.total)}`,
+          title: actionPayload.request
+            ? `Quote Approved · New Order #${o.id} · ${rupee(o.total)}`
+            : `New Order #${o.id} · ${rupee(o.total)}`,
           body: `${o.user.name} (${o.user.phone}) · ${o.lines.length} items · ${o.method}`,
-          url: "/merchant",
+          url: merchOrderLink(o.id),
           tag: `merch-order-${o.id}`,
           requireInteraction: true,
         },
@@ -344,7 +350,7 @@ export function buildStorePushEvents(params: {
       payload: {
         title: `New Grocery List · ${storeName}`,
         body: "A customer uploaded a grocery list to quote.",
-        url: "/merchant",
+        url: "/merchant/?tab=Lists",
         tag: `merch-list-${result?.id || "new"}`,
         requireInteraction: true,
       },
@@ -361,7 +367,7 @@ export function buildStorePushEvents(params: {
         payload: {
           title: `Grocery List Scanned · ${storeName}`,
           body: `${storeName} read your photo list and is confirming prices now.`,
-          url: storeUrl,
+          url: `${storeUrl}?panel=Upload+list`,
           tag: `list-${req.id}`,
         },
       });
@@ -371,28 +377,39 @@ export function buildStorePushEvents(params: {
 
   if (op === "quote" || op === "dismiss") {
     const req = doc.requests?.find((x: any) => x.id === actionPayload.request);
-    if (req?.user?.phone) {
-      if (op === "quote") {
-        events.push({
-          role: "customer",
-          subject: req.user.phone,
-          payload: {
-            title: `Grocery List Priced · ${storeName}`,
-            body: `Your list quote (${req.quote?.length || 0} items) is ready to review & pay.`,
-            url: storeUrl,
-            tag: `list-${req.id}`,
-            requireInteraction: true,
-          },
-        });
-      } else if (actorIsStaff) {
+    if (op === "quote" && req?.user?.phone) {
+      events.push({
+        role: "customer",
+        subject: req.user.phone,
+        payload: {
+          title: `Grocery List Priced · ${storeName}`,
+          body: `Your list quote (${req.quote?.length || 0} items) is ready to review & pay.`,
+          url: `${storeUrl}?panel=Upload+list`,
+          tag: `list-${req.id}`,
+          requireInteraction: true,
+        },
+      });
+    } else if (op === "dismiss") {
+      if (actorIsStaff && req?.user?.phone) {
         events.push({
           role: "customer",
           subject: req.user.phone,
           payload: {
             title: `List Request Closed · ${storeName}`,
             body: "The shop closed this grocery list request.",
-            url: storeUrl,
+            url: `${storeUrl}?panel=Upload+list`,
             tag: `list-${req.id}`,
+          },
+        });
+      } else if (!actorIsStaff) {
+        events.push({
+          role: "merchant",
+          storeId,
+          payload: {
+            title: `Customer Declined Quote · ${storeName}`,
+            body: "Customer dismissed the grocery list quote.",
+            url: "/merchant/?tab=Lists",
+            tag: `merch-list-${actionPayload.request || "closed"}`,
           },
         });
       }
@@ -411,7 +428,7 @@ export function buildStorePushEvents(params: {
         payload: {
           title: `Order Accepted · #${order.id}`,
           body: `${storeName} accepted your order and will pack it soon.`,
-          url: storeUrl,
+          url: orderLink(order.id),
           tag: `order-${order.id}`,
         },
       });
@@ -425,7 +442,7 @@ export function buildStorePushEvents(params: {
           payload: {
             title: `Order Packed · #${order.id}`,
             body: `All ${order.lines.length} items are packed at ${storeName}. Almost ready for pickup!`,
-            url: storeUrl,
+            url: orderLink(order.id),
             tag: `order-${order.id}`,
           },
         });
@@ -439,7 +456,7 @@ export function buildStorePushEvents(params: {
             payload: {
               title: `Packing Started · #${order.id}`,
               body: `${storeName} is packing your items now.`,
-              url: storeUrl,
+              url: orderLink(order.id),
               tag: `order-${order.id}`,
             },
           });
@@ -448,29 +465,62 @@ export function buildStorePushEvents(params: {
       break;
     }
     case "propose":
-      events.push({
-        role: "customer",
-        subject: order.user.phone,
-        payload: {
-          title: `Approval Needed · #${order.id}`,
-          body: `${storeName} suggested an item replacement or stock update. Tap to approve.`,
-          url: storeUrl,
-          tag: `order-${order.id}`,
-          requireInteraction: true,
-        },
-      });
+      if (actorIsStaff) {
+        events.push({
+          role: "customer",
+          subject: order.user.phone,
+          payload: {
+            title: `Approval Needed · #${order.id}`,
+            body: `${storeName} suggested an item replacement or stock update. Tap to approve.`,
+            url: orderLink(order.id),
+            tag: `order-${order.id}`,
+            requireInteraction: true,
+          },
+        });
+      } else {
+        events.push({
+          role: "merchant",
+          storeId,
+          payload: {
+            title: `Extra Items Requested · #${order.id}`,
+            body: `${order.user.name} requested items added to #${order.id}. Tap to approve.`,
+            url: merchOrderLink(order.id),
+            tag: `merch-order-${order.id}`,
+            requireInteraction: true,
+          },
+        });
+      }
       break;
     case "resolve":
-      events.push({
-        role: "merchant",
-        storeId,
-        payload: {
-          title: `Customer Responded · #${order.id}`,
-          body: "Customer reviewed item changes. Open queue to continue packing.",
-          url: "/merchant",
-          tag: `merch-order-${order.id}`,
-        },
-      });
+      if (actorIsStaff) {
+        events.push({
+          role: "customer",
+          subject: order.user.phone,
+          payload: {
+            title: actionPayload.approve
+              ? `Extra Items Approved · #${order.id}`
+              : `Extra Items Declined · #${order.id}`,
+            body: `${storeName} ${actionPayload.approve ? "approved" : "declined"} your item change on #${order.id}.`,
+            url: orderLink(order.id),
+            tag: `order-${order.id}`,
+            requireInteraction: true,
+          },
+        });
+      } else {
+        events.push({
+          role: "merchant",
+          storeId,
+          payload: {
+            title: actionPayload.approve
+              ? `Customer Approved Changes · #${order.id}`
+              : `Customer Declined Changes · #${order.id}`,
+            body: `${order.user.name} ${actionPayload.approve ? "approved" : "declined"} item changes on #${order.id}.`,
+            url: merchOrderLink(order.id),
+            tag: `merch-order-${order.id}`,
+            requireInteraction: true,
+          },
+        });
+      }
       break;
     case "ready":
       events.push({
@@ -479,7 +529,7 @@ export function buildStorePushEvents(params: {
         payload: {
           title: `Order Ready for Pickup! · #${order.id}`,
           body: `Show PIN ${order.pin} or QR pass at ${storeName} to collect (${rupee(order.total)}).`,
-          url: storeUrl,
+          url: orderLink(order.id),
           tag: `order-${order.id}`,
           requireInteraction: true,
         },
@@ -492,7 +542,7 @@ export function buildStorePushEvents(params: {
         payload: {
           title: `Order Delivered / Picked Up · #${order.id}`,
           body: `Order #${order.id} (${rupee(order.total)}) completed via ${order.method}. Thank you!`,
-          url: storeUrl,
+          url: orderLink(order.id, "All"),
           tag: `order-${order.id}`,
         },
       });
@@ -505,7 +555,7 @@ export function buildStorePushEvents(params: {
           payload: {
             title: `Order Cancelled · #${order.id}`,
             body: `${storeName} cancelled #${order.id}${order.refundDue ? ` · Refund ${rupee(order.refundDue)}` : ""}.`,
-            url: storeUrl,
+            url: orderLink(order.id, "Cancelled"),
             tag: `order-${order.id}`,
             requireInteraction: true,
           },
@@ -517,7 +567,7 @@ export function buildStorePushEvents(params: {
           payload: {
             title: `Order Cancelled · #${order.id}`,
             body: `${order.user.name} cancelled #${order.id}.`,
-            url: "/merchant",
+            url: merchOrderLink(order.id),
             tag: `merch-order-${order.id}`,
           },
         });
@@ -530,7 +580,7 @@ export function buildStorePushEvents(params: {
         payload: {
           title: `Pickup Missed · #${order.id}`,
           body: `The pickup slot for #${order.id} at ${storeName} closed.`,
-          url: storeUrl,
+          url: orderLink(order.id, "All"),
           tag: `order-${order.id}`,
         },
       });
@@ -542,7 +592,7 @@ export function buildStorePushEvents(params: {
         payload: {
           title: `UPI Payment Submitted · #${order.id}`,
           body: `Verify UTR ${order.upiRef} (${rupee(order.total - order.paid)}) from ${order.user.name}.`,
-          url: "/merchant",
+          url: merchOrderLink(order.id),
           tag: `merch-pay-${order.id}`,
           requireInteraction: true,
         },
@@ -555,7 +605,7 @@ export function buildStorePushEvents(params: {
         payload: {
           title: `Payment Confirmed! · #${order.id}`,
           body: `${storeName} verified your ${rupee(order.total)} UPI payment.`,
-          url: storeUrl,
+          url: orderLink(order.id),
           tag: `order-${order.id}`,
         },
       });
@@ -567,7 +617,7 @@ export function buildStorePushEvents(params: {
         payload: {
           title: `Refund Sent · #${order.id}`,
           body: `${storeName} marked your UPI refund as completed.`,
-          url: storeUrl,
+          url: orderLink(order.id, "All"),
           tag: `order-${order.id}`,
         },
       });
@@ -579,7 +629,7 @@ export function buildStorePushEvents(params: {
         payload: {
           title: `Pay at Pickup · #${order.id}`,
           body: `${order.user.name} switched #${order.id} to Cash/UPI at counter.`,
-          url: "/merchant",
+          url: merchOrderLink(order.id),
           tag: `merch-order-${order.id}`,
         },
       });
@@ -595,7 +645,7 @@ export function buildStorePushEvents(params: {
               ? `Customer at Counter · #${order.id}`
               : `Customer On the Way · #${order.id}`,
           body: `${order.user.name} (${order.user.phone}) ${op === "arrived" ? "is at the counter" : "is heading to the shop"}.`,
-          url: "/merchant",
+          url: merchOrderLink(order.id),
           tag: `merch-order-${order.id}`,
         },
       });
@@ -611,7 +661,7 @@ export function buildStorePushEvents(params: {
           body: actionPayload.revoke
             ? "Shared family pickup link has been revoked."
             : "Anyone with the shared family pass link can collect your ready order.",
-          url: storeUrl,
+          url: orderLink(order.id),
           tag: `order-${order.id}`,
         },
       });
@@ -623,7 +673,7 @@ export function buildStorePushEvents(params: {
         payload: {
           title: `Refund UPI Received · #${order.id}`,
           body: `${order.user.name} shared UPI ${order.customerUpi || ""} for ${rupee(order.refundDue)} refund.`,
-          url: "/merchant",
+          url: merchOrderLink(order.id),
           tag: `merch-refund-${order.id}`,
           requireInteraction: true,
         },

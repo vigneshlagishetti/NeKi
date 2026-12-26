@@ -395,7 +395,20 @@ class Api {
   }
 
   @Post("apply") async apply(@Body() body: any) {
-    return applyPartner(db, body);
+    const appRes = await applyPartner(db, body);
+    void dispatchPushEvents(db, [
+      {
+        role: "admin",
+        payload: {
+          title: `New Partner Application · ${str(body?.shopName || "Store", 60)}`,
+          body: `${str(body?.locality || "", 50)} · Tap to review and approve.`,
+          url: "/admin/?tab=Applications",
+          tag: `adm-app-${appRes?.id || "new"}`,
+          requireInteraction: true,
+        },
+      },
+    ]);
+    return appRes;
   }
 
   @Post("payments/razorpay/order") async razorpayOrder(
@@ -996,7 +1009,7 @@ class Api {
           payload: {
             title: "Security Alert · Password Reset",
             body: "Your password was reset and earlier sessions were signed out.",
-            url: role === "admin" ? "/admin" : role === "merchant" ? "/merchant" : "/",
+            url: role === "admin" ? "/admin/?tab=Compliance" : role === "merchant" ? "/merchant/" : "/shop/",
             tag: "sec-pw-reset",
           },
         },
@@ -1065,7 +1078,7 @@ class Api {
           payload: {
             title: "Security Alert · Password Updated",
             body: "Your password was changed and other active sessions were signed out.",
-            url: role === "admin" ? "/admin" : role === "merchant" ? "/merchant" : "/",
+            url: role === "admin" ? "/admin/?tab=Compliance" : role === "merchant" ? "/merchant/" : "/shop/",
             tag: "sec-pw-change",
           },
         },
@@ -1512,6 +1525,21 @@ class Api {
       let result: any = {};
       if (a.op === "approve_application") {
         result = await approveApplication(db, str(a.id, 40), id.adminId!, a.password);
+        if (result?.storeId) {
+          void dispatchPushEvents(db, [
+            {
+              role: "merchant",
+              storeId: result.storeId,
+              payload: {
+                title: `Store Approved · ${result.storeCode || "NeKi"}`,
+                body: "Your kiranam store application was approved! Open Merchant Portal.",
+                url: "/merchant/",
+                tag: `merch-approved-${result.storeId}`,
+                requireInteraction: true,
+              },
+            },
+          ]);
+        }
       } else if (a.op === "reject_application") {
         result = await rejectApplication(db, str(a.id, 40), id.adminId!, a.reason);
       } else if (a.op === "store_status") {
@@ -1522,6 +1550,19 @@ class Api {
           str(a.reason, 150),
           id.adminId!,
         );
+        void dispatchPushEvents(db, [
+          {
+            role: "merchant",
+            storeId: str(a.storeId, 40),
+            payload: {
+              title: `Store Status: ${a.status}`,
+              body: str(a.reason || `Platform updated store status to ${a.status}.`, 110),
+              url: "/merchant/",
+              tag: `merch-status-${str(a.storeId, 40)}`,
+              requireInteraction: true,
+            },
+          },
+        ]);
       } else if (a.op === "inspect_store") {
         result = await auditedInspectStore(
           db,
@@ -1546,7 +1587,7 @@ class Api {
               payload: {
                 title: `Support Ticket ${resTicket.status} · #${str(a.id, 40)}`,
                 body: resTicket.reply || resTicket.subject || "Admin updated your support request.",
-                url: "/",
+                url: "/shop/?panel=Support",
                 tag: `tkt-${str(a.id, 40)}`,
               },
             },
@@ -1570,7 +1611,7 @@ class Api {
               payload: {
                 title: `Admin Reply · Ticket #${str(a.id, 40)}`,
                 body: replyText,
-                url: "/",
+                url: "/shop/?panel=Support",
                 tag: `tkt-${str(a.id, 40)}`,
               },
             },
@@ -1583,7 +1624,7 @@ class Api {
               payload: {
                 title: `Admin Reply · #${str(a.id, 40)}`,
                 body: replyText,
-                url: "/merchant",
+                url: "/merchant/?tab=Tickets&ticketFilter=From+Admin",
                 tag: `merch-tkt-${str(a.id, 40)}`,
               },
             },
@@ -1607,7 +1648,7 @@ class Api {
             payload: {
               title: `Message from NeKi Admin · #${result.id}`,
               body: str(a.subject, 90),
-              url: "/merchant",
+              url: "/merchant/?tab=Tickets&ticketFilter=From+Admin",
               tag: `merch-tkt-${result.id}`,
               requireInteraction: true,
             },
@@ -1881,7 +1922,7 @@ class Api {
                 payload: {
                   title: `New Customer Ticket #${created.id}`,
                   body: str(a.subject, 90),
-                  url: "/merchant",
+                  url: "/merchant/?tab=Tickets",
                   tag: `merch-tkt-${created.id}`,
                 },
               }
@@ -1890,7 +1931,7 @@ class Api {
                 payload: {
                   title: `New Customer Ticket #${created.id}`,
                   body: str(a.subject, 90),
-                  url: "/admin",
+                  url: "/admin/?tab=Support&ticketFilter=Escalated",
                   tag: `adm-tkt-${created.id}`,
                 },
               },
@@ -1913,7 +1954,7 @@ class Api {
                 payload: {
                   title: `Customer Reply · #${str(a.id, 40)}`,
                   body: replyText,
-                  url: "/admin",
+                  url: "/admin/?tab=Support&ticketFilter=Escalated",
                   tag: `adm-tkt-${str(a.id, 40)}`,
                 },
               }
@@ -1923,7 +1964,7 @@ class Api {
                 payload: {
                   title: `Customer Reply · #${str(a.id, 40)}`,
                   body: replyText,
-                  url: "/merchant",
+                  url: "/merchant/?tab=Tickets",
                   tag: `merch-tkt-${str(a.id, 40)}`,
                 },
               },
@@ -1943,7 +1984,7 @@ class Api {
             payload: {
               title: `Dispute Raised · #${str(a.id, 40)}`,
               body: str(a.reason || "Issue unresolved", 120),
-              url: "/admin",
+              url: "/admin/?tab=Support&ticketFilter=Disputed",
               tag: `adm-tkt-${str(a.id, 40)}`,
               requireInteraction: true,
             },
@@ -2075,7 +2116,7 @@ class Api {
             payload: {
               title: `Store Plan Updated · ${targetStore.name}`,
               body: `${targetStore.code}: ${str(a.action, 30)}${a.planName ? " (" + str(a.planName, 40) + ")" : ""}`,
-              url: "/admin",
+              url: "/admin/?tab=Stores",
               tag: `adm-sub-${targetStore.id}`,
             },
           },
@@ -2094,7 +2135,7 @@ class Api {
             payload: {
               title: `Merchant Ticket #${resData.id} · ${targetStore.name}`,
               body: str(a.subject, 90),
-              url: "/admin",
+              url: "/admin/?tab=Support&ticketFilter=Escalated",
               tag: `adm-tkt-${resData.id}`,
               requireInteraction: true,
             },
@@ -2119,7 +2160,7 @@ class Api {
             payload: {
               title: `Ticket Escalated to ${resData.target} · #${str(a.id, 40)}`,
               body: `${targetStore.name}: ${resData.subject || "Needs Admin assistance"}`,
-              url: "/admin",
+              url: "/admin/?tab=Support&ticketFilter=Escalated",
               tag: `adm-tkt-${str(a.id, 40)}`,
               requireInteraction: true,
             },
@@ -2134,7 +2175,7 @@ class Api {
               payload: {
                 title: `${targetStore.name} · Ticket ${resData.status}`,
                 body: resData.reply || resData.subject || "Your support ticket was updated.",
-                url: "/store/" + encodeURIComponent(targetStore.code),
+                url: "/shop/store/" + encodeURIComponent(targetStore.code) + "?panel=Support",
                 tag: `tkt-${str(a.id, 40)}`,
               },
             },
@@ -2161,7 +2202,7 @@ class Api {
               payload: {
                 title: `${targetStore.name} replied · #${str(a.id, 40)}`,
                 body: replyText,
-                url: "/admin",
+                url: "/admin/?tab=Support&ticketFilter=Admin+-%3E+Merchant",
                 tag: `adm-tkt-${str(a.id, 40)}`,
               },
             },
@@ -2174,7 +2215,7 @@ class Api {
               payload: {
                 title: `${targetStore.name} replied · #${str(a.id, 40)}`,
                 body: replyText,
-                url: "/store/" + encodeURIComponent(targetStore.code),
+                url: "/shop/store/" + encodeURIComponent(targetStore.code) + "?panel=Support",
                 tag: `tkt-${str(a.id, 40)}`,
               },
             },
@@ -2463,7 +2504,7 @@ class Api {
                 payload: {
                   title: `Back in Stock · ${lockedStore.name}`,
                   body: `${pName} is back on shelves! Tap to order before it runs out.`,
-                  url: "/store/" + encodeURIComponent(lockedStore.code),
+                  url: "/shop/store/" + encodeURIComponent(lockedStore.code) + "?product=" + pid,
                   tag: `restock-${lockedStore.id}-${pid}`,
                 },
               });

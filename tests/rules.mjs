@@ -1464,6 +1464,49 @@ test("Web Push VAPID key persistence, subscriptions, and order lifecycle notific
     });
     assert.equal(refundUpiEv[0].role, "merchant");
     assert.match(refundUpiEv[0].payload.title, /Refund UPI Received/);
+    assert.match(refundUpiEv[0].payload.url || "", /^\/merchant\/\?tab=Queue&q=PK1009/);
+
+    const customerApprovedEv = buildStorePushEvents({
+      op: "resolve",
+      actorIsStaff: false,
+      storeId: "pooja",
+      storeCode: "PK1001",
+      storeName: "Pooja Kiranam",
+      doc,
+      actionPayload: { id: "PK1009", approve: true },
+      result: {},
+    });
+    assert.equal(customerApprovedEv[0].role, "merchant");
+    assert.match(customerApprovedEv[0].payload.title, /Customer Approved Changes · #PK1009/);
+    assert.match(customerApprovedEv[0].payload.url || "", /^\/merchant\/\?tab=Queue&q=PK1009/);
+
+    const staffApprovedEv = buildStorePushEvents({
+      op: "resolve",
+      actorIsStaff: true,
+      storeId: "pooja",
+      storeCode: "PK1001",
+      storeName: "Pooja Kiranam",
+      doc,
+      actionPayload: { id: "PK1009", approve: true },
+      result: {},
+    });
+    assert.equal(staffApprovedEv[0].role, "customer");
+    assert.match(staffApprovedEv[0].payload.title, /Extra Items Approved · #PK1009/);
+    assert.match(staffApprovedEv[0].payload.url || "", /^\/shop\/store\/PK1001\?order=PK1009/);
+
+    const quoteDeclinedEv = buildStorePushEvents({
+      op: "dismiss",
+      actorIsStaff: false,
+      storeId: "pooja",
+      storeCode: "PK1001",
+      storeName: "Pooja Kiranam",
+      doc,
+      actionPayload: { request: "REQ1" },
+      result: {},
+    });
+    assert.equal(quoteDeclinedEv[0].role, "merchant");
+    assert.match(quoteDeclinedEv[0].payload.title, /Customer Declined Quote/);
+    assert.equal(quoteDeclinedEv[0].payload.url, "/merchant/?tab=Lists");
   } finally {
     await db.close();
     await rm(dir, { recursive: true, force: true });

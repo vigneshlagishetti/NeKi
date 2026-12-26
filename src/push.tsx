@@ -18,6 +18,58 @@ if (typeof window !== "undefined") {
     deferredInstallPrompt = null;
     window.dispatchEvent(new Event("neki:install-prompt-changed"));
   });
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.addEventListener("message", (event) => {
+      if (event.data?.type === "neki-open" && event.data?.url) {
+        window.dispatchEvent(
+          new CustomEvent("neki:deep-link", { detail: String(event.data.url) }),
+        );
+      }
+    });
+  }
+}
+
+export function useNotificationDeepLink(handler: (url: URL) => void): void {
+  const handlerRef = React.useRef(handler);
+  handlerRef.current = handler;
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (window.location.search) {
+      try {
+        const current = new URL(window.location.href);
+        if (
+          current.searchParams.has("order") ||
+          current.searchParams.has("panel") ||
+          current.searchParams.has("tab") ||
+          current.searchParams.has("q") ||
+          current.searchParams.has("product") ||
+          current.searchParams.has("ticketFilter")
+        ) {
+          handlerRef.current(current);
+          window.history.replaceState(null, "", window.location.pathname);
+        }
+      } catch {
+        // Ignore malformed URL
+      }
+    }
+    const onDeepLink = (ev: Event) => {
+      const raw = (ev as CustomEvent<string>).detail;
+      if (!raw) return;
+      try {
+        const parsed = new URL(raw, window.location.origin);
+        if (parsed.pathname !== window.location.pathname && parsed.search) {
+          handlerRef.current(parsed);
+          return;
+        }
+        handlerRef.current(parsed);
+      } catch {
+        // Ignore malformed deep link
+      }
+    };
+    window.addEventListener("neki:deep-link", onDeepLink);
+    return () => window.removeEventListener("neki:deep-link", onDeepLink);
+  }, []);
 }
 
 export function InstallAppButton({
@@ -212,8 +264,16 @@ export async function showLocalBrowserNotification(payload: {
       tag: payload.tag || "neki-update",
     });
     n.onclick = () => {
-      window.focus();
       n.close();
+      window.focus();
+      const target = new URL(payload.url || "/", window.location.origin);
+      if (target.pathname !== window.location.pathname) {
+        window.location.href = target.href;
+      } else {
+        window.dispatchEvent(
+          new CustomEvent("neki:deep-link", { detail: target.href }),
+        );
+      }
     };
   } catch {
     // Non-fatal fallback

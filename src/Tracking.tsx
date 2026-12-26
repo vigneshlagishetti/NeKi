@@ -183,6 +183,9 @@ export function useOrderUpdates(reading: boolean) {
           (!staff ||
             /^(Order placed|Order cancelled|Extra items|The shop knows|Changes approved|Change request declined|UPI ref|Switched to Cash|Refund UPI ID shared)/.test(
               event.message,
+            ) ||
+            /: Changes approved|^(Declined|Withdrew) .+ change/.test(
+              event.message,
             )),
       );
       const listChange = lists.find((entry) => !last.keys.has(entry.key));
@@ -195,6 +198,22 @@ export function useOrderUpdates(reading: boolean) {
       if (next) {
         setNotification(next);
         playNotificationChime(next.cancelled);
+        const storeBase = store?.code
+          ? "/shop/store/" + encodeURIComponent(store.code)
+          : "/shop/";
+        const targetUrl = staff
+          ? next.ticket
+            ? "/merchant/?tab=Tickets"
+            : next.list
+              ? "/merchant/?tab=Lists"
+              : `/merchant/?tab=Queue&q=${encodeURIComponent(next.id)}`
+          : next.ticket
+            ? `${storeBase}?panel=Support`
+            : next.list
+              ? `${storeBase}?panel=Upload+list`
+              : next.restock
+                ? `${storeBase}?product=${encodeURIComponent(next.id)}`
+                : `${storeBase}?order=${encodeURIComponent(next.id)}${next.cancelled ? "&status=Cancelled" : ""}`;
         void showLocalBrowserNotification({
           title: next.ticket
             ? `Support Update · #${next.id}`
@@ -204,7 +223,7 @@ export function useOrderUpdates(reading: boolean) {
                 ? `Back in Stock · ${store?.name || "NearbyKiranam"}`
                 : `Order #${next.id}`,
           body: next.message,
-          url: staff ? "/merchant/" : "/shop/",
+          url: targetUrl,
           tag: next.key,
           requireInteraction: next.cancelled,
         });

@@ -57,23 +57,48 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const targetUrl = new URL(
-    (event.notification.data && event.notification.data.url) || "/",
-    self.location.origin,
-  ).href;
+  const rawUrl = (event.notification.data && event.notification.data.url) || "./";
+  const targetUrl = new URL(rawUrl, self.location.origin);
+  const scopePath = new URL(self.registration.scope).pathname;
 
   event.waitUntil(
-    self.clients
-      .matchAll({ type: "window", includeUncontrolled: true })
-      .then((clientList) => {
-        for (const client of clientList) {
-          if (client.url.startsWith(self.location.origin) && "focus" in client) {
-            return client.navigate(targetUrl).then(() => client.focus());
+    (async () => {
+      if (targetUrl.origin === self.location.origin) {
+        const clientList = await self.clients.matchAll({
+          type: "window",
+          includeUncontrolled: true,
+        });
+        const matching = clientList.find((c) => {
+          try {
+            return new URL(c.url).pathname.startsWith(scopePath);
+          } catch {
+            return false;
+          }
+        });
+        if (matching) {
+          try {
+            matching.postMessage({ type: "neki-open", url: targetUrl.href });
+          } catch {
+            // Ignore postMessage failure
+          }
+          try {
+            const currentUrl = new URL(matching.url);
+            if (currentUrl.pathname === targetUrl.pathname && "focus" in matching) {
+              return await matching.focus();
+            }
+            if ("navigate" in matching) {
+              const navigated = await matching.navigate(targetUrl.href);
+              const win = navigated || matching;
+              if (win && "focus" in win) return await win.focus();
+            }
+          } catch {
+            // Fallback cleanly to openWindow if focus/navigate fails in PWA
           }
         }
-        if (self.clients.openWindow) {
-          return self.clients.openWindow(targetUrl);
-        }
-      }),
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl.href);
+      }
+    })(),
   );
 });

@@ -43,7 +43,12 @@ import { ListAvailability } from "./ListAvailability";
 import { readShoppingListPhoto } from "./ocr";
 import { StoreDiscovery, SupportPanel } from "./Discovery";
 import { LiveUpdate, ShopDock, UpdateFeed, useOrderUpdates } from "./Tracking";
-import { InstallAppButton, NotificationPromptBanner, PhonePushControl } from "./push";
+import {
+  InstallAppButton,
+  NotificationPromptBanner,
+  PhonePushControl,
+  useNotificationDeepLink,
+} from "./push";
 import {
   Basket,
   Product,
@@ -153,6 +158,26 @@ export default function Shop() {
     setFocusOrder(id);
     V("My orders");
   }
+  useNotificationDeepLink((url) => {
+    const orderId = url.searchParams.get("order");
+    const targetPanel = url.searchParams.get("panel");
+    const pid = url.searchParams.get("product");
+    if (orderId) {
+      openOrder(orderId, url.searchParams.get("status") || "All");
+      return;
+    }
+    if (targetPanel) {
+      V(targetPanel);
+      return;
+    }
+    if (pid) {
+      const found = products.find((p) => String(p.id) === pid);
+      V("");
+      C(-1);
+      Q(found ? found.name : "");
+      setTimeout(() => anchor.current?.scrollIntoView({ behavior: "smooth" }), 120);
+    }
+  });
   useEffect(() => {
     if (
       notification?.cancelled &&
