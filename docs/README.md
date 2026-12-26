@@ -8,7 +8,7 @@ This is an independent product. The first release serves one shop. The long-term
 
 The local POC is implemented. From the project root, run `npm ci` on a clean checkout and `npm run dev`. Open [the storefront](http://127.0.0.1:3177/) or [the merchant dashboard](http://127.0.0.1:3177/merchant). Use fictional customer details. See [the run guide](HANDOFF.md) for service limitations and tests.
 
-Open the parent nearbykiranam folder containing package.json as the workspace. The [handoff](HANDOFF.md) records what actually runs and the next task. The diagrams and checklists describe planned work.
+Open the repository root containing package.json as the workspace. The [handoff](HANDOFF.md) records what actually runs and the next task. The diagrams and checklists describe planned work.
 
 | What you need | Read |
 |---|---|

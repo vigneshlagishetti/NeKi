@@ -1,6 +1,6 @@
 # NearbyKiranam workspace
 
-Use [the NeKi skill](skills/nearbykiranam/SKILL.md) for project work. It is stored in this repository so a new assistant can read it explicitly. Read [HANDOFF.md](HANDOFF.md) first when resuming. Use the parent nearbykiranam directory containing package.json as the project root.
+Use [the NeKi skill](skills/nearbykiranam/SKILL.md) for project work. It is stored in this repository so a new assistant can read it explicitly. Read [HANDOFF.md](HANDOFF.md) first when resuming. Use this repository root, where package.json lives, as the project root.
 
 - Use **NearbyKiranam** for the platform, **NeKi** for its short name and **Pooja Kiranam** for the first shop. Create original designs, copy and code. No third-party attribution or borrowed product branding.
 - Default to the [single-store POC](poc/PLAN.md) for implementation requests until the owner asks for expansion. Keep the [full platform](platform/PLAN.md) as the expansion plan.

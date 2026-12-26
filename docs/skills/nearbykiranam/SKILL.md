@@ -5,7 +5,7 @@ description: Build, review or resume NearbyKiranam (NeKi) features for Pooja Kir
 
 # Work on NeKi
 
-Use the nearbykiranam directory containing package.json as the project root. Read [README](../../README.md) and [handoff](../../HANDOFF.md). If the skill was copied elsewhere, find these files in the open nearbykiranam workspace. Inspect package scripts, migrations, tests and pending edits before trusting the recorded state. Keep the current user request in control.
+Use the repository root containing package.json as the project root. Read [README](../../README.md) and [handoff](../../HANDOFF.md). If the skill was copied elsewhere, find these files in the open NearbyKiranam repository. Inspect package scripts, migrations, tests and pending edits before trusting the recorded state. Keep the current user request in control.
 
 ## Choose the right scope
 

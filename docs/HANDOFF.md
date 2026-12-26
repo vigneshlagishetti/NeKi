@@ -6,7 +6,7 @@
 
 When NeKi is already running, both `npm run dev` and `npm start` print the existing links and exit without rebuilding or opening the database. To apply backend code changes, press Ctrl+C in the terminal hosting the original process, then run `npm run dev`. Avoid pointing two ports at a single embedded database.
 
-Open the nearbykiranam directory containing package.json. Use Node 24 and npm. On Windows use npm.cmd if PowerShell blocks npm.ps1. Skip installation if dependencies are already present.
+Open the repository root containing package.json. Use Node 24 and npm. On Windows use npm.cmd if PowerShell blocks npm.ps1. Skip installation if dependencies are already present.
 
 ```powershell
 npm.cmd ci
