@@ -1448,6 +1448,22 @@ test("Web Push VAPID key persistence, subscriptions, and order lifecycle notific
       result: {},
     });
     assert.match(cancelledEv[0].payload.title, /Cancelled/);
+
+    const refundUpiEv = buildStorePushEvents({
+      op: "set_refund_upi",
+      actorIsStaff: false,
+      storeId: "pooja",
+      storeCode: "PK1001",
+      storeName: "Pooja Kiranam",
+      doc: {
+        orders: [{ ...sampleOrder, refundDue: 12000, customerUpi: "ravi@upi" }],
+        requests: [],
+      },
+      actionPayload: { id: "PK1009" },
+      result: {},
+    });
+    assert.equal(refundUpiEv[0].role, "merchant");
+    assert.match(refundUpiEv[0].payload.title, /Refund UPI Received/);
   } finally {
     await db.close();
     await rm(dir, { recursive: true, force: true });

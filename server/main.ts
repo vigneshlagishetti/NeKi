@@ -2050,7 +2050,21 @@ class Api {
           id.memberId!,
           id.staffRole!,
         );
-        if (resData?.customerPhone) {
+        if (resData?.escalated) {
+        void dispatchPushEvents(db, [
+          {
+            role: "admin",
+            payload: {
+              title: `Ticket Escalated to ${resData.target} · #${str(a.id, 40)}`,
+              body: `${targetStore.name}: ${resData.subject || "Needs Admin assistance"}`,
+              url: "/admin",
+              tag: `adm-tkt-${str(a.id, 40)}`,
+              requireInteraction: true,
+            },
+          },
+        ]);
+      }
+      if (resData?.customerPhone) {
           void dispatchPushEvents(db, [
             {
               role: "customer",

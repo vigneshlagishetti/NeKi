@@ -19,6 +19,8 @@ import {
   UserCheck,
   Mail,
   ShieldCheck,
+  ChevronDown,
+  LogOut,
 } from "lucide-react";
 import { checkItems, evaluateEntry, ItemCheck } from "./ListAvailability";
 import {
@@ -2438,4 +2440,130 @@ export function QR({
   return url ? (
     <img src={url} width={size} height={size} alt={label} />
   ) : null;
+}
+
+export function AccountMenu({
+  name,
+  subtitle,
+  badge,
+  accent = "green",
+  items,
+  onLogout,
+  onLogoutAll,
+  logoutLabel = "Sign out",
+}: {
+  name: string;
+  subtitle: string;
+  badge?: string;
+  accent?: "green" | "teal" | "indigo";
+  items: {
+    label: string;
+    detail?: string;
+    badge?: string | number;
+    icon?: React.ReactNode;
+    onClick: () => void;
+  }[];
+  onLogout: () => void;
+  onLogoutAll?: () => void;
+  logoutLabel?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const initial = (name || "A").trim().charAt(0).toUpperCase() || "A";
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div className="account-menu-wrap" ref={wrapRef}>
+      <button
+        type="button"
+        aria-label="Account"
+        aria-expanded={open}
+        className={`account-menu-trigger accent-${accent}`}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <span className={`account-avatar-dot accent-${accent}`}>{initial}</span>
+        <span className="account-name-chip">{name}</span>
+        {badge && <span className="account-role-chip">{badge}</span>}
+        <ChevronDown size={14} className="account-caret" />
+      </button>
+      {open && (
+        <div className="account-popover card" role="menu">
+          <div className="account-popover-head row">
+            <span className={`account-avatar-dot lg accent-${accent}`}>
+              {initial}
+            </span>
+            <div className="stack-tight grow">
+              <b>{name}</b>
+              <small>{subtitle}</small>
+            </div>
+          </div>
+          <div className="account-popover-list">
+            {items.map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                role="menuitem"
+                className="account-popover-item"
+                onClick={() => {
+                  setOpen(false);
+                  item.onClick();
+                }}
+              >
+                {item.icon && <span className="popover-ic">{item.icon}</span>}
+                <span className="stack-tight grow">
+                  <b>{item.label}</b>
+                  {item.detail && <small>{item.detail}</small>}
+                </span>
+                {item.badge !== undefined && Number(item.badge) > 0 && (
+                  <span className="pill">{item.badge}</span>
+                )}
+              </button>
+            ))}
+          </div>
+          <div className="account-popover-foot stack-tight">
+            <button
+              type="button"
+              className="outline"
+              onClick={() => {
+                setOpen(false);
+                onLogout();
+              }}
+            >
+              <LogOut size={15} />
+              <span>{logoutLabel}</span>
+            </button>
+            {onLogoutAll && (
+              <button
+                type="button"
+                className="linklike"
+                onClick={() => {
+                  setOpen(false);
+                  onLogoutAll();
+                }}
+              >
+                Sign out all devices
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }

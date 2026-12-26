@@ -17,6 +17,9 @@ import {
   Store,
   Camera,
   Trash2,
+  LifeBuoy,
+  Headset,
+  LogOut,
 } from "lucide-react";
 import {
   Auth,
@@ -192,6 +195,9 @@ export default function Shop() {
     V("Product details");
   }
   const p = products.find((x) => x.id === selected?.id);
+  const openTicketsCount = (s.tickets || []).filter(
+    (t) => t.status !== "Resolved",
+  ).length;
   const n = p && unit === "₹" ? Math.floor((qty * 100000) / p.price) : qty;
   const priceKey = JSON.stringify(payload(ls));
   const [reviewed, review] = useState("");
@@ -504,6 +510,18 @@ export default function Shop() {
             Orders{active.length ? " (" + active.length + ")" : ""}
           </button>
           <button
+            type="button"
+            className={
+              "desktop support-link" + (openTicketsCount ? " has-active" : "")
+            }
+            onClick={() => V(s.user ? "Support" : "My account")}
+            title="Help, Support & Order Tickets"
+          >
+            <LifeBuoy />
+            Help &amp; Support
+            {openTicketsCount > 0 ? " (" + openTicketsCount + ")" : ""}
+          </button>
+          <button
             className="savedMobile"
             aria-label="My list"
             onClick={() => V("Shopping list")}
@@ -524,30 +542,27 @@ export default function Shop() {
             onClick={() => V("My account")}
             title={
               s.user
-                ? `Signed in as ${s.user.name || s.user.phone}`
-                : "Account"
+                ? `Account: ${s.user.name || s.user.phone}`
+                : "Sign in / Account"
             }
           >
-            <UserRound />
-            {s.user && (
-              <span className="account-name-chip">
-                {s.user.name || s.user.phone}
-              </span>
+            {s.user ? (
+              <>
+                <span className="account-avatar-dot">
+                  {(s.user.name || s.user.phone || "U")
+                    .trim()
+                    .charAt(0)
+                    .toUpperCase()}
+                </span>
+                <span className="account-name-chip">
+                  {s.user.name || s.user.phone}
+                </span>
+                <ChevronDown size={14} className="account-caret" />
+              </>
+            ) : (
+              <UserRound />
             )}
           </button>
-          {s.user && (
-            <button
-              type="button"
-              className="outline login-nav-pill"
-              onClick={() =>
-                act({ op: "logout" }, () => {
-                  notice("Signed out");
-                })
-              }
-            >
-              Sign out
-            </button>
-          )}
           <button className="primary cart" onClick={() => V("My basket")}>
             <ShoppingBag />
             Basket <span>{ls.length}</span>
@@ -683,6 +698,31 @@ export default function Shop() {
           >
             Can’t find something? Request an item <ArrowRight />
           </button>
+          <div className="support-spotlight">
+            <div className="support-spotlight-icon">
+              <Headset size={22} />
+            </div>
+            <div className="stack-tight grow">
+              <div className="row wrap">
+                <b>Need help? Customer Support &amp; Tickets</b>
+                {openTicketsCount > 0 && (
+                  <span className="inv-badge low">{openTicketsCount} open</span>
+                )}
+              </div>
+              <small>
+                Report missing items, UPI/payment issues, or track shop &amp; admin ticket replies in real time.
+              </small>
+            </div>
+            <button
+              type="button"
+              className="outline support-spotlight-btn"
+              onClick={() => V(s.user ? "Support" : "My account")}
+            >
+              <LifeBuoy size={16} />
+              <span>{s.user ? "Open Help & Support" : "Sign in for Support"}</span>
+              <ArrowRight size={15} className="spotlight-arrow" />
+            </button>
+          </div>
         </section>
         <footer className="row between">
           <span>
@@ -735,6 +775,16 @@ export default function Shop() {
           <ClipboardList />
           {unread && <span className="unread" title="New order updates" />}
           Orders
+        </button>
+        <button
+          className="support-mobile-btn"
+          onClick={() => V(s.user ? "Support" : "My account")}
+        >
+          <LifeBuoy />
+          {openTicketsCount > 0 && (
+            <span className="unread" title="Open support tickets" />
+          )}
+          Support
         </button>
         <button onClick={() => V("My basket")}>
           <ShoppingBag />
@@ -805,16 +855,30 @@ export default function Shop() {
                       ))}
                     </div>
                   )}
-                  <UpdateFeed feed={feed} open={openOrder} />
+                  <UpdateFeed
+                    feed={feed}
+                    open={(id, kind) => {
+                      if (kind === "ticket") V("Support");
+                      else openOrder(kind === "list" ? "" : id);
+                    }}
+                  />
                 </>
               )}
             </div>
           ) : panel === "My account" ? (
             <div className="stack account-panel">
-              <div className="row between">
-                <div>
-                  <h3>{s.user?.name || "Customer"}</h3>
-                  <small>{s.user?.phone}</small>
+              <div className="account-profile-card row between wrap">
+                <div className="row">
+                  <span className="account-avatar-dot lg">
+                    {(s.user?.name || s.user?.phone || "U")
+                      .trim()
+                      .charAt(0)
+                      .toUpperCase()}
+                  </span>
+                  <div className="stack-tight">
+                    <h3>{s.user?.name || "Customer"}</h3>
+                    <small>{s.user?.phone} · Active NeKi Account</small>
+                  </div>
                 </div>
                 <div
                   className="order-filters"
@@ -1042,14 +1106,19 @@ export default function Shop() {
                 )}
                 <button
                   type="button"
-                  className="row between account-row"
+                  className="row between account-row support-account-row"
                   onClick={() => V("Support")}
                 >
-                  <b>Help &amp; support</b>
+                  <span className="row">
+                    <LifeBuoy size={17} />
+                    <b>Help &amp; support</b>
+                  </span>
                   <small>
-                    {s.tickets?.length
-                      ? `${s.tickets.length} tickets ›`
-                      : "Open ›"}
+                    {openTicketsCount
+                      ? `${openTicketsCount} active ›`
+                      : s.tickets?.length
+                        ? `${s.tickets.length} tickets ›`
+                        : "Raise ticket ›"}
                   </small>
                 </button>
               </div>
@@ -1066,7 +1135,8 @@ export default function Shop() {
                     })
                   }
                 >
-                  Sign out
+                  <LogOut size={15} />
+                  <span>Sign out</span>
                 </button>
                 <button
                   className="outline"

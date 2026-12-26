@@ -1,5 +1,23 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Auth, Brand, PasswordStrength, Pop, QR, useApp } from "./shared";
+import {
+  BarChart3,
+  FileText,
+  LifeBuoy,
+  ScrollText,
+  ShieldCheck,
+  Store,
+  Users,
+} from "lucide-react";
+import {
+  AccountMenu,
+  Auth,
+  Brand,
+  PasswordStrength,
+  Pop,
+  QR,
+  useApp,
+} from "./shared";
+import { PhonePushControl } from "./push";
 import { money, time } from "./model";
 
 export default function Admin() {
@@ -52,30 +70,50 @@ export default function Admin() {
         t.target === "Developers" ||
         Boolean(t.disputeReason)),
   );
+  const watchedTickets = [...escalatedTickets, ...adminToMerchantTickets];
   const seenKeys = useRef<Set<string> | undefined>(undefined);
   useEffect(() => {
     if (!s.admin) {
       seenKeys.current = undefined;
       return;
     }
-    const keys = escalatedTickets.map(
+    const keys = watchedTickets.map(
       (t) => `${t.id}:${t.status}:${t.updatedAt}`,
     );
     if (seenKeys.current) {
-      const changed = escalatedTickets.find(
+      const changed = watchedTickets.find(
         (t) => !seenKeys.current!.has(`${t.id}:${t.status}:${t.updatedAt}`),
       );
       if (changed) {
         notice(
           changed.status === "Disputed"
             ? `New dispute #${changed.id}: ${changed.disputeReason || changed.subject}`
-            : `Support update #${changed.id}: ${changed.subject}`,
+            : changed.createdByRole === "Admin"
+              ? `Merchant replied on #${changed.id}: ${changed.reply || changed.subject}`
+              : `Ticket update #${changed.id}: ${changed.subject}`,
           changed.status === "Disputed",
         );
       }
     }
     seenKeys.current = new Set(keys);
-  }, [s.admin, escalatedTickets, notice]);
+  }, [s.admin, watchedTickets, notice]);
+
+  const seenAppIds = useRef<Set<string> | undefined>(undefined);
+  useEffect(() => {
+    if (!s.admin) {
+      seenAppIds.current = undefined;
+      return;
+    }
+    if (seenAppIds.current) {
+      const freshApp = applications.find(
+        (a) => a.status === "Pending" && !seenAppIds.current!.has(a.id),
+      );
+      if (freshApp) {
+        notice(`New store application: ${freshApp.shopName} (${freshApp.locality})`);
+      }
+    }
+    seenAppIds.current = new Set(applications.map((a) => a.id));
+  }, [s.admin, applications, notice]);
 
   const seenCompIds = useRef<Set<string> | undefined>(undefined);
   useEffect(() => {
@@ -124,15 +162,44 @@ export default function Admin() {
 
   return (
     <main className="merchant">
-      <div className="row between">
+      <div className="row between wrap">
         <Brand />
-        <div className="row">
+        <div className="row wrap">
           <a href="/">Stores ↗</a>
           <a href="/login">Customer login ↗</a>
           <a href="/merchant">Merchant portal ↗</a>
           <a href="/apply">Partner apply ↗</a>
           {s.admin && (
-            <button onClick={() => act({ op: "logout" })}>Sign out</button>
+            <AccountMenu
+              name={s.adminId || "vignesh"}
+              subtitle={`${s.adminRole || "SuperAdmin"} · Platform Operations`}
+              badge={s.adminRole || "SuperAdmin"}
+              accent="indigo"
+              items={[
+                {
+                  label: "Support & Disputes",
+                  detail: "Escalated tickets & merchant outreach",
+                  badge: openTicketsCount,
+                  icon: <LifeBuoy size={16} />,
+                  onClick: () => setTab("Support"),
+                },
+                {
+                  label: "Compliance, Alerts & 2FA",
+                  detail: "Security lockouts, Phone alerts & 2FA",
+                  badge: openCompliance.length,
+                  icon: <ShieldCheck size={16} />,
+                  onClick: () => setTab("Compliance"),
+                },
+                {
+                  label: "Audit Log & Storage",
+                  detail: "DB maintenance & activity trail",
+                  icon: <ScrollText size={16} />,
+                  onClick: () => setTab("Audit log"),
+                },
+              ]}
+              onLogout={() => act({ op: "logout" })}
+              onLogoutAll={() => act({ op: "logout_all" })}
+            />
           )}
         </div>
       </div>
@@ -264,14 +331,60 @@ export default function Admin() {
             ].map((t) => (
               <button
                 key={t}
-                className={tab === t ? "primary" : ""}
+                className={
+                  (tab === t ? "primary " : "") +
+                  (t === "Support" ? "tab-support-pill" : "")
+                }
                 onClick={() => setTab(t)}
               >
-                {t === "Support" && openTicketsCount > 0
-                  ? `Support (${openTicketsCount})`
-                  : t === "Compliance" && openCompliance.length > 0
-                    ? `Compliance (${openCompliance.length})`
-                    : t}
+                {t === "Applications" ? (
+                  <>
+                    <FileText size={15} />
+                    <span>
+                      {pendingApps > 0
+                        ? `Applications (${pendingApps})`
+                        : "Applications"}
+                    </span>
+                  </>
+                ) : t === "Stores" ? (
+                  <>
+                    <Store size={15} />
+                    <span>Stores</span>
+                  </>
+                ) : t === "Support" ? (
+                  <>
+                    <LifeBuoy size={15} />
+                    <span>
+                      {openTicketsCount > 0
+                        ? `Support (${openTicketsCount})`
+                        : "Support"}
+                    </span>
+                  </>
+                ) : t === "Compliance" ? (
+                  <>
+                    <ShieldCheck size={15} />
+                    <span>
+                      {openCompliance.length > 0
+                        ? `Compliance (${openCompliance.length})`
+                        : "Compliance"}
+                    </span>
+                  </>
+                ) : t === "Admins" ? (
+                  <>
+                    <Users size={15} />
+                    <span>Admins</span>
+                  </>
+                ) : t === "Settlements" ? (
+                  <>
+                    <BarChart3 size={15} />
+                    <span>Settlements</span>
+                  </>
+                ) : (
+                  <>
+                    <ScrollText size={15} />
+                    <span>Audit log</span>
+                  </>
+                )}
               </button>
             ))}
           </nav>
@@ -490,6 +603,7 @@ export default function Admin() {
 
           {tab === "Support" && (
             <div className="stack">
+              <PhonePushControl roleLabel="admin" compact />
               <small className="workflow-help">
                 Customer disputes and direct Admin tickets are handled between
                 Admin and Customer only — merchants stay out of the middle. Use
@@ -1230,6 +1344,8 @@ export default function Admin() {
                   <PasswordStrength password={myNewPw} />
                 </form>
               </div>
+
+              <PhonePushControl roleLabel="admin" />
 
               <div className="card stack mfa-card">
                 <div className="row between wrap">

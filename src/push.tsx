@@ -28,7 +28,7 @@ export function PhonePushControl({
   roleLabel = "customer",
   compact = false,
 }: {
-  roleLabel?: "customer" | "merchant";
+  roleLabel?: "customer" | "merchant" | "admin";
   compact?: boolean;
 }) {
   const { state: s, act, notice } = useApp();
@@ -42,7 +42,12 @@ export function PhonePushControl({
     "serviceWorker" in navigator &&
     "PushManager" in window &&
     "Notification" in window;
-  const signedIn = roleLabel === "merchant" ? s.staff : Boolean(s.user);
+  const signedIn =
+    roleLabel === "admin"
+      ? Boolean(s.admin)
+      : roleLabel === "merchant"
+        ? s.staff
+        : Boolean(s.user);
 
   useEffect(() => {
     if (!supported || !signedIn) {
@@ -58,7 +63,13 @@ export function PhonePushControl({
         const active = Boolean(sub);
         setSubscribed(active);
         if (active && sub && Notification.permission === "granted") {
-          const syncKey = `neki:push:${roleLabel}:${roleLabel === "merchant" ? s.store?.id : s.user?.phone}`;
+          const identityKey =
+            roleLabel === "admin"
+              ? s.adminId
+              : roleLabel === "merchant"
+                ? s.store?.id
+                : s.user?.phone;
+          const syncKey = `neki:push:${roleLabel}:${identityKey}`;
           if (!sessionStorage.getItem(syncKey)) {
             sessionStorage.setItem(syncKey, "1");
             act({ op: "push_subscribe", subscription: sub.toJSON() }, () => {});
@@ -69,7 +80,7 @@ export function PhonePushControl({
     return () => {
       cancelled = true;
     };
-  }, [supported, signedIn, roleLabel, s.store?.id, s.user?.phone]);
+  }, [supported, signedIn, roleLabel, s.adminId, s.store?.id, s.user?.phone]);
 
   if (!signedIn) return null;
 
@@ -162,9 +173,11 @@ export function PhonePushControl({
         <span className="row">
           <BellRing size={16} />
           <b>
-            {roleLabel === "merchant"
-              ? "Merchant Phone Notifications"
-              : "Phone Lock-Screen Alerts"}
+            {roleLabel === "admin"
+              ? "Admin Phone Alerts"
+              : roleLabel === "merchant"
+                ? "Merchant Phone Notifications"
+                : "Phone Lock-Screen Alerts"}
           </b>
         </span>
         <span className={"inv-badge " + (subscribed ? "ok" : "low")}>
@@ -172,9 +185,11 @@ export function PhonePushControl({
         </span>
       </div>
       <small>
-        {roleLabel === "merchant"
-          ? "Get mobile alerts when new orders, grocery lists, UPI payments, or customer updates arrive — even with the tab closed."
-          : "Get real phone alerts when your order is kept, packed, ready (with Pickup PIN), paid, delivered, or cancelled — even when the browser is closed."}
+        {roleLabel === "admin"
+          ? "Get mobile alerts for new store applications, customer disputes, brute-force lockouts, payment exceptions, & escalated tickets."
+          : roleLabel === "merchant"
+            ? "Get mobile alerts when new orders, grocery lists, UPI payments, or customer updates arrive — even with the tab closed."
+            : "Get real phone alerts when your order is kept, packed, ready (with Pickup PIN), paid, delivered, or cancelled — even when the browser is closed."}
       </small>
       {iosTip ? (
         <small className="auth-warn-note">

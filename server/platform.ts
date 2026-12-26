@@ -1,5 +1,6 @@
 import type { DbClient } from "./pg-adapter";
 import { hashPassword } from "./auth";
+import { dispatchPushEvents } from "./push";
 import {
   LedgerEntry,
   StaffRole,
@@ -128,6 +129,18 @@ export async function applyPartner(db: DbClient, body: any) {
       Date.now(),
     ],
   );
+  void dispatchPushEvents(db, [
+    {
+      role: "admin",
+      payload: {
+        title: `New Store Application · ${shopName}`,
+        body: `${ownerName} (${phone}) · ${locality}, ${postalCode}`,
+        url: "/admin",
+        tag: `app-${id}`,
+        requireInteraction: true,
+      },
+    },
+  ]);
   return { id };
 }
 
@@ -200,6 +213,20 @@ export async function writeCompliance(
   );
   if (entry.severity === "critical") {
     console.warn(`[COMPLIANCE-ALERT] ${id} [${entry.category}] ${entry.title}: ${entry.detail}`);
+  }
+  if (entry.severity === "critical" || entry.severity === "warning") {
+    void dispatchPushEvents(db, [
+      {
+        role: "admin",
+        payload: {
+          title: `${entry.severity === "critical" ? "Security Alert" : "Compliance"} · ${entry.title}`,
+          body: entry.detail,
+          url: "/admin",
+          tag: `cmp-${id}`,
+          requireInteraction: entry.severity === "critical",
+        },
+      },
+    ]);
   }
   const webhook = (process.env.COMPLIANCE_WEBHOOK_URL || "").trim();
   if (webhook && (entry.severity === "critical" || entry.severity === "warning")) {
@@ -380,6 +407,19 @@ export async function setStoreStatus(
     target: store.code,
     reason: str(reason, 150),
   });
+  void dispatchPushEvents(db, [
+    {
+      role: "merchant",
+      storeId: store.id,
+      payload: {
+        title: `Store ${status} · ${store.name}`,
+        body: reason ? str(reason, 120) : `Platform Admin set store status to ${status}.`,
+        url: "/merchant",
+        tag: `store-status-${store.id}`,
+        requireInteraction: true,
+      },
+    },
+  ]);
   return {};
 }
 
@@ -689,6 +729,8 @@ export async function updateSupportTicket(
     subject: cur.subject,
     status,
     reply,
+    escalated: escalated && (nextTarget === "Admin" || nextTarget === "Developers"),
+    target: nextTarget,
   };
 }
 

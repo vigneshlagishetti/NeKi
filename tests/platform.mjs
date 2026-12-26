@@ -403,8 +403,9 @@ test("Browser shopper denying GPS switches stores while keeping independent cart
     await page.goto(url + "/store/PK1001");
     await page.locator(".basket-bubble").getByText("1 item").waitFor();
 
-    // Sign out redirects cleanly back to dedicated /login page -> verify login tabs & reset UI
-    await page.getByRole("button", { name: "Sign out" }).click();
+    // Sign out inside Account panel redirects cleanly back to dedicated /login page -> verify login tabs & reset UI
+    await page.getByRole("button", { name: "Account" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Sign out", exact: true }).click();
     await page.locator(".login-welcome").getByText("Skip the queue.").waitFor();
     await page.locator(".login-portal-card").getByRole("button", { name: /Create account/i }).click();
     await page.locator(".login-portal-card").getByPlaceholder(/ravi_k/i).waitFor();

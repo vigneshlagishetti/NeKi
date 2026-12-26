@@ -1,6 +1,27 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Camera } from "lucide-react";
-import { Brand, Auth, PasswordStrength, Photo, Pop, QR, WeightInput, cache, useApp } from "./shared";
+import {
+  BarChart3,
+  Camera,
+  ClipboardList,
+  FileText,
+  LifeBuoy,
+  Package,
+  Settings,
+  ShieldCheck,
+  Users,
+} from "lucide-react";
+import {
+  AccountMenu,
+  Auth,
+  Brand,
+  PasswordStrength,
+  Photo,
+  Pop,
+  QR,
+  WeightInput,
+  cache,
+  useApp,
+} from "./shared";
 import { Requests, Ticket } from "./Orders";
 import { LiveUpdate, useOrderUpdates } from "./Tracking";
 import { PhonePushControl } from "./push";
@@ -1744,17 +1765,40 @@ export default function Merchant() {
           </a>
           <a href="/login">Customer login ↗</a>
           {s.staff && (
-            <>
-              <span className="pill">
-                {s.staffName || "Staff"} ({s.staffRole || "Owner"})
-              </span>
-              <button
-                className="outline"
-                onClick={() => act({ op: "logout" })}
-              >
-                {te ? "సైన్ అవుట్" : "Lock / Sign out"}
-              </button>
-            </>
+            <AccountMenu
+              name={s.staffName || "Staff"}
+              subtitle={`${s.staffRole || "Owner"} · ${storeName} (${storeCode})`}
+              badge={s.staffRole || "Owner"}
+              accent="teal"
+              items={[
+                {
+                  label: "Help & Support Tickets",
+                  detail: "Reply to customers or escalate to Admin",
+                  badge: openTicketsCount,
+                  icon: <LifeBuoy size={16} />,
+                  onClick: () => V("Tickets"),
+                },
+                ...(canManageCatalog
+                  ? [
+                      {
+                        label: "Phone Alerts & 2FA Security",
+                        detail: "Notifications, 2FA & store hours",
+                        icon: <ShieldCheck size={16} />,
+                        onClick: () => V("Settings"),
+                      },
+                    ]
+                  : []),
+                {
+                  label: "Reports & Settlements",
+                  detail: "UPI ledger & payouts",
+                  icon: <BarChart3 size={16} />,
+                  onClick: () => V("Reports"),
+                },
+              ]}
+              logoutLabel={te ? "సైన్ అవుట్" : "Sign out"}
+              onLogout={() => act({ op: "logout" })}
+              onLogoutAll={() => act({ op: "logout_all" })}
+            />
           )}
         </div>
       </div>
@@ -1810,7 +1854,7 @@ export default function Merchant() {
                 Merchant workspace · {storeCode} · {s.staffName || "Staff"}
               </small>
             </div>
-            <div className="stat-strip">
+            <div className="stat-strip stat-strip-4">
               <button
                 type="button"
                 className={
@@ -1854,6 +1898,20 @@ export default function Merchant() {
                   <span>{te ? "తక్కువ / ఖాళీ సరుకు" : "Low / out of stock"}</span>
                 </button>
               )}
+              <button
+                type="button"
+                className={
+                  "stat-tile tile-indigo" +
+                  (openTicketsCount > 0 ? " urgent" : "")
+                }
+                onClick={() => V("Tickets")}
+              >
+                <strong>{openTicketsCount}</strong>
+                <span>
+                  <LifeBuoy size={13} className="inline-icon" />{" "}
+                  {te ? "టికెట్లు & సహాయం" : "Support & Tickets"}
+                </span>
+              </button>
             </div>
           </div>
           {s.store?.status === "Suspended" && (
@@ -1867,41 +1925,65 @@ export default function Merchant() {
           <nav className="row tabs">
             {tabs.map((t) => (
               <button
-                className={t === page ? "primary" : ""}
+                className={
+                  (t === page ? "primary " : "") +
+                  (t === "Tickets" ? "tab-support-pill" : "")
+                }
                 key={t}
                 onClick={() => {
                   V(t);
                   Q("");
                 }}
               >
-                {t === "Queue"
-                  ? (te ? "ఆర్డర్లు" : "Orders") +
-                    (orders.filter((o) => !terminal(o)).length
-                      ? " (" + orders.filter((o) => !terminal(o)).length + ")"
-                      : "")
-                  : t === "Lists"
-                    ? (te ? "షాపింగ్ లిస్ట్‌లు" : "Shopping lists") +
-                      (s.requests.length ? " (" + s.requests.length + ")" : "")
-                    : t === "Inventory"
-                      ? te
-                        ? "సరుకు"
-                        : "Inventory"
-                      : t === "Tickets"
-                        ? (te ? "టికెట్లు" : "Tickets") +
-                          (openTicketsCount ? " (" + openTicketsCount + ")" : "")
-                      : t === "Settings"
-                        ? te
-                          ? "సెట్టింగ్స్"
-                          : "Settings"
-                        : t === "Reports"
-                          ? te
-                            ? "లెక్కలు"
-                            : "Reports"
-                          : t === "Team"
-                            ? te
-                              ? "సిబ్బంది"
-                              : "Team"
-                            : t}
+                {t === "Queue" ? (
+                  <>
+                    <ClipboardList size={15} />
+                    <span>
+                      {(te ? "ఆర్డర్లు" : "Orders") +
+                        (orders.filter((o) => !terminal(o)).length
+                          ? " (" + orders.filter((o) => !terminal(o)).length + ")"
+                          : "")}
+                    </span>
+                  </>
+                ) : t === "Lists" ? (
+                  <>
+                    <FileText size={15} />
+                    <span>
+                      {(te ? "షాపింగ్ లిస్ట్‌లు" : "Shopping lists") +
+                        (s.requests.length ? " (" + s.requests.length + ")" : "")}
+                    </span>
+                  </>
+                ) : t === "Inventory" ? (
+                  <>
+                    <Package size={15} />
+                    <span>{te ? "సరుకు" : "Inventory"}</span>
+                  </>
+                ) : t === "Tickets" ? (
+                  <>
+                    <LifeBuoy size={15} />
+                    <span>
+                      {(te ? "టికెట్లు" : "Tickets") +
+                        (openTicketsCount ? " (" + openTicketsCount + ")" : "")}
+                    </span>
+                  </>
+                ) : t === "Settings" ? (
+                  <>
+                    <Settings size={15} />
+                    <span>{te ? "సెట్టింగ్స్" : "Settings"}</span>
+                  </>
+                ) : t === "Reports" ? (
+                  <>
+                    <BarChart3 size={15} />
+                    <span>{te ? "లెక్కలు" : "Reports"}</span>
+                  </>
+                ) : t === "Team" ? (
+                  <>
+                    <Users size={15} />
+                    <span>{te ? "సిబ్బంది" : "Team"}</span>
+                  </>
+                ) : (
+                  t
+                )}
               </button>
             ))}
           </nav>
@@ -1974,14 +2056,15 @@ export default function Merchant() {
             </div>
           )}
           {page === "Tickets" && (
-            <>
+            <div className="stack">
+              <PhonePushControl roleLabel="merchant" compact />
               <small className="workflow-help">
                 {te
                   ? "కస్టమర్ టికెట్లు లైవ్‌లో వస్తాయి. పరిష్కరించలేని లేదా సాంకేతిక సమస్యలను Admin కు పంపవచ్చు."
                   : "Live customer support tickets. Escalate unresolved or technical issues to Admin."}
               </small>
               <MerchantTickets canManage={canManageCatalog} te={te} />
-            </>
+            </div>
           )}
           {page === "Inventory" && (
             <>

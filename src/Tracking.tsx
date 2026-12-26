@@ -120,14 +120,20 @@ export function useOrderUpdates(reading: boolean) {
         })),
     [tickets, staff],
   );
+  const combinedFeed = useMemo(
+    () => [...lists, ...ticketEvents, ...feed].sort((a, b) => b.at - a.at),
+    [lists, ticketEvents, feed],
+  );
   const previous = useRef<{ user: string; keys: Set<string> } | undefined>(
     undefined,
   );
   const [notification, setNotification] = useState<Update>();
   const [seen, setSeen] = useState("");
-  const latest = feed[0]?.key;
+  const latest = combinedFeed[0]?.key || "";
   const marker =
-    !staff && orders.length ? "neki:seen:" + orders[orders.length - 1].id : "";
+    !staff && account
+      ? "neki:seen:" + (orders[orders.length - 1]?.id || account)
+      : "";
 
   useEffect(() => {
     if (!account) {
@@ -189,7 +195,7 @@ export function useOrderUpdates(reading: boolean) {
     return () => clearTimeout(timer);
   }, [notification]);
   return {
-    feed,
+    feed: combinedFeed,
     notification,
     dismiss: () => setNotification(undefined),
     unread: Boolean(latest && latest !== seen),
@@ -250,17 +256,26 @@ export function UpdateFeed({
   open,
 }: {
   feed: Update[];
-  open: (id: string) => void;
+  open: (id: string, kind?: "order" | "list" | "ticket") => void;
 }) {
   return (
     <section className="update-feed">
-      <h3>Order updates</h3>
-      {!feed.length && <p>Your order updates will appear here.</p>}
+      <h3>Updates &amp; alerts</h3>
+      {!feed.length && <p>Order, grocery list, and support ticket updates will appear here.</p>}
       {feed.map((event) => (
-        <button key={event.key} onClick={() => open(event.id)}>
+        <button
+          key={event.key}
+          onClick={() =>
+            open(event.id, event.ticket ? "ticket" : event.list ? "list" : "order")
+          }
+        >
           <span>
             <small>
-              #{event.id}
+              {event.ticket
+                ? `Ticket #${event.id}`
+                : event.list
+                  ? "Shopping list"
+                  : `#${event.id}`}
               {event.at ? " · " + time(event.at) : ""}
             </small>
             {event.message}

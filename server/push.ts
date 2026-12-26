@@ -155,15 +155,22 @@ export async function sendTestPushNotification(
   if (!rows.length) return 0;
   const label = storeName || "NearbyKiranam";
   const body =
-    target.role === "merchant"
-      ? `Store phone alerts are active for ${label}. New orders & lists will notify here.`
-      : `Phone alerts are active! You will be notified when orders are packed, ready, paid, or delivered.`;
+    target.role === "admin"
+      ? "Admin phone alerts are active! Partner applications, disputes, lockouts, & compliance alerts will notify here."
+      : target.role === "merchant"
+        ? `Store phone alerts are active for ${label}. New orders, lists, & UPI payments will notify here.`
+        : "Phone alerts are active! You will be notified when orders are kept, packed, ready, paid, or delivered.";
   const results = await Promise.allSettled(
     rows.map((r) =>
       sendSinglePush(db, r, {
         title: "NeKi Phone Alerts Active ✓",
         body,
-        url: target.role === "merchant" ? "/merchant" : "/",
+        url:
+          target.role === "admin"
+            ? "/admin"
+            : target.role === "merchant"
+              ? "/merchant"
+              : "/",
         tag: "neki-test",
       }),
     ),
@@ -342,6 +349,23 @@ export function buildStorePushEvents(params: {
         requireInteraction: true,
       },
     });
+    return events;
+  }
+
+  if (op === "list_text") {
+    const req = doc.requests?.find((x: any) => x.id === actionPayload.request);
+    if (req?.user?.phone) {
+      events.push({
+        role: "customer",
+        subject: req.user.phone,
+        payload: {
+          title: `Grocery List Scanned · ${storeName}`,
+          body: `${storeName} read your photo list and is confirming prices now.`,
+          url: storeUrl,
+          tag: `list-${req.id}`,
+        },
+      });
+    }
     return events;
   }
 
@@ -573,6 +597,35 @@ export function buildStorePushEvents(params: {
           body: `${order.user.name} (${order.user.phone}) ${op === "arrived" ? "is at the counter" : "is heading to the shop"}.`,
           url: "/merchant",
           tag: `merch-order-${order.id}`,
+        },
+      });
+      break;
+    case "share":
+      events.push({
+        role: "customer",
+        subject: order.user.phone,
+        payload: {
+          title: actionPayload.revoke
+            ? `Family Pass Revoked · #${order.id}`
+            : `Family Pass Created · #${order.id}`,
+          body: actionPayload.revoke
+            ? "Shared family pickup link has been revoked."
+            : "Anyone with the shared family pass link can collect your ready order.",
+          url: storeUrl,
+          tag: `order-${order.id}`,
+        },
+      });
+      break;
+    case "set_refund_upi":
+      events.push({
+        role: "merchant",
+        storeId,
+        payload: {
+          title: `Refund UPI Received · #${order.id}`,
+          body: `${order.user.name} shared UPI ${order.customerUpi || ""} for ${rupee(order.refundDue)} refund.`,
+          url: "/merchant",
+          tag: `merch-refund-${order.id}`,
+          requireInteraction: true,
         },
       });
       break;
