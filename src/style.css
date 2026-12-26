@@ -2545,12 +2545,16 @@ body:has(.shop-dock):not(:has(dialog[open])) #notice {
   .shopname {
     font-size: 13px;
     padding-left: 10px;
-    gap: 3px;
+    gap: 6px;
+    min-width: 0;
   }
   .shopname small {
     font-size: 11px;
   }
-  .shopname svg:first-child,
+  .shopname svg:first-child {
+    width: 16px;
+    height: 16px;
+  }
   .cart {
     display: none;
   }
@@ -3421,11 +3425,11 @@ body:has(.shop-dock):not(:has(dialog[open])) #notice {
     gap: 8px;
   }
   .login-header .shopname {
-    margin-left: auto;
-    margin-right: 0;
-    border-left: 0;
-    padding-left: 0;
-    text-align: right;
+    margin-left: 2px;
+    margin-right: auto;
+    border-left: 1px solid #dde3de;
+    padding-left: 10px;
+    text-align: left;
   }
   .login-page {
     padding-top: 10px;
