@@ -48,6 +48,9 @@ export type Product = {
   priceHistory?: PriceHistoryEntry[];
   lowStockThreshold?: number;
   photo?: number;
+  mediaId?: number;
+  supersedesProductId?: number;
+  supersededById?: number;
 };
 export type Basket = Record<number, number>;
 export type Line = Product & { qty: number; packed: boolean };

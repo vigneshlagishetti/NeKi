@@ -3118,7 +3118,35 @@ class Api {
         return { result, mediaAction, txLedgerQueue, pushEvents };
       })
       .then(async ({ result, mediaAction, txLedgerQueue, pushEvents }) => {
-        if (mediaAction?.kind === "put" && image) {
+        if (
+          a.op === "launch_mrp_variant" &&
+          result &&
+          "id" in result &&
+          typeof result.id === "number" &&
+          a.oldProductId !== undefined
+        ) {
+          const newVariantId = result.id;
+          const oldProd = targetStore.doc.products.find(
+            (x) => x.id === Number(a.oldProductId),
+          );
+          if (oldProd?.photo) {
+            const copied = await getMedia(
+              db,
+              "product",
+              targetStore.id,
+              String(oldProd.id),
+            );
+            if (copied) {
+              await putMedia(
+                db,
+                "product",
+                targetStore.id,
+                String(newVariantId),
+                copied,
+              );
+            }
+          }
+        } else if (mediaAction?.kind === "put" && image) {
           await putMedia(
             db,
             mediaAction.media,

@@ -248,6 +248,7 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "product",
     "import_products",
     "bulk_reprice",
+    "launch_mrp_variant",
     "index_catalog",
     "deduct",
     "list_text",
@@ -273,6 +274,7 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "product",
     "import_products",
     "bulk_reprice",
+    "launch_mrp_variant",
     "index_catalog",
     "deduct",
     "list_text",
@@ -384,6 +386,7 @@ export function command(
     op === "product" ||
     op === "import_products" ||
     op === "bulk_reprice" ||
+    op === "launch_mrp_variant" ||
     op === "index_catalog"
   ) {
     check(staff, "Staff login required");
@@ -555,6 +558,90 @@ export function command(
         updated++;
       }
       return { updated };
+    } else if (op === "launch_mrp_variant") {
+      const oldId = int(Number(a.oldProductId), 0, s.products.length - 1);
+      const oldProd = s.products[oldId];
+      check(oldProd, "Original product not found");
+      const nextMrp = int(Math.round(Number(a.mrpPrice)), 1, 1000000);
+      check(
+        nextMrp !== oldProd.mrpPrice,
+        "New MRP must differ from the current fixed MRP",
+      );
+      const nextPrice = int(
+        Math.round(Number(a.price ?? nextMrp)),
+        loose(oldProd) ? 500 : 1,
+        1000000,
+      );
+      check(
+        nextPrice <= nextMrp,
+        `Selling price cannot exceed new MRP (${money(nextMrp)})`,
+      );
+      const nextCost =
+        a.costPrice !== undefined &&
+        a.costPrice !== "" &&
+        Number(a.costPrice) >= 0
+          ? int(Math.round(Number(a.costPrice)), 0, 1000000)
+          : oldProd.costPrice;
+      const nextStock =
+        a.stock !== undefined && a.stock !== ""
+          ? int(Math.round(Number(a.stock)), 0, 10000000)
+          : 0;
+      const now = Date.now();
+      const newId = s.products.length;
+      const mrpHistory = [...(oldProd.mrpHistory || [])];
+      if (oldProd.mrpPrice) {
+        mrpHistory.unshift({
+          price: oldProd.mrpPrice,
+          active: false,
+          changedAt: now,
+        });
+      }
+      const reason = String(
+        a.reason ||
+          `Launched new MRP ${money(nextMrp)} (replaced #${oldProd.id}${oldProd.mrpPrice ? " @ MRP " + money(oldProd.mrpPrice) : ""})`,
+      )
+        .trim()
+        .slice(0, 120);
+      const priceHistory: PriceHistoryEntry[] = [
+        {
+          price: nextPrice,
+          ...(nextCost !== undefined ? { costPrice: nextCost } : {}),
+          mrpPrice: nextMrp,
+          reason,
+          at: now,
+        },
+      ];
+      const nextMediaId =
+        oldProd.mediaId ?? (oldProd.id < 16 ? oldProd.id : undefined);
+      s.products.push({
+        id: newId,
+        name: oldProd.name,
+        ...(oldProd.nameTe ? { nameTe: oldProd.nameTe } : {}),
+        unit: oldProd.unit,
+        cat: oldProd.cat,
+        aliases: oldProd.aliases,
+        price: nextPrice,
+        stock: nextStock,
+        active: true,
+        mrpPrice: nextMrp,
+        ...(nextCost !== undefined ? { costPrice: nextCost } : {}),
+        ...(oldProd.barcode ? { barcode: oldProd.barcode } : {}),
+        ...(oldProd.lowStockThreshold !== undefined
+          ? { lowStockThreshold: oldProd.lowStockThreshold }
+          : {}),
+        ...(oldProd.pricingRule ? { pricingRule: { ...oldProd.pricingRule } } : {}),
+        ...(oldProd.photo ? { photo: oldProd.photo } : {}),
+        ...(nextMediaId !== undefined ? { mediaId: nextMediaId } : {}),
+        supersedesProductId: oldProd.id,
+        ...(mrpHistory.length ? { mrpHistory: mrpHistory.slice(0, 20) } : {}),
+        priceHistory,
+      });
+      if (a.deactivateOld !== false) {
+        oldProd.active = false;
+      }
+      oldProd.supersededById = newId;
+      if (nextStock > 0) hooks?.onRestock?.(newId);
+      return { id: newId, retiredId: oldProd.id, mrpPrice: nextMrp };
     } else if (op === "index_catalog") {
       check(
         Array.isArray(a.items) && a.items.length > 0 && a.items.length <= 200,

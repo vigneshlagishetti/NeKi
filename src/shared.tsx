@@ -316,8 +316,9 @@ export function Photo({ p }: { p: Product }) {
       />
     );
   }
-  return p.id < 16 ? (
-    <img className="photo" src={"/" + p.id + ".webp"} alt={p.name} />
+  const fallbackId = p.mediaId ?? (p.id < 16 ? p.id : undefined);
+  return fallbackId !== undefined ? (
+    <img className="photo" src={"/" + fallbackId + ".webp"} alt={p.name} />
   ) : (
     <ShoppingBag className="photo" strokeWidth={1} />
   );

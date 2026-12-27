@@ -2284,3 +2284,108 @@ test("Agents 1-3: Smart Substitution, List-to-Quote Copilot, and Expiry Clearanc
   assert.ok(reorderRes.usualItems.length >= 2);
   assert.ok(reorderRes.dealsBelowMrp.some((d) => d.id === productsMrp[2].id && d.mrpSavings >= 1500));
 });
+
+test("fixed MRP lifecycle: launch_mrp_variant retires old MRP product and launches active new MRP SKU", () => {
+  const s = {
+    products: stockSeed(),
+    orders: [],
+    requests: [],
+    settings: { ...seedSettings },
+  };
+  const oilIdx = s.products.findIndex((p) => p.name.toLowerCase().includes("oil"));
+  assert.ok(oilIdx >= 0);
+
+  // Set initial ₹60 MRP on oil SKU
+  command(
+    s,
+    {
+      op: "product",
+      previous: s.products[oilIdx].stock,
+      product: {
+        id: oilIdx,
+        name: "Parachute Coconut Oil",
+        unit: "200 ml",
+        cat: s.products[oilIdx].cat,
+        price: 5800,
+        costPrice: 5200,
+        mrpPrice: 6000,
+        stock: 4,
+        aliases: "coconut oil",
+        active: true,
+      },
+    },
+    true,
+    undefined,
+    { role: "Owner" },
+  );
+
+  // Cashier / Packer cannot launch a new MRP variant
+  assert.throws(() =>
+    command(
+      s,
+      {
+        op: "launch_mrp_variant",
+        oldProductId: oilIdx,
+        mrpPrice: 6500,
+        price: 6300,
+        costPrice: 5600,
+        stock: 10,
+      },
+      true,
+      undefined,
+      { role: "Cashier" },
+    ),
+  );
+
+  // Selling price above new MRP is rejected
+  assert.throws(() =>
+    command(
+      s,
+      {
+        op: "launch_mrp_variant",
+        oldProductId: oilIdx,
+        mrpPrice: 6500,
+        price: 6600,
+        stock: 10,
+      },
+      true,
+      undefined,
+      { role: "Owner" },
+    ),
+  );
+
+  // Launch ₹65 MRP product and retire old ₹60 MRP product
+  const res = command(
+    s,
+    {
+      op: "launch_mrp_variant",
+      oldProductId: oilIdx,
+      mrpPrice: 6500,
+      price: 6300,
+      costPrice: 5600,
+      stock: 12,
+      deactivateOld: true,
+    },
+    true,
+    undefined,
+    { role: "Owner" },
+  );
+  const newId = res.id;
+  assert.ok(typeof newId === "number" && newId > oilIdx);
+
+  const oldSku = s.products.find((p) => p.id === oilIdx);
+  const newSku = s.products.find((p) => p.id === newId);
+  assert.equal(oldSku.active, false);
+  assert.equal(oldSku.supersededById, newId);
+  assert.equal(oldSku.mrpPrice, 6000);
+
+  assert.equal(newSku.active, true);
+  assert.equal(newSku.name, "Parachute Coconut Oil");
+  assert.equal(newSku.mrpPrice, 6500);
+  assert.equal(newSku.price, 6300);
+  assert.equal(newSku.costPrice, 5600);
+  assert.equal(newSku.stock, 12);
+  assert.equal(newSku.supersedesProductId, oilIdx);
+  assert.equal(newSku.mediaId, oilIdx);
+  assert.equal(newSku.mrpHistory?.[0]?.price, 6000);
+});

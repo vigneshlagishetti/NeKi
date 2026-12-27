@@ -1361,6 +1361,7 @@ function DailyRateDeskModal({
   >({});
 
   const [rateFilterMode, setRateFilterMode] = useState<"all" | "missing_cost" | "changed">("all");
+  const [unlockedMrpIds, setUnlockedMrpIds] = useState<Set<number>>(new Set());
   const visibleProducts = products.filter((p) => {
     if (!p.active || (catFilter >= 0 && p.cat !== catFilter)) return false;
     if (search.trim() && scoreProductSearch(search, p) < 32) return false;
@@ -1823,12 +1824,41 @@ function DailyRateDeskModal({
                         />
                       </label>
                       <label>
-                        Packet MRP (₹)
+                        <span className="row between" style={{ gap: 6 }}>
+                          <span>Packet MRP (₹)</span>
+                          {p.mrpPrice !== undefined && (
+                            <button
+                              type="button"
+                              className="mrp-unlock-link"
+                              title={
+                                unlockedMrpIds.has(p.id)
+                                  ? "Lock MRP again"
+                                  : "MRP is fixed on packet; click only to fix a typo. For a higher printed MRP, launch a new MRP product in Product details."
+                              }
+                              onClick={() =>
+                                setUnlockedMrpIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(p.id)) next.delete(p.id);
+                                  else next.add(p.id);
+                                  return next;
+                                })
+                              }
+                            >
+                              {unlockedMrpIds.has(p.id) ? "Lock" : "Fixed · Fix typo"}
+                            </button>
+                          )}
+                        </span>
                         <input
                           type="number"
                           min="0.01"
                           step="0.01"
                           placeholder="Optional"
+                          readOnly={p.mrpPrice !== undefined && !unlockedMrpIds.has(p.id)}
+                          className={
+                            p.mrpPrice !== undefined && !unlockedMrpIds.has(p.id)
+                              ? "input-locked"
+                              : ""
+                          }
                           value={d.mrpInr}
                           onChange={(e) =>
                             updateRow(p, { mrpInr: e.target.value })
@@ -3047,6 +3077,13 @@ export default function Merchant() {
     [priceDraft, setPriceDraft] = useState(0),
     [costDraft, setCostDraft] = useState(0),
     [mrpDraft, setMrpDraft] = useState(""),
+    [mrpUnlocked, setMrpUnlocked] = useState(false),
+    [newMrpOpen, setNewMrpOpen] = useState(false),
+    [newMrpVal, setNewMrpVal] = useState(""),
+    [newMrpSell, setNewMrpSell] = useState(""),
+    [newMrpCost, setNewMrpCost] = useState(""),
+    [newMrpStock, setNewMrpStock] = useState("0"),
+    [newMrpRetire, setNewMrpRetire] = useState(true),
     [ruleMode, setRuleMode] = useState<PricingMode>("manual"),
     [ruleTarget, setRuleTarget] = useState("5"),
     [ruleHold, setRuleHold] = useState(true),
@@ -3065,7 +3102,7 @@ export default function Merchant() {
     [showScan, setShowScan] = useState(false),
     [showRateDesk, setShowRateDesk] = useState(false),
     [filter, F] = useState("Active"),
-    [invFilter, setInvFilter] = useState<"All" | "InStock" | "OutStock" | "LowStock">("All"),
+    [invFilter, setInvFilter] = useState<"All" | "InStock" | "OutStock" | "LowStock" | "Inactive">("All"),
     [invCat, setInvCat] = useState<number>(-1),
     [indexBusy, setIndexBusy] = useState(false),
     [invAiIds, setInvAiIds] = useState<number[] | undefined>(),
@@ -3111,6 +3148,13 @@ export default function Merchant() {
     setRuleRounding(pr?.rounding || (loose(p) ? "exact" : "nearest_1"));
     setRuleBasis(pr?.costBasis || "latest");
     setSimCostDraft(p.costPrice ? String(p.costPrice / 100) : "");
+    setMrpUnlocked(false);
+    setNewMrpOpen(false);
+    setNewMrpVal(p.mrpPrice ? String(Math.round(p.mrpPrice / 100) + 5) : "");
+    setNewMrpSell(String(p.price / 100));
+    setNewMrpCost(p.costPrice !== undefined ? String(p.costPrice / 100) : "");
+    setNewMrpStock("0");
+    setNewMrpRetire(true);
     B(p);
   }
   const orders = s.orders.filter((o) =>
@@ -3793,6 +3837,13 @@ export default function Merchant() {
                   >
                     Out ({s.products.filter((p) => p.stock === 0).length})
                   </button>
+                  <button
+                    type="button"
+                    className={"pill-btn" + (invFilter === "Inactive" ? " active" : "")}
+                    onClick={() => setInvFilter("Inactive")}
+                  >
+                    Old MRP / Inactive ({s.products.filter((p) => !p.active).length})
+                  </button>
                   <select
                     aria-label="Filter inventory category"
                     style={{ minHeight: 34, padding: "4px 10px", fontSize: 13 }}
@@ -3889,7 +3940,9 @@ export default function Merchant() {
                         ? p.stock > 0
                         : invFilter === "LowStock"
                           ? low
-                          : p.stock === 0);
+                          : invFilter === "Inactive"
+                            ? !p.active
+                            : p.stock === 0);
                     const catOk = invCat < 0 || p.cat === invCat;
                     const qClean = q.trim();
                     const searchOk =
@@ -3921,6 +3974,7 @@ export default function Merchant() {
                         key={p.id}
                         className={
                           "row item inv-card" +
+                          (!p.active ? " item-inactive" : "") +
                           (p.stock === 0 ? " item-out" : low ? " item-low" : "")
                         }
                       >
@@ -3930,6 +3984,14 @@ export default function Merchant() {
                             <b>{p.name}</b>
                             {teLabel && (
                               <span className="te-pill">{teLabel}</span>
+                            )}
+                            {!p.active && (
+                              <span className="inv-badge out">
+                                {p.supersededById !== undefined ? "Old MRP · Inactive" : "Inactive"}
+                              </span>
+                            )}
+                            {p.active && p.supersedesProductId !== undefined && (
+                              <span className="inv-badge ok">New MRP</span>
                             )}
                             {p.pricingRule && p.pricingRule.mode !== "manual" && (
                               <span className="inv-badge blue-tint">
@@ -3946,7 +4008,11 @@ export default function Merchant() {
                           <small>
                             {money(p.price)} / {p.unit}
                             {p.mrpPrice ? " · MRP " + money(p.mrpPrice) : ""}
-                            {!p.active ? " · Hidden" : ""}
+                            {!p.active
+                              ? p.supersededById !== undefined
+                                ? ` · Replaced by #${p.supersededById}`
+                                : " · Hidden"
+                              : ""}
                             {p.barcode ? " · #" + p.barcode : ""}
                           </small>
                           {p.costPrice !== undefined && (
@@ -4315,10 +4381,187 @@ export default function Merchant() {
                     type="number"
                     min=".01"
                     step=".01"
+                    readOnly={product.id >= 0 && Boolean(product.mrpPrice) && !mrpUnlocked}
+                    className={
+                      product.id >= 0 && Boolean(product.mrpPrice) && !mrpUnlocked
+                        ? "input-locked"
+                        : ""
+                    }
                     value={mrpDraft}
                     onChange={(e) => setMrpDraft(e.target.value)}
                   />
                 </label>
+                {product.id >= 0 && (
+                  <div className="mrp-lock-row stack">
+                    <div className="row between wrap" style={{ gap: 8 }}>
+                      <small className="mrp-lock-status">
+                        {product.mrpPrice
+                          ? mrpUnlocked
+                            ? "MRP unlocked for typo fix — if packet MRP changed permanently, launch a new MRP SKU instead."
+                            : `MRP fixed at ${money(product.mrpPrice)}. Old MRP stays archived when launching a new MRP.`
+                          : "Set the packet MRP once, or launch a separate MRP SKU."}
+                      </small>
+                      <div className="row wrap" style={{ gap: 6 }}>
+                        {product.mrpPrice && (
+                          <button
+                            type="button"
+                            className="outline"
+                            style={{ minHeight: 34, padding: "4px 10px", fontSize: 12 }}
+                            onClick={() => setMrpUnlocked((v) => !v)}
+                          >
+                            {mrpUnlocked ? "Lock MRP" : "Fix typo"}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="outline blue-tint"
+                          style={{ minHeight: 34, padding: "4px 10px", fontSize: 12 }}
+                          onClick={() => {
+                            if (!newMrpOpen) {
+                              setNewMrpVal(
+                                product.mrpPrice
+                                  ? String(Math.round(product.mrpPrice / 100) + 5)
+                                  : "",
+                              );
+                              setNewMrpSell(String(priceDraft));
+                              setNewMrpCost(costDraft > 0 ? String(costDraft) : "");
+                              setNewMrpStock("0");
+                              setNewMrpRetire(true);
+                            }
+                            setNewMrpOpen((v) => !v);
+                          }}
+                        >
+                          {newMrpOpen ? "Close New MRP" : "Launch New MRP SKU"}
+                        </button>
+                      </div>
+                    </div>
+                    {product.supersededById !== undefined && (
+                      <small className="mrp-lineage-note">
+                        Superseded by newer MRP SKU #{product.supersededById}.
+                      </small>
+                    )}
+                    {product.supersedesProductId !== undefined && (
+                      <small className="mrp-lineage-note">
+                        New MRP product launched from previous SKU #{product.supersedesProductId}.
+                      </small>
+                    )}
+                    {newMrpOpen && (
+                      <div className="card stack rate-sim-box mrp-launch-box">
+                        <b>Launch New Printed MRP Product</b>
+                        <small>
+                          Creates a new active SKU at the updated MRP and moves{" "}
+                          {product.mrpPrice ? money(product.mrpPrice) : "this"} SKU to Old MRP /
+                          Inactive so old and new stock never mix.
+                        </small>
+                        <div className="rate-inputs-grid">
+                          <label>
+                            New Printed MRP (₹)
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              value={newMrpVal}
+                              onChange={(e) => setNewMrpVal(e.target.value)}
+                            />
+                          </label>
+                          <label>
+                            New Sell Price (₹)
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              value={newMrpSell}
+                              onChange={(e) => setNewMrpSell(e.target.value)}
+                            />
+                          </label>
+                          <label>
+                            New Dealer Cost (₹)
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              placeholder="Optional"
+                              value={newMrpCost}
+                              onChange={(e) => setNewMrpCost(e.target.value)}
+                            />
+                          </label>
+                          <label>
+                            Opening Stock ({loose(product) ? "grams" : "units"})
+                            <input
+                              type="number"
+                              min="0"
+                              step="1"
+                              value={newMrpStock}
+                              onChange={(e) => setNewMrpStock(e.target.value)}
+                            />
+                          </label>
+                        </div>
+                        <label className="row" style={{ gap: 8 }}>
+                          <input
+                            type="checkbox"
+                            checked={newMrpRetire}
+                            onChange={(e) => setNewMrpRetire(e.target.checked)}
+                          />
+                          <span>
+                            Make old {product.mrpPrice ? `${money(product.mrpPrice)} ` : ""}MRP
+                            product inactive
+                          </span>
+                        </label>
+                        <button
+                          type="button"
+                          className="primary"
+                          onClick={() => {
+                            const newMrpPaise = Math.round(Number(newMrpVal) * 100);
+                            const newSellPaise = Math.round(Number(newMrpSell) * 100);
+                            const newCostPaise = newMrpCost.trim()
+                              ? Math.round(Number(newMrpCost) * 100)
+                              : undefined;
+                            const openStock = Math.round(Number(newMrpStock) || 0);
+                            if (!Number.isFinite(newMrpPaise) || newMrpPaise <= 0) {
+                              notice("Enter a valid new MRP above ₹0.");
+                              return;
+                            }
+                            if (!Number.isFinite(newSellPaise) || newSellPaise <= 0) {
+                              notice("Enter a valid selling price above ₹0.");
+                              return;
+                            }
+                            if (newSellPaise > newMrpPaise) {
+                              notice("New selling price cannot exceed the new MRP.");
+                              return;
+                            }
+                            if (newCostPaise !== undefined && newCostPaise < 0) {
+                              notice("Dealer cost cannot be negative.");
+                              return;
+                            }
+                            if (openStock < 0) {
+                              notice("Opening stock cannot be negative.");
+                              return;
+                            }
+                            act(
+                              {
+                                op: "launch_mrp_variant",
+                                oldProductId: product.id,
+                                mrpPrice: newMrpPaise,
+                                price: newSellPaise,
+                                ...(newCostPaise !== undefined ? { costPrice: newCostPaise } : {}),
+                                stock: openStock,
+                                deactivateOld: newMrpRetire,
+                              },
+                              () => {
+                                B(undefined);
+                                notice(
+                                  `Launched ₹${(newMrpPaise / 100).toFixed(2).replace(/\.00$/, "")} MRP SKU${newMrpRetire ? " · old MRP moved to Inactive" : ""}`,
+                                );
+                              },
+                            );
+                          }}
+                        >
+                          Retire Old MRP &amp; Launch New Product
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="card stack rate-sim-box">
                   <b>Auto-Pricing Rule &amp; Daily Rate Simulator</b>
                   <div className="rate-inputs-grid">
