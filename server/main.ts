@@ -51,6 +51,8 @@ import {
 } from "./payments";
 import {
   runCatalogIndexAgent,
+  runCustomerMealAgent,
+  runCustomerReorderAgent,
   runExpiryClearanceAgent,
   runMerchantRestockAgent,
   runPricingCopilotAgent,
@@ -861,6 +863,70 @@ class Api {
       products: store.doc.products,
       batches,
       orders: store.doc.orders,
+      storeName: store.name,
+    });
+  }
+
+  @Post("ai/customer-meal") async aiCustomerMeal(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    limit((req.ip || "local") + "ai", 30);
+    const id = await identity(req);
+    const store = await resolveTargetStore(
+      req,
+      body?.store,
+      id.user,
+      id.staff ? id.storeId : undefined,
+    );
+    const availableProducts = store.doc.products
+      .filter((p) => p.active)
+      .map((p) => ({
+        ...p,
+        costPrice: undefined,
+        mrpHistory: undefined,
+        pricingRule: undefined,
+        priceHistory: undefined,
+        stock: Math.max(0, p.stock - held(store.doc, p.id)),
+      }));
+    return runCustomerMealAgent({
+      promptText: typeof body?.prompt === "string" ? body.prompt : "",
+      budgetInr: body?.budgetInr !== undefined ? Number(body.budgetInr) : undefined,
+      products: availableProducts,
+      storeName: store.name,
+    });
+  }
+
+  @Post("ai/customer-reorder") async aiCustomerReorder(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    limit((req.ip || "local") + "ai", 30);
+    const id = await identity(req);
+    const store = await resolveTargetStore(
+      req,
+      body?.store,
+      id.user,
+      id.staff ? id.storeId : undefined,
+    );
+    const profile = id.user
+      ? await getCustomerProfile(db, id.user.phone)
+      : undefined;
+    const availableProducts = store.doc.products
+      .filter((p) => p.active)
+      .map((p) => ({
+        ...p,
+        costPrice: undefined,
+        mrpHistory: undefined,
+        pricingRule: undefined,
+        priceHistory: undefined,
+        stock: Math.max(0, p.stock - held(store.doc, p.id)),
+      }));
+    return runCustomerReorderAgent({
+      customerPhone: id.user?.phone,
+      favouriteIds: profile?.favouritesByStore?.[store.id] || [],
+      orders: id.user ? store.doc.orders : [],
+      products: availableProducts,
       storeName: store.name,
     });
   }

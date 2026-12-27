@@ -20,6 +20,10 @@ import {
   LifeBuoy,
   Headset,
   LogOut,
+  Mic,
+  Repeat,
+  Sparkles,
+  Utensils,
 } from "lucide-react";
 import {
   Auth,
@@ -130,6 +134,212 @@ export default function Shop() {
     productIds: number[];
     explanation: string;
   }>();
+  const [aiSearchBusy, setAiSearchBusy] = useState(false);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [aiSearchBasket, setAiSearchBasket] = useState<{
+    query: string;
+    engine: string;
+    reply: string;
+    items: { id: number; name: string; unit: string; qty: number; price: number }[];
+  }>();
+  const [aiTab, setAiTab] = useState<"meal" | "reorder">("meal");
+  const [mealPrompt, setMealPrompt] = useState("Sambar & Dal Tadka");
+  const [mealBudgetInr, setMealBudgetInr] = useState("");
+  const [mealBusy, setMealBusy] = useState(false);
+  const [mealResult, setMealResult] = useState<{
+    engine: string;
+    title: string;
+    summary: string;
+    totalPaise: number;
+    totalSavingsPaise: number;
+    items: {
+      id: number;
+      name: string;
+      nameTe?: string;
+      unit: string;
+      qty: number;
+      price: number;
+      lineTotal: number;
+      mrpSavings: number;
+    }[];
+  }>();
+  const [reorderBusy, setReorderBusy] = useState(false);
+  const [reorderResult, setReorderResult] = useState<{
+    engine: string;
+    summary: string;
+    usualItems: {
+      id: number;
+      name: string;
+      nameTe?: string;
+      unit: string;
+      qty: number;
+      price: number;
+      lineTotal: number;
+      mrpSavings: number;
+    }[];
+    dealsBelowMrp: {
+      id: number;
+      name: string;
+      nameTe?: string;
+      unit: string;
+      qty: number;
+      price: number;
+      lineTotal: number;
+      mrpSavings: number;
+    }[];
+  }>();
+
+  async function triggerCustomerAiSearch(rawQuery: string) {
+    const clean = rawQuery.trim();
+    if (!clean) {
+      setAiTab("meal");
+      V("AI Helpers");
+      void runMealAgent("Sambar & Dal Tadka");
+      return;
+    }
+    setAiSearchBusy(true);
+    scrollTo(0, 0);
+    try {
+      const [searchRes, assistRes] = await Promise.all([
+        fetch("/api/ai/smart-search", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-neki": "customer" },
+          body: JSON.stringify({ query: clean, store: s.store?.id }),
+        }),
+        clean.split(/\s+/).length >= 2 || /\d/.test(clean)
+          ? fetch("/api/ai/shop-assistant", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "x-neki": "customer" },
+              body: JSON.stringify({ message: clean, store: s.store?.id }),
+            })
+          : Promise.resolve(undefined),
+      ]);
+      if (searchRes.ok) {
+        const sData = await searchRes.json();
+        if (Array.isArray(sData.productIds)) {
+          setAiSearch({
+            query: clean,
+            productIds: sData.productIds,
+            explanation: String(sData.explanation || ""),
+          });
+        }
+      }
+      if (assistRes && assistRes.ok) {
+        const aData = await assistRes.json();
+        if (Array.isArray(aData.items) && aData.items.length > 0) {
+          setAiSearchBasket({
+            query: clean,
+            engine: String(aData.engine || "AI Search Basket"),
+            reply: String(aData.reply || ""),
+            items: aData.items,
+          });
+        } else {
+          setAiSearchBasket(undefined);
+        }
+      } else {
+        setAiSearchBasket(undefined);
+      }
+    } catch {
+      notice("Could not run AI search right now", true);
+    } finally {
+      setAiSearchBusy(false);
+    }
+  }
+
+  function startVoiceSearch() {
+    const SpeechRec =
+      (window as any).SpeechRecognition ||
+      (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      notice("Voice input works in Chrome/Android; type English or తెలుగు or click ✨ AI.", true);
+      return;
+    }
+    try {
+      const rec = new SpeechRec();
+      rec.lang = te ? "te-IN" : "en-IN";
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      setVoiceBusy(true);
+      rec.onresult = (ev: any) => {
+        const spoken = String(ev?.results?.[0]?.[0]?.transcript || "").trim();
+        setVoiceBusy(false);
+        if (spoken) {
+          Q(spoken);
+          C(-1);
+          void triggerCustomerAiSearch(spoken);
+        }
+      };
+      rec.onerror = () => {
+        setVoiceBusy(false);
+        notice("Voice capture cancelled or mic permission blocked", true);
+      };
+      rec.onend = () => setVoiceBusy(false);
+      rec.start();
+    } catch {
+      setVoiceBusy(false);
+    }
+  }
+
+  async function runMealAgent(promptOverride?: string, budgetOverride?: string) {
+    const txt = (promptOverride ?? mealPrompt).trim();
+    const bStr = (budgetOverride ?? mealBudgetInr).trim();
+    const budgetInr = bStr ? Number(bStr) : undefined;
+    setMealBusy(true);
+    try {
+      const res = await fetch("/api/ai/customer-meal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-neki": "customer" },
+        body: JSON.stringify({
+          store: s.store?.id,
+          prompt: txt,
+          ...(budgetInr && Number.isFinite(budgetInr) ? { budgetInr } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Meal planner failed");
+      setMealResult(data);
+    } catch (e: any) {
+      notice(e?.message || "Could not build AI combo", true);
+    } finally {
+      setMealBusy(false);
+    }
+  }
+
+  async function runReorderAgent() {
+    setReorderBusy(true);
+    try {
+      const res = await fetch("/api/ai/customer-reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-neki": "customer" },
+        body: JSON.stringify({ store: s.store?.id }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Reorder advisor failed");
+      setReorderResult(data);
+    } catch (e: any) {
+      notice(e?.message || "Could not load smart reorder", true);
+    } finally {
+      setReorderBusy(false);
+    }
+  }
+
+  function addAgentItemsToBasket(
+    items: { id: number; qty: number; name: string }[],
+    openBasketAfter = false,
+  ) {
+    if (!items.length) return;
+    B((prev) => {
+      const next = { ...prev };
+      for (const it of items) {
+        const p = products.find((x) => x.id === it.id);
+        if (!p || p.stock <= 0) continue;
+        next[it.id] = Math.min(p.stock, (next[it.id] || 0) + it.qty);
+      }
+      return next;
+    });
+    notice(`Added ${items.length} item(s) to your basket`);
+    if (openBasketAfter) V("My basket");
+  }
   const localScoredHits = products
     .filter((p) => {
       if (cat >= 0 && cat !== p.cat) return false;
@@ -580,12 +790,42 @@ export default function Shop() {
                   : "Search rice, pindi, aavalu, menthulu, bellam…"
               }
               aria-label="Search groceries"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && q.trim()) {
+                  e.preventDefault();
+                  void triggerCustomerAiSearch(q);
+                }
+              }}
               onChange={(e) => {
                 Q(e.target.value);
                 C(-1);
+                if (!e.target.value.trim()) setAiSearchBasket(undefined);
                 scrollTo(0, 0);
               }}
             />
+            <button
+              type="button"
+              className={"search-mic-btn" + (voiceBusy ? " busy" : "")}
+              aria-label="Voice search in Telugu or English"
+              title={te ? "తెలుగు / English లో మాట్లాడండి" : "Speak in Telugu or English"}
+              onClick={startVoiceSearch}
+            >
+              <Mic size={15} />
+            </button>
+            <button
+              type="button"
+              className="search-ai-btn"
+              disabled={aiSearchBusy}
+              title={
+                q.trim()
+                  ? "Run AI Telugu/English search & basket match"
+                  : "Open AI Dish, Budget & Reorder Helpers"
+              }
+              onClick={() => void triggerCustomerAiSearch(q)}
+            >
+              <Sparkles size={13} />
+              <span>{aiSearchBusy ? "..." : "AI"}</span>
+            </button>
           </div>
           <div className="nav-actions">
             <button
@@ -730,6 +970,40 @@ export default function Shop() {
                   {saved.length ? "(" + saved.length + ")" : ""}
                 </button>
               </div>
+              <div className="shop-ai-strip">
+                <button
+                  type="button"
+                  className="shop-ai-pill"
+                  onClick={() => {
+                    setAiTab("meal");
+                    V("AI Helpers");
+                    if (!mealResult) void runMealAgent();
+                  }}
+                >
+                  <Utensils size={14} />
+                  <span>{te ? "AI వంట / బడ్జెట్ కాంబో" : "AI Recipe & Budget Combo"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="shop-ai-pill"
+                  onClick={() => {
+                    setAiTab("reorder");
+                    V("AI Helpers");
+                    void runReorderAgent();
+                  }}
+                >
+                  <Repeat size={14} />
+                  <span>{te ? "AI స్మార్ట్ రీఆర్డర్ & ఆఫర్లు" : "Smart Reorder & MRP Deals"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="shop-ai-pill"
+                  onClick={startVoiceSearch}
+                >
+                  <Mic size={14} />
+                  <span>{voiceBusy ? "Listening..." : te ? "మాట్లాడి కొనండి" : "Voice Shop (EN/తెలుగు)"}</span>
+                </button>
+              </div>
             </section>
             <section id="categories">
               <div className="row between heading">
@@ -785,8 +1059,32 @@ export default function Shop() {
           </div>
           {q.trim() && aiSearch?.query === q.trim() && aiSearch.explanation && (
             <small className="workflow-help" style={{ marginTop: 0 }}>
-              {aiSearch.explanation}
+              <b>AI Search:</b> {aiSearch.explanation}
             </small>
+          )}
+          {q.trim() && aiSearchBasket && aiSearchBasket.query === q.trim() && (
+            <aside className="card stack rate-sim-box" style={{ padding: "12px 14px", marginBottom: 12 }}>
+              <div className="row between wrap">
+                <div>
+                  <b>{aiSearchBasket.engine}</b>
+                  <small> · {aiSearchBasket.reply}</small>
+                </div>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => addAgentItemsToBasket(aiSearchBasket.items, true)}
+                >
+                  Add {aiSearchBasket.items.length} matched to basket
+                </button>
+              </div>
+              <div className="row wrap" style={{ gap: 6 }}>
+                {aiSearchBasket.items.map((it) => (
+                  <span key={it.id} className="inv-badge ok">
+                    {it.name} ({it.unit === "kg" ? `${it.qty}g` : `×${it.qty}`})
+                  </span>
+                ))}
+              </div>
+            </aside>
           )}
           <div className="grid">{hits.map(product)}</div>
           {!hits.length && (
@@ -891,6 +1189,203 @@ export default function Shop() {
             <Auth />
           ) : panel === "Switch store" ? (
             <StoreDiscovery close={closed} />
+          ) : panel === "AI Helpers" ? (
+            <div className="stack">
+              <div className="auth-segmented" role="tablist" aria-label="Customer AI tools">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={aiTab === "meal"}
+                  className={"auth-seg-btn " + (aiTab === "meal" ? "active" : "")}
+                  onClick={() => {
+                    setAiTab("meal");
+                    if (!mealResult) void runMealAgent();
+                  }}
+                >
+                  <Utensils size={14} />
+                  <span>Dish &amp; Budget Planner</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={aiTab === "reorder"}
+                  className={"auth-seg-btn " + (aiTab === "reorder" ? "active" : "")}
+                  onClick={() => {
+                    setAiTab("reorder");
+                    if (!reorderResult) void runReorderAgent();
+                  }}
+                >
+                  <Repeat size={14} />
+                  <span>Reorder &amp; Deals</span>
+                </button>
+              </div>
+              {aiTab === "meal" ? (
+                <div className="stack">
+                  <small>
+                    Pick a dish, festival, or weekly budget — AI matches live in-stock items from {storeName}.
+                  </small>
+                  <div className="row wrap" style={{ gap: 6 }}>
+                    {[
+                      "Sambar & Dal Tadka",
+                      "Biryani & Pulao",
+                      "Breakfast & Flour",
+                      "Festival & Sweet",
+                      "Evening Chai & Snacks",
+                    ].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        className={"pill-btn" + (mealPrompt === preset ? " active" : "")}
+                        onClick={() => {
+                          setMealPrompt(preset);
+                          void runMealAgent(preset);
+                        }}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="rate-filter-bar">
+                    <input
+                      type="text"
+                      placeholder="Dish, recipe, or Telugu request..."
+                      value={mealPrompt}
+                      onChange={(e) => setMealPrompt(e.target.value)}
+                    />
+                    <input
+                      type="number"
+                      min="50"
+                      step="10"
+                      placeholder="Max ₹ budget (optional)"
+                      value={mealBudgetInr}
+                      onChange={(e) => setMealBudgetInr(e.target.value)}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={mealBusy}
+                    onClick={() => void runMealAgent()}
+                  >
+                    <Sparkles size={15} />
+                    <span>{mealBusy ? "Planning basket..." : "Build AI Combo Basket"}</span>
+                  </button>
+                  {mealResult && (
+                    <div className="card stack rate-sim-box">
+                      <div className="row between wrap">
+                        <div>
+                          <b>{mealResult.title}</b>
+                          <small>
+                            {mealResult.engine} · {mealResult.summary}
+                          </small>
+                        </div>
+                        {mealResult.totalSavingsPaise > 0 && (
+                          <span className="inv-badge ok">
+                            Save {money(mealResult.totalSavingsPaise)} vs MRP
+                          </span>
+                        )}
+                      </div>
+                      <div className="stack" style={{ gap: 6 }}>
+                        {mealResult.items.map((it) => (
+                          <div key={it.id} className="row between wrap restock-row">
+                            <span>
+                              <b>{it.name}</b>{" "}
+                              {it.nameTe && <span className="te-pill">{it.nameTe}</span>}{" "}
+                              <small>
+                                ({it.unit === "kg" ? `${it.qty} g` : `${it.qty} × ${it.unit}`})
+                              </small>
+                            </span>
+                            <b>{money(it.lineTotal)}</b>
+                          </div>
+                        ))}
+                      </div>
+                      {mealResult.items.length > 0 && (
+                        <button
+                          type="button"
+                          className="primary"
+                          onClick={() => addAgentItemsToBasket(mealResult.items, true)}
+                        >
+                          Add Combo to Basket · {money(mealResult.totalPaise)}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="stack">
+                  <div className="row between wrap">
+                    <small>
+                      {reorderResult
+                        ? reorderResult.summary
+                        : "Checks your repeat essentials and live items priced below MRP."}
+                    </small>
+                    <button
+                      type="button"
+                      className="outline blue-tint"
+                      disabled={reorderBusy}
+                      onClick={() => void runReorderAgent()}
+                    >
+                      <Sparkles size={14} />
+                      <span>{reorderBusy ? "Checking..." : "Refresh"}</span>
+                    </button>
+                  </div>
+                  {reorderResult && reorderResult.usualItems.length > 0 && (
+                    <div className="card stack">
+                      <div className="row between wrap">
+                        <b>Your Usual Staples</b>
+                        <button
+                          type="button"
+                          className="primary"
+                          onClick={() => addAgentItemsToBasket(reorderResult.usualItems, true)}
+                        >
+                          Refill All ({reorderResult.usualItems.length})
+                        </button>
+                      </div>
+                      {reorderResult.usualItems.map((it) => (
+                        <div key={it.id} className="row between wrap restock-row">
+                          <span>
+                            <b>{it.name}</b>{" "}
+                            {it.nameTe && <span className="te-pill">{it.nameTe}</span>} ·{" "}
+                            {money(it.lineTotal)}
+                          </span>
+                          <button
+                            type="button"
+                            className="outline enter-btn"
+                            onClick={() => addAgentItemsToBasket([it])}
+                          >
+                            + Add
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {reorderResult && reorderResult.dealsBelowMrp.length > 0 && (
+                    <div className="card stack">
+                      <b>Today&apos;s Below-MRP Deals</b>
+                      {reorderResult.dealsBelowMrp.map((it) => (
+                        <div key={it.id} className="row between wrap restock-row">
+                          <div>
+                            <b>{it.name}</b>{" "}
+                            {it.nameTe && <span className="te-pill">{it.nameTe}</span>}
+                            <small>
+                              {money(it.lineTotal)}
+                              {it.mrpSavings > 0 && ` · Save ${money(it.mrpSavings)} vs MRP`}
+                            </small>
+                          </div>
+                          <button
+                            type="button"
+                            className="outline enter-btn"
+                            onClick={() => addAgentItemsToBasket([it])}
+                          >
+                            + Add
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           ) : panel === "Support" ? (
             <SupportPanel />
           ) : panel === "Store details" ? (

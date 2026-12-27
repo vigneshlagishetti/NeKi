@@ -50,6 +50,8 @@ import {
 } from "../build/server/payments.js";
 import {
   runCatalogIndexAgent,
+  runCustomerMealAgent,
+  runCustomerReorderAgent,
   runExpiryClearanceAgent,
   runMerchantRestockAgent,
   runPricingCopilotAgent,
@@ -2244,4 +2246,41 @@ test("Agents 1-3: Smart Substitution, List-to-Quote Copilot, and Expiry Clearanc
   assert.equal(oilDeal.urgency, "Critical");
   assert.ok(oilDeal.proposedPrice < expOil.price);
   assert.ok(oilDeal.proposedPrice >= expOil.costPrice);
+
+  // Customer AI agents: Dish/Budget planner + Smart Reorder & MRP deals
+  const mealRes = await runCustomerMealAgent({
+    promptText: "Biryani & Pulao",
+    budgetInr: 500,
+    products: stockSeed(),
+    storeName: "Pooja Kiranam",
+  });
+  assert.ok(mealRes.items.length >= 2);
+  assert.ok(mealRes.totalPaise <= 50000);
+
+  const productsMrp = stockSeed();
+  productsMrp[2].mrpPrice = productsMrp[2].price + 1500;
+  const reorderRes = await runCustomerReorderAgent({
+    customerPhone: "9000000011",
+    favouriteIds: [productsMrp[0].id],
+    orders: [
+      {
+        id: "PK1001",
+        user: { phone: "9000000011", name: "Aruna" },
+        lines: [{ ...productsMrp[2], qty: 1 }],
+        total: productsMrp[2].price,
+        paid: productsMrp[2].price,
+        method: "Counter",
+        bag: "Own",
+        slot: now,
+        status: "Collected",
+        history: [],
+        created: now - 86400000,
+        version: 1,
+      },
+    ],
+    products: productsMrp,
+    storeName: "Pooja Kiranam",
+  });
+  assert.ok(reorderRes.usualItems.length >= 2);
+  assert.ok(reorderRes.dealsBelowMrp.some((d) => d.id === productsMrp[2].id && d.mrpSavings >= 1500));
 });

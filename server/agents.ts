@@ -1741,3 +1741,345 @@ export async function runExpiryClearanceAgent(params: {
     deals: topDeals,
   };
 }
+
+export type CustomerMealItem = {
+  id: number;
+  name: string;
+  nameTe?: string;
+  unit: string;
+  qty: number;
+  price: number;
+  lineTotal: number;
+  mrpSavings: number;
+};
+
+export type CustomerMealResult = {
+  engine: string;
+  title: string;
+  summary: string;
+  totalPaise: number;
+  totalSavingsPaise: number;
+  items: CustomerMealItem[];
+};
+
+const RECIPE_PRESETS: {
+  match: RegExp;
+  title: string;
+  keywords: { q: string; qtyKg?: number; qtyPack?: number }[];
+}[] = [
+  {
+    match: /\b(biryani|pulao|pulav|rice meal)\b/i,
+    title: "Biryani & Pulao Spice Combo",
+    keywords: [
+      { q: "basmati", qtyKg: 1000 },
+      { q: "sunflower oil", qtyPack: 1 },
+      { q: "garam masala", qtyPack: 1 },
+      { q: "cumin", qtyKg: 250 },
+      { q: "turmeric", qtyPack: 1 },
+    ],
+  },
+  {
+    match: /\b(sambar|dal|pappu|rasam|curry|lunch)\b/i,
+    title: "South Indian Dal & Tadka Pack",
+    keywords: [
+      { q: "toor dal", qtyKg: 1000 },
+      { q: "mustard", qtyKg: 250 },
+      { q: "cumin", qtyKg: 250 },
+      { q: "fenugreek", qtyKg: 250 },
+      { q: "turmeric", qtyPack: 1 },
+      { q: "sunflower oil", qtyPack: 1 },
+    ],
+  },
+  {
+    match: /\b(roti|chapati|atta|pindi|breakfast|dosa|idli|ragi)\b/i,
+    title: "Healthy Breakfast & Flour Pack",
+    keywords: [
+      { q: "whole wheat atta", qtyPack: 1 },
+      { q: "rice flour", qtyPack: 1 },
+      { q: "ragi flour", qtyPack: 1 },
+      { q: "milk", qtyPack: 2 },
+      { q: "jaggery", qtyKg: 500 },
+    ],
+  },
+  {
+    match: /\b(sweet|payasam|ugadi|pooja|festival|pongal)\b|పాయసం|పండుగ|బెల్లం/i,
+    title: "Festival & Sweet Essentials",
+    keywords: [
+      { q: "jaggery", qtyKg: 500 },
+      { q: "basmati", qtyKg: 1000 },
+      { q: "milk", qtyPack: 2 },
+      { q: "milk", qtyPack: 1 },
+      { q: "sugar", qtyKg: 1000 },
+    ],
+  },
+  {
+    match: /\b(tea|chai|snacks|evening|tiffin|coffee)\b/i,
+    title: "Evening Chai & Snacks Box",
+    keywords: [
+      { q: "milk", qtyPack: 2 },
+      { q: "sugar", qtyKg: 1000 },
+      { q: "potato chips", qtyPack: 2 },
+      { q: "biscuits", qtyPack: 2 },
+    ],
+  },
+];
+
+/**
+ * Matches a customer's dish, festival, or budget request to real in-stock items.
+ */
+export async function runCustomerMealAgent(params: {
+  promptText: string;
+  budgetInr?: number;
+  products: Product[];
+  storeName: string;
+}): Promise<CustomerMealResult> {
+  const promptText = String(params.promptText || "").trim().slice(0, 400);
+  const inStock = params.products.filter((p) => p.active && p.stock > 0);
+  const budgetPaise =
+    params.budgetInr && Number.isFinite(params.budgetInr) && params.budgetInr >= 50
+      ? Math.round(params.budgetInr * 100)
+      : undefined;
+
+  const finalizeItems = (
+    rawList: { id: number; qty: number }[],
+    title: string,
+    summary: string,
+    engine: string,
+  ): CustomerMealResult => {
+    const dedup = new Map<number, number>();
+    for (const r of rawList) {
+      const p = inStock.find((x) => x.id === Number(r.id));
+      if (!p) continue;
+      const q = Math.min(
+        p.stock,
+        Math.max(loose(p) ? 250 : 1, Math.round(Number(r.qty) || 0)),
+      );
+      if (q > 0 && !dedup.has(p.id)) dedup.set(p.id, q);
+    }
+    const items: CustomerMealItem[] = [];
+    let totalPaise = 0;
+    let totalSavingsPaise = 0;
+    for (const [id, qty] of dedup.entries()) {
+      const p = inStock.find((x) => x.id === id)!;
+      const lt = cost(p, qty);
+      if (budgetPaise && totalPaise + lt > budgetPaise && items.length > 0) {
+        continue;
+      }
+      const mrpTotal = p.mrpPrice ? cost({ ...p, price: p.mrpPrice }, qty) : lt;
+      const sav = Math.max(0, mrpTotal - lt);
+      const te = productTeluguLabel(p);
+      items.push({
+        id: p.id,
+        name: p.name,
+        ...(te ? { nameTe: te } : {}),
+        unit: p.unit,
+        qty,
+        price: p.price,
+        lineTotal: lt,
+        mrpSavings: sav,
+      });
+      totalPaise += lt;
+      totalSavingsPaise += sav;
+    }
+    return {
+      engine,
+      title,
+      summary,
+      totalPaise,
+      totalSavingsPaise,
+      items,
+    };
+  };
+
+  const ai = getClient();
+  if (ai && inStock.length > 0 && promptText) {
+    try {
+      const catalog = inStock.map((p) => ({
+        id: p.id,
+        name: p.name,
+        nameTe: productTeluguLabel(p) || "",
+        unit: p.unit,
+        looseKg: loose(p),
+        stock: p.stock,
+        priceRs: Number((p.price / 100).toFixed(2)),
+        aliases: p.aliases,
+      }));
+      const prompt = [
+        `You are an AI Kitchen & Kirana Meal Planner for "${params.storeName}".`,
+        `Shopper asked: ${JSON.stringify(promptText)}${budgetPaise ? ` (Target budget <= ₹${(budgetPaise / 100).toFixed(0)})` : ""}.`,
+        `Pick the essential in-stock ingredients from Catalog.`,
+        `- If looseKg=true, qty MUST be integer grams (250, 500, 1000) <= stock.`,
+        `- If looseKg=false, qty MUST be whole packs >= 1 <= stock.`,
+        `Catalog: ${JSON.stringify(catalog)}`,
+      ].join("\n");
+
+      const interaction = await ai.interactions.create({
+        model: AGENT_MODEL,
+        input: prompt,
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              summary: { type: "string" },
+              items: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    id: { type: "integer" },
+                    qty: { type: "integer" },
+                  },
+                  required: ["id", "qty"],
+                },
+              },
+            },
+            required: ["title", "summary", "items"],
+          },
+        },
+      });
+      const raw = interaction.output_text;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed.items) && parsed.items.length > 0) {
+          return finalizeItems(
+            parsed.items,
+            String(parsed.title || "AI Curated Combo").slice(0, 70),
+            String(parsed.summary || "Ready-to-pack ingredients in stock.").slice(0, 180),
+            "Gemini Dish & Budget Planner",
+          );
+        }
+      }
+    } catch {
+      // Deterministic meal planner fallback
+    }
+  }
+
+  const preset = RECIPE_PRESETS.find((r) => r.match.test(promptText));
+  const picked: { id: number; qty: number }[] = [];
+  if (preset) {
+    for (const kw of preset.keywords) {
+      const match = inStock
+        .map((p) => ({ p, score: scoreProductSearch(kw.q, p) }))
+        .filter((x) => x.score >= 34)
+        .sort((a, b) => b.score - a.score)[0]?.p;
+      if (match) {
+        picked.push({
+          id: match.id,
+          qty: loose(match) ? kw.qtyKg || 500 : kw.qtyPack || 1,
+        });
+      }
+    }
+  } else if (promptText) {
+    const tokens = promptText.split(/[\s,;+]+/).filter((t) => t.length >= 2);
+    for (const tok of tokens) {
+      const match = inStock
+        .map((p) => ({ p, score: scoreProductSearch(tok, p) }))
+        .filter((x) => x.score >= 34)
+        .sort((a, b) => b.score - a.score)[0]?.p;
+      if (match) {
+        picked.push({ id: match.id, qty: loose(match) ? 500 : 1 });
+      }
+    }
+  }
+  if (!picked.length) {
+    // Monthly essentials starter basket fallback
+    for (const p of inStock.slice(0, 6)) {
+      picked.push({ id: p.id, qty: loose(p) ? 500 : 1 });
+    }
+  }
+  const title = preset?.title || (promptText ? `Smart Pick: ${promptText.slice(0, 40)}` : "Monthly Kiranam Essentials");
+  return finalizeItems(
+    picked,
+    title,
+    `Built from ${params.storeName} in-stock essentials${budgetPaise ? ` under ₹${Math.round(budgetPaise / 100)}` : ""}.`,
+    "Smart Dish & Budget Combo Planner",
+  );
+}
+
+export type CustomerReorderResult = {
+  engine: string;
+  summary: string;
+  usualItems: CustomerMealItem[];
+  dealsBelowMrp: CustomerMealItem[];
+};
+
+/**
+ * Recommends usual reorders from customer's order history/favourites plus live below-MRP deals.
+ */
+export async function runCustomerReorderAgent(params: {
+  customerPhone?: string;
+  favouriteIds?: number[];
+  orders: Order[];
+  products: Product[];
+  storeName: string;
+}): Promise<CustomerReorderResult> {
+  const inStock = params.products.filter((p) => p.active && p.stock > 0);
+  const byId = new Map(inStock.map((p) => [p.id, p]));
+
+  const freq = new Map<number, { count: number; lastQty: number }>();
+  if (params.customerPhone) {
+    for (const o of params.orders) {
+      if (o.user?.phone !== params.customerPhone || o.status === "Cancelled") continue;
+      for (const l of o.lines) {
+        const cur = freq.get(l.id) || { count: 0, lastQty: l.qty };
+        freq.set(l.id, { count: cur.count + 1, lastQty: l.qty });
+      }
+    }
+  }
+  for (const favId of params.favouriteIds || []) {
+    const p = byId.get(favId);
+    if (p && !freq.has(favId)) {
+      freq.set(favId, { count: 1, lastQty: loose(p) ? 500 : 1 });
+    }
+  }
+
+  const toItem = (p: Product, rawQty: number): CustomerMealItem => {
+    const qty = Math.min(p.stock, Math.max(loose(p) ? 250 : 1, rawQty));
+    const lt = cost(p, qty);
+    const mrpTotal = p.mrpPrice ? cost({ ...p, price: p.mrpPrice }, qty) : lt;
+    const te = productTeluguLabel(p);
+    return {
+      id: p.id,
+      name: p.name,
+      ...(te ? { nameTe: te } : {}),
+      unit: p.unit,
+      qty,
+      price: p.price,
+      lineTotal: lt,
+      mrpSavings: Math.max(0, mrpTotal - lt),
+    };
+  };
+
+  const usualItems = [...freq.entries()]
+    .filter(([id]) => byId.has(id))
+    .sort((a, b) => b[1].count - a[1].count)
+    .slice(0, 6)
+    .map(([id, info]) => toItem(byId.get(id)!, info.lastQty));
+
+  const dealsBelowMrp = inStock
+    .filter((p) => p.mrpPrice && p.mrpPrice > p.price)
+    .sort(
+      (a, b) =>
+        ((b.mrpPrice! - b.price) / b.mrpPrice!) -
+        ((a.mrpPrice! - a.price) / a.mrpPrice!),
+    )
+    .slice(0, 6)
+    .map((p) => toItem(p, loose(p) ? 1000 : 1));
+
+  const summary = usualItems.length
+    ? `Found ${usualItems.length} favourite/repeat item(s) + ${dealsBelowMrp.length} live deal(s) below MRP.`
+    : dealsBelowMrp.length
+      ? `${dealsBelowMrp.length} everyday item(s) currently below packet MRP at ${params.storeName}.`
+      : `Browse fresh daily staples at ${params.storeName}.`;
+
+  return {
+    engine: "Smart Reorder & Savings Advisor",
+    summary,
+    usualItems,
+    dealsBelowMrp,
+  };
+}
