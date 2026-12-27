@@ -1427,6 +1427,10 @@ dialog {
   overflow-x: hidden;
   overscroll-behavior: contain;
 }
+
+dialog:has(.rate-desk-modal) {
+  width: min(900px, 96vw);
+}
 dialog::backdrop {
   background: #0a251e70;
 }
@@ -1442,20 +1446,20 @@ dialog::backdrop {
 .top {
   position: sticky;
   top: 0;
-  background: #ffffffeb;
-  backdrop-filter: blur(8px);
+  background: #ffffff;
   border-bottom: 1px solid var(--edge);
-  z-index: 2;
-  padding: 16px 0;
-  margin-bottom: 14px;
+  z-index: 4;
+  padding: 16px 0 12px;
+  margin-bottom: 12px;
 }
 .modal-sticky-cta {
   position: sticky;
   bottom: 0;
-  background: linear-gradient(180deg, #ffffff00, #ffffff 22%);
-  padding: 12px 0 4px;
-  margin-top: 4px;
-  z-index: 2;
+  background: #ffffff;
+  border-top: 1px solid var(--edge);
+  padding: 12px 0 6px;
+  margin-top: 8px;
+  z-index: 3;
 }
 .modal-sticky-cta .primary {
   width: 100%;
@@ -2928,8 +2932,17 @@ video {
   width: min(100%, 400px);
   margin: 65px auto;
 }
-.merchant .card {
+.merchant .login-portal-card {
   max-width: 560px;
+}
+
+.merchant .card {
+  transition: transform 0.16s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.merchant .card:hover {
+  border-color: #c2d4ca;
+  box-shadow: 0 12px 28px -16px rgba(10, 45, 32, 0.22);
 }
 .merchant .card .primary {
   min-height: 42px;
@@ -4416,6 +4429,13 @@ body:has(.shop-dock):not(:has(dialog[open])) #notice {
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
+  transition: transform 0.14s ease, background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.pill-btn:hover:not(.active) {
+  background: #f1f7f4;
+  border-color: #9dc7b5;
+  transform: translateY(-1px);
 }
 
 .pill-btn.active {
@@ -4445,4 +4465,716 @@ body:has(.shop-dock):not(:has(dialog[open])) #notice {
   font-size: 11.5px;
   border-color: #0e6b4a;
   color: #0e6b4a;
+}
+
+.mrp-compare {
+  display: block;
+  font-size: 11.5px;
+  color: #6b7280;
+}
+
+.mrp-save {
+  color: #0e6b4a;
+  font-weight: 700;
+}
+
+.rate-sim-box {
+  background: #f7fbf8;
+  border-color: #cfe3d7;
+}
+
+.rate-guide-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.rate-step-chip {
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #166534;
+}
+
+.rate-preset-bar {
+  background: #f8fafc;
+  border: 1px solid #dce6f2;
+  border-radius: 14px;
+  padding: 10px 14px;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.rate-preset-bar[open] {
+  background: #f4f8ff;
+  border-color: #c2d7fa;
+}
+
+.rate-preset-bar summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.rate-preset-bar summary::-webkit-details-marker {
+  display: none;
+}
+
+.rate-bulk-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.rate-sheet-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  max-height: min(46vh, 420px);
+  overflow-y: auto;
+  padding-right: 4px;
+  padding-bottom: 10px;
+}
+
+.rate-filter-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 210px;
+  gap: 10px;
+  align-items: center;
+}
+
+.rate-quick-pcts {
+  display: inline-flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.rate-pct-chip {
+  padding: 2px 8px;
+  min-height: 24px;
+  font-size: 11.5px;
+  font-weight: 700;
+  border-radius: 999px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+  transition: transform 0.12s ease, background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.rate-pct-chip:hover {
+  background: #dbeafe;
+  border-color: #60a5fa;
+  color: #1e40af;
+  transform: translateY(-1px);
+}
+
+.rate-sheet-row {
+  padding: 12px 14px;
+  border: 1px solid #dfe8e2;
+  border-radius: 14px;
+  background: #ffffff;
+  gap: 8px;
+  transition: transform 0.15s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.rate-sheet-row:hover {
+  border-color: #9dc7b5;
+  box-shadow: 0 8px 20px -12px rgba(14, 107, 74, 0.22);
+}
+
+.rate-sheet-row.rate-changed {
+  border-color: #0e6b4a;
+  background: #f3fbf7;
+}
+
+.rate-sheet-row.rate-warn {
+  border-color: #df8275;
+  background: #fff8f6;
+}
+
+.rate-inputs-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rate-inputs-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #475569;
+  font-weight: 600;
+}
+
+.rate-inputs-grid input {
+  width: 100%;
+  min-width: 0;
+}
+
+.rate-row-summary {
+  padding-top: 4px;
+  border-top: 1px dashed #e2e8f0;
+}
+
+.rate-profit-pos {
+  color: #047857;
+}
+
+.rate-profit-neg {
+  color: #dc2626;
+}
+
+@media (max-width: 780px) {
+  .rate-sheet-list {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 520px) {
+  .rate-inputs-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .rate-inputs-grid label:last-child {
+    grid-column: 1 / -1;
+  }
+}
+
+.te-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: #edf7f1;
+  color: #0e6b4a;
+  border: 1px solid #cce3d5;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.te-sub {
+  display: block;
+  color: #0e6b4a;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.inv-scroll-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 540px;
+  overflow-y: auto;
+  padding: 4px 6px 4px 2px;
+  border: 1px solid #e1ebe4;
+  border-radius: 14px;
+  background: #fafdfb;
+}
+
+.inv-scroll-list .item {
+  background: #ffffff;
+}
+
+.quick-stock-results {
+  max-height: 260px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.restock-card {
+  border-color: #cfe0f5;
+  background: linear-gradient(180deg, #f7faff, #ffffff 35%);
+}
+
+.restock-scroll-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.restock-row {
+  padding: 10px 12px;
+  border: 1px solid #dce6f2;
+  border-radius: 12px;
+  background: #ffffff;
+  gap: 8px;
+  transition: transform 0.14s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.restock-row:hover {
+  border-color: #93c5fd;
+  box-shadow: 0 6px 16px -10px rgba(37, 99, 235, 0.25);
+}
+
+.merchant .merchant-tools-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: stretch;
+}
+
+.merchant .merchant-tools-grid > .card {
+  height: 100%;
+  margin: 0;
+}
+
+.inv-actions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.inv-actions-bar button {
+  transition: transform 0.15s ease, box-shadow 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.inv-actions-bar button:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 18px -10px rgba(14, 107, 74, 0.35);
+}
+
+.inv-card {
+  border-radius: 16px;
+  padding: 14px 16px;
+  border: 1px solid #e2ebe5;
+  transition: transform 0.16s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.inv-card:hover {
+  transform: translateY(-1px);
+  border-color: #9dc7b5;
+  box-shadow: 0 10px 24px -14px rgba(14, 107, 74, 0.25);
+}
+
+.inv-card-side {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.inv-stock-meta {
+  text-align: right;
+  line-height: 1.45;
+}
+
+.inv-edit-btn {
+  min-width: 64px;
+}
+
+.inv-pulse-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pulse-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid #dbe7df;
+  font-size: 13px;
+  font-weight: 600;
+  color: #365044;
+  text-align: left;
+  transition: transform 0.14s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+button.pulse-chip:hover {
+  transform: translateY(-1px);
+  border-color: #0e6b4a;
+  box-shadow: 0 8px 18px -12px rgba(14, 107, 74, 0.25);
+}
+
+.pulse-chip b {
+  font-size: 15px;
+  color: #0b4f38;
+}
+
+.pulse-chip.warn {
+  background: #fff7ed;
+  border-color: #fed7aa;
+  color: #9a3412;
+}
+
+.pulse-chip.warn b {
+  color: #c2410c;
+}
+
+.inv-stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #f8fafc;
+}
+
+.inv-stepper button {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0 8px;
+  font-size: 16px;
+  font-weight: 800;
+  color: #0e6b4a;
+  background: transparent;
+}
+
+.inv-stepper button + button {
+  border-left: 1px solid #cbd5e1;
+}
+
+.inv-stepper button:hover:not(:disabled) {
+  background: #e6f4ed;
+  color: #064e3b;
+}
+
+.report-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.report-kpi {
+  padding: 12px;
+  border-radius: 12px;
+  background: #f4fbf7;
+  border: 1px solid #d5e8dc;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.report-kpi strong {
+  font-size: 20px;
+  color: #0b4f38;
+}
+
+.report-kv-list {
+  gap: 10px;
+}
+
+a.outline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 14px;
+  min-height: 38px;
+}
+
+.merchant-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.merchant-form-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.merchant .tabs.merchant-tabs {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  gap: 8px;
+}
+
+.merchant .tabs.merchant-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 880px) {
+  .merchant .merchant-tools-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pack-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pack-progress-row progress {
+  flex: 1;
+  min-width: 0;
+  height: 7px;
+}
+
+.pack-progress-row small {
+  margin: 0;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.merchant-order-cta {
+  gap: 8px;
+}
+
+.merchant-card-actions-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.merchant-card-actions-pair > * {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  justify-content: center;
+}
+
+.merchant .card .item .pack-actions {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.merchant .card .item .pack-actions button {
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.merchant .order-status-pills {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+.merchant .order-status-pills::-webkit-scrollbar {
+  display: none;
+}
+
+.merchant .order-status-pills button {
+  flex: 0 0 auto;
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+  .merchant .tabs.merchant-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+    padding: 5px;
+  }
+
+  .merchant .tabs.merchant-tabs button {
+    width: 100%;
+    min-width: 0;
+    min-height: 33px;
+    padding: 4px 5px;
+    font-size: 11.5px;
+    gap: 4px;
+    white-space: nowrap;
+  }
+
+  .merchant .tabs.merchant-tabs button svg {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  dialog {
+    width: min(96vw, 100%);
+    max-height: 92dvh;
+    border-radius: 18px;
+  }
+
+  .inner {
+    padding: 0 14px 16px;
+  }
+
+  .merchant {
+    padding-inline: 10px;
+    gap: 10px;
+  }
+
+  .merchant .merchant-topbar {
+    gap: 6px 10px;
+  }
+
+  .merchant .merchant-topbar a {
+    font-size: 12px;
+  }
+
+  .merchant .merchant-topbar .outline {
+    min-height: 32px;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+
+  .merchant .merchant-hero-header h1 {
+    font-size: 22px;
+    margin-top: 2px;
+    line-height: 1.15;
+  }
+
+  .merchant .merchant-hero-header small {
+    font-size: 12px;
+  }
+
+  .merchant .stat-strip.stat-strip-4 {
+    gap: 6px;
+  }
+
+  .merchant .stat-strip.stat-strip-4 .stat-tile {
+    display: flex;
+    flex-direction: row-reverse;
+    align-items: center;
+    justify-content: space-between;
+    text-align: left;
+    padding: 7px 10px;
+    min-height: 0;
+    border-radius: 11px;
+    gap: 6px;
+  }
+
+  .merchant .stat-strip.stat-strip-4 .stat-tile strong {
+    font-size: 17px;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+
+  .merchant .stat-strip.stat-strip-4 .stat-tile span {
+    font-size: 11.5px;
+    line-height: 1.2;
+  }
+
+  .merchant .workflow-help {
+    font-size: 11.5px;
+    line-height: 1.3;
+  }
+
+  .merchant .board {
+    gap: 10px;
+  }
+
+  .merchant .card {
+    padding: 13px;
+    border-radius: 14px;
+  }
+
+  .merchant .card.stack,
+  .merchant .card .stack {
+    gap: 8px;
+  }
+
+  .merchant .card .item {
+    padding: 8px 0;
+  }
+
+  .merchant .card .item .pack-actions {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+
+  .merchant .card .item .pack-actions button {
+    min-height: 29px;
+    padding: 3px 9px;
+    font-size: 11.5px;
+  }
+
+  .merchant .dropped-items {
+    padding: 8px 10px;
+  }
+
+  .merchant .dropped-restore-btn {
+    min-height: 28px;
+    padding: 3px 8px;
+    font-size: 11.5px;
+  }
+
+  .rate-filter-bar,
+  .report-kpi-grid,
+  .merchant-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .inv-pulse-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .pulse-chip {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 7px 9px;
+    border-radius: 11px;
+    font-size: 11px;
+  }
+
+  .pulse-chip b {
+    font-size: 14px;
+  }
+
+  .inv-actions-bar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .inv-actions-bar button {
+    width: 100%;
+    min-height: 36px;
+    padding: 5px 9px;
+    font-size: 12.5px;
+    justify-content: center;
+  }
+
+  .inv-actions-bar button:first-child {
+    grid-column: 1 / -1;
+  }
+
+  .merchant .inv-card {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 11px 12px;
+  }
+
+  .merchant .inv-card > .grow {
+    flex: 1 1 180px;
+    min-width: 0;
+  }
+
+  .merchant .inv-card-side {
+    width: 100%;
+    margin-left: 0;
+    padding-top: 8px;
+    border-top: 1px dashed #e2e8f0;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .merchant .inv-stock-meta {
+    text-align: left;
+  }
 }

@@ -1236,12 +1236,12 @@ export function Ticket({
               <aside>Pickup pass unavailable. Refresh to try again.</aside>
             ))}
           {!done && (
-            <>
+            <div className="pack-progress-row">
               <progress value={count} max={o.lines.length} />
               <small>
-                {count} of {o.lines.length} items packed
+                {count}/{o.lines.length} packed
               </small>
-            </>
+            </div>
           )}
           {merchant && staged.length > 0 && !o.proposal && (
             <aside className="stack review-change">
@@ -1404,33 +1404,126 @@ export function Ticket({
           }
         />
       )}
-      {!merchant && !done ? (
-        <div className="ticket-actions">
-          {!ready && !hasPendingProposals && (
-            <button className="outline" onClick={() => E(true)}>
-              Add forgotten items
-            </button>
-          )}
-          <button
-            className="outline"
-            disabled={o.atStore}
-            onClick={() => send(o.arrival ? "arrived" : "arrival")}
-          >
-            {o.atStore
-              ? "Shop notified · At the counter"
-              : o.arrival
-                ? "I've arrived"
-                : "I'm on my way"}
-          </button>
-        </div>
-      ) : (
-        !done &&
-        !ready &&
-        !hasPendingProposals && (
-          <button className="outline" onClick={() => E(true)}>
-            Suggest a replacement
-          </button>
+      {merchant ? (
+        !done && (
+          <div className="merchant-order-cta stack">
+            {o.status === "Submitted" && (
+              <button className="primary" onClick={() => send("accept")}>
+                Accept order
+              </button>
+            )}
+            {packing && count === o.lines.length && !hasPendingProposals && (
+              <button className="primary" onClick={() => send("ready")}>
+                Mark ready
+              </button>
+            )}
+            {ready && (
+              <>
+                <VerifyPickup key={o.version} o={o} />
+                {Date.now() > o.slot + 1800000 && (
+                  <button
+                    onClick={() =>
+                      ask(
+                        "Mark pickup missed?",
+                        "This closes #" +
+                          o.id +
+                          " and releases the reserved items.",
+                        "Mark missed",
+                        () => send("missed", { reason: "Missed pickup" }),
+                      )
+                    }
+                  >
+                    Mark no-show
+                  </button>
+                )}
+              </>
+            )}
+            {((!ready && !hasPendingProposals) ||
+              /^[6-9]\d{9}$/.test(o.user.phone || "")) && (
+              <div className="merchant-card-actions-pair">
+                {!ready && !hasPendingProposals && (
+                  <button className="outline" onClick={() => E(true)}>
+                    Suggest a replacement
+                  </button>
+                )}
+                {/^[6-9]\d{9}$/.test(o.user.phone || "") && (
+                  <a
+                    className="outline whats-btn"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    href={`https://wa.me/91${o.user.phone}?text=${encodeURIComponent(
+                      ready
+                        ? `Hi ${o.user.name}, your ${state.store?.name || "Pooja Kiranam"} order #${o.id} (${money(o.total)}) is READY for pickup! Show PIN ${o.pin} at the counter.`
+                        : hasPendingProposals
+                          ? `Hi ${o.user.name}, ${state.store?.name || "Pooja Kiranam"} suggested an item update on order #${o.id}. Please check NeKi to approve.`
+                          : `Hi ${o.user.name}, update from ${state.store?.name || "Pooja Kiranam"} on order #${o.id} (${o.status}, ${money(o.total)}).`,
+                    )}`}
+                  >
+                    <MessageCircle size={14} />
+                    <span>WhatsApp</span>
+                  </a>
+                )}
+              </div>
+            )}
+          </div>
         )
+      ) : (
+        <>
+          {!done && (
+            <div className="ticket-actions">
+              {!ready && !hasPendingProposals && (
+                <button className="outline" onClick={() => E(true)}>
+                  Add forgotten items
+                </button>
+              )}
+              <button
+                className="outline"
+                disabled={o.atStore}
+                onClick={() => send(o.arrival ? "arrived" : "arrival")}
+              >
+                {o.atStore
+                  ? "Shop notified · At the counter"
+                  : o.arrival
+                    ? "I've arrived"
+                    : "I'm on my way"}
+              </button>
+            </div>
+          )}
+          {ready && (
+            <div className="pass">
+              {o.family ? (
+                <>
+                  <button
+                    className="outline"
+                    onClick={async () => {
+                      const url = location.origin + "/#pass=" + o.family;
+                      try {
+                        if (navigator.share)
+                          await navigator.share({
+                            text: "Collect NeKi order " + o.id,
+                            url,
+                          });
+                        else {
+                          await navigator.clipboard.writeText(url);
+                          notice("Family pass link copied");
+                        }
+                      } catch {
+                        notice("Sharing cancelled");
+                      }
+                    }}
+                  >
+                    <Share2 /> Share family pass
+                  </button>
+                  <button onClick={() => send("share", { revoke: true })}>
+                    Revoke pass
+                  </button>
+                </>
+              ) : (
+                <button onClick={() => send("share")}>Create family pass</button>
+              )}
+            </div>
+          )}
+        </>
       )}
       {edit && (
         <Pop
@@ -1452,93 +1545,8 @@ export function Ticket({
           />
         </Pop>
       )}
-      {merchant && o.status === "Submitted" && (
-        <button className="primary" onClick={() => send("accept")}>
-          Accept order
-        </button>
-      )}
-      {merchant &&
-        packing &&
-        count === o.lines.length &&
-        !hasPendingProposals && (
-          <button className="primary" onClick={() => send("ready")}>
-            Mark ready
-          </button>
-        )}
-      {ready &&
-        (merchant ? (
-          <>
-            <VerifyPickup key={o.version} o={o} />
-            {Date.now() > o.slot + 1800000 && (
-              <button
-                onClick={() =>
-                  ask(
-                    "Mark pickup missed?",
-                    "This closes #" +
-                      o.id +
-                      " and releases the reserved items.",
-                    "Mark missed",
-                    () => send("missed", { reason: "Missed pickup" }),
-                  )
-                }
-              >
-                Mark no-show
-              </button>
-            )}
-          </>
-        ) : (
-          <div className="pass">
-            {o.family ? (
-              <>
-                <button
-                  className="outline"
-                  onClick={async () => {
-                    const url = location.origin + "/#pass=" + o.family;
-                    try {
-                      if (navigator.share)
-                        await navigator.share({
-                          text: "Collect NeKi order " + o.id,
-                          url,
-                        });
-                      else {
-                        await navigator.clipboard.writeText(url);
-                        notice("Family pass link copied");
-                      }
-                    } catch {
-                      notice("Sharing cancelled");
-                    }
-                  }}
-                >
-                  <Share2 /> Share family pass
-                </button>
-                <button onClick={() => send("share", { revoke: true })}>
-                  Revoke pass
-                </button>
-              </>
-            ) : (
-              <button onClick={() => send("share")}>Create family pass</button>
-            )}
-          </div>
-        ))}
       {!done && (merchant || o.status === "Submitted") && (
         <>
-          {merchant && /^[6-9]\d{9}$/.test(o.user.phone || "") && (
-            <a
-              className="outline whats-btn"
-              target="_blank"
-              rel="noopener noreferrer"
-              href={`https://wa.me/91${o.user.phone}?text=${encodeURIComponent(
-                ready
-                  ? `Hi ${o.user.name}, your ${state.store?.name || "Pooja Kiranam"} order #${o.id} (${money(o.total)}) is READY for pickup! Show PIN ${o.pin} at the counter.`
-                  : hasPendingProposals
-                    ? `Hi ${o.user.name}, ${state.store?.name || "Pooja Kiranam"} suggested an item update on order #${o.id}. Please check NeKi to approve.`
-                    : `Hi ${o.user.name}, update from ${state.store?.name || "Pooja Kiranam"} on order #${o.id} (${o.status}, ${money(o.total)}).`,
-              )}`}
-            >
-              <MessageCircle size={15} />
-              <span>WhatsApp customer</span>
-            </a>
-          )}
           <button className="cancel-link" onClick={() => setCancelReason("")}>
             Cancel order
           </button>

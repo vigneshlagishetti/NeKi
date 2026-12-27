@@ -46,8 +46,11 @@ import {
   verifyRazorpayWebhookSignature,
 } from "./payments";
 import {
+  runCatalogIndexAgent,
   runMerchantRestockAgent,
+  runPricingCopilotAgent,
   runShopAssistantAgent,
+  runSmartSearchAgent,
   runSupportTriageAgent,
 } from "./agents";
 import {
@@ -130,6 +133,7 @@ import {
   approveApplication,
   auditedInspectStore,
   computeStatement,
+  consumeBatchesFifo,
   createSupportTicket,
   disputeSupportTicket,
   discoverStores,
@@ -625,6 +629,81 @@ class Api {
     return runMerchantRestockAgent({
       products: store.doc.products,
       orders: store.doc.orders,
+      storeName: store.name,
+    });
+  }
+
+  @Post("ai/pricing-copilot") async aiPricingCopilot(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    limit((req.ip || "local") + "ai", 30);
+    const id = await identity(req);
+    check(id.staff && id.storeId, "Staff login required");
+    check(
+      id.staffRole === "Owner" || id.staffRole === "Manager",
+      "Owner or Manager role required",
+    );
+    const store = await resolveTargetStore(req, body?.store, undefined, id.storeId);
+    const batches = await listBatches(db, store.id);
+    return runPricingCopilotAgent({
+      dealerMessage: typeof body?.dealerMessage === "string" ? body.dealerMessage : "",
+      products: store.doc.products,
+      batches,
+      orders: store.doc.orders,
+      storeName: store.name,
+    });
+  }
+
+  @Post("ai/smart-search") async aiSmartSearch(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    limit((req.ip || "local") + "ai-search", 60);
+    const id = await identity(req);
+    const store = await resolveTargetStore(
+      req,
+      body?.store,
+      id.user,
+      id.staff ? id.storeId : undefined,
+    );
+    const visibleProducts = id.staff
+      ? store.doc.products
+      : store.doc.products.filter((p) => p.active);
+    return runSmartSearchAgent({
+      query: typeof body?.query === "string" ? body.query : "",
+      products: visibleProducts,
+      storeName: store.name,
+    });
+  }
+
+  @Post("ai/index-catalog") async aiIndexCatalog(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    limit((req.ip || "local") + "ai", 20);
+    const id = await identity(req);
+    check(id.staff && id.storeId, "Staff login required");
+    check(
+      id.staffRole === "Owner" || id.staffRole === "Manager",
+      "Owner or Manager role required",
+    );
+    const store = await resolveTargetStore(req, body?.store, undefined, id.storeId);
+    const targetItems = Array.isArray(body?.items)
+      ? body.items.map((x: any) => ({
+          id: Number(x.id ?? -1),
+          name: str(x.name || "Item", 90),
+          nameTe: typeof x.nameTe === "string" ? x.nameTe : undefined,
+          aliases: String(x.aliases || "").slice(0, 220),
+        }))
+      : store.doc.products.map((p) => ({
+          id: p.id,
+          name: p.name,
+          nameTe: p.nameTe,
+          aliases: p.aliases,
+        }));
+    return runCatalogIndexAgent({
+      products: targetItems,
       storeName: store.name,
     });
   }
@@ -2780,6 +2859,14 @@ class Api {
           );
         }
         await saveStoreDoc(tx, lockedStore);
+        if (a.op === "collect" && a.id) {
+          const collectedOrder = lockedStore.doc.orders.find(
+            (o) => o.id === String(a.id) && o.status === "Collected",
+          );
+          if (collectedOrder) {
+            await consumeBatchesFifo(tx, lockedStore.id, collectedOrder.lines);
+          }
+        }
         await tx.query(
           "insert into operations(key,hash,action,response) values($1,$2,$3,$4::jsonb)",
           [scope, hash, a.op, JSON.stringify(result)],

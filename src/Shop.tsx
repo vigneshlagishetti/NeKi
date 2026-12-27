@@ -55,6 +55,8 @@ import {
 import {
   Basket,
   Product,
+  productTeluguLabel,
+  scoreProductSearch,
   Line,
   bill,
   cost,
@@ -123,13 +125,67 @@ export default function Shop() {
       (id) => b[+id] > 0 && !products.some((p) => p.id === +id),
     );
   const settings = s.settings;
-  const hits = products.filter(
-    (p) =>
-      (cat < 0 || cat === p.cat) &&
-      (p.name + " " + p.aliases + " " + (p.barcode || "") + " " + cats[p.cat])
-        .toLowerCase()
-        .includes(q.trim().toLowerCase()),
-  );
+  const [aiSearch, setAiSearch] = useState<{
+    query: string;
+    productIds: number[];
+    explanation: string;
+  }>();
+  const localScoredHits = products
+    .filter((p) => {
+      if (cat >= 0 && cat !== p.cat) return false;
+      const qClean = q.trim();
+      if (!qClean) return true;
+      return scoreProductSearch(qClean, p) >= 32;
+    })
+    .sort((a, b) =>
+      q.trim() ? scoreProductSearch(q, b) - scoreProductSearch(q, a) : a.id - b.id,
+    );
+  const aiExtraHits =
+    q.trim() && aiSearch?.query === q.trim()
+      ? aiSearch.productIds
+          .map((id) => products.find((p) => p.id === id))
+          .filter((p): p is Product => Boolean(p))
+          .filter(
+            (p) =>
+              (cat < 0 || cat === p.cat) &&
+              !localScoredHits.some((x) => x.id === p.id),
+          )
+      : [];
+  const hits = [...localScoredHits, ...aiExtraHits];
+
+  useEffect(() => {
+    const qClean = q.trim();
+    if (qClean.length < 3) {
+      setAiSearch(undefined);
+      return;
+    }
+    if (localScoredHits.length >= 2) return;
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch("/api/ai/smart-search", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-neki": "customer" },
+          body: JSON.stringify({ query: qClean, store: s.store?.id }),
+        });
+        if (!res.ok || !active) return;
+        const data = await res.json();
+        if (active && Array.isArray(data.productIds)) {
+          setAiSearch({
+            query: qClean,
+            productIds: data.productIds,
+            explanation: String(data.explanation || ""),
+          });
+        }
+      } catch {
+        // Ignore silent background AI search error
+      }
+    }, 320);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [q, localScoredHits.length, s.store?.id]);
   const first = storeSuspended ? undefined : s.slots[0],
     activeSlot = s.slots.includes(slot) ? slot : first || 0,
     mins = first ? Math.ceil((first - Date.now()) / 60000) : 0;
@@ -416,6 +472,9 @@ export default function Shop() {
         <button className="plink" onClick={() => detail(p)}>
           <Photo p={p} />
           <strong>{p.name}</strong>
+          {productTeluguLabel(p) && (
+            <small className="te-sub">{productTeluguLabel(p)}</small>
+          )}
           <small>{loose(p) ? "1 kg · Loose" : p.unit}</small>
           {p.stock > 0 && p.stock <= (loose(p) ? 1000 : 5) && (
             <small className="low-stock-note">
@@ -424,8 +483,19 @@ export default function Shop() {
           )}
         </button>
         <div className="row between">
-          <b>{money(p.price)}</b>
-          {p.mrpPrice && <small>MRP {money(p.mrpPrice)}</small>}
+          <div>
+            <b>{money(p.price)}</b>
+            {p.mrpPrice && p.mrpPrice > p.price ? (
+              <small className="mrp-compare">
+                <s>MRP {money(p.mrpPrice)}</s> ·{" "}
+                <span className="mrp-save">
+                  Save {money(p.mrpPrice - p.price)}
+                </span>
+              </small>
+            ) : p.mrpPrice ? (
+              <small className="mrp-compare">MRP {money(p.mrpPrice)}</small>
+            ) : null}
+          </div>
           {b[p.id] ? (
             <Step p={p} q={b[p.id]} set={(x) => change(p.id, x)} />
           ) : p.stock ? (
@@ -506,8 +576,8 @@ export default function Shop() {
               value={q}
               placeholder={
                 te
-                  ? "బియ్యం, పాలు, పిండి లేదా బార్‌కోడ్…"
-                  : "Search for rice, milk, atta or barcode…"
+                  ? "బియ్యం, పిండి, ఆవాలు, మెంతులు, బెల్లం…"
+                  : "Search rice, pindi, aavalu, menthulu, bellam…"
               }
               aria-label="Search groceries"
               onChange={(e) => {
@@ -713,6 +783,11 @@ export default function Shop() {
               </button>
             )}
           </div>
+          {q.trim() && aiSearch?.query === q.trim() && aiSearch.explanation && (
+            <small className="workflow-help" style={{ marginTop: 0 }}>
+              {aiSearch.explanation}
+            </small>
+          )}
           <div className="grid">{hits.map(product)}</div>
           {!hits.length && (
             <aside>No matches yet. Try another name or request it below.</aside>
@@ -1179,10 +1254,22 @@ export default function Shop() {
                 <Photo p={p} />
               </div>
               <h2>{p.name}</h2>
+              {productTeluguLabel(p) && (
+                <small className="te-sub">{productTeluguLabel(p)}</small>
+              )}
               <span>
                 {money(p.price)} / {p.unit} · {amount(p, p.stock)} available
               </span>
-              {p.mrpPrice && <small>MRP {money(p.mrpPrice)} / {p.unit}</small>}
+              {p.mrpPrice && p.mrpPrice > p.price ? (
+                <small className="mrp-compare">
+                  <s>MRP {money(p.mrpPrice)} / {p.unit}</s> ·{" "}
+                  <span className="mrp-save">
+                    Save {money(p.mrpPrice - p.price)} ({Math.round(((p.mrpPrice - p.price) / p.mrpPrice) * 100)}% below MRP)
+                  </span>
+                </small>
+              ) : p.mrpPrice ? (
+                <small>MRP {money(p.mrpPrice)} / {p.unit}</small>
+              ) : null}
               {loose(p) && (
                 <div className="row">
                   {["g", "₹"].map((x) => (
@@ -1759,9 +1846,21 @@ export default function Shop() {
                     </aside>
                   )}
                   {changed && (
-                    <aside>
-                      The basket changed. Check the latest quantities and
-                      prices, then tap Edit basket to review.
+                    <aside className="stack review-change">
+                      <small>
+                        The store updated an item price or quantity in your
+                        basket. Review the updated total ({money(total)}) below.
+                      </small>
+                      <button
+                        type="button"
+                        className="outline"
+                        onClick={() => {
+                          review(priceKey);
+                          notice("Updated basket total confirmed");
+                        }}
+                      >
+                        Accept updated total ({money(total)})
+                      </button>
                     </aside>
                   )}
                   <div className="row between total-strip">

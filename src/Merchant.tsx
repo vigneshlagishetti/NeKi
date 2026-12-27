@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   BarChart3,
   Bell,
+  Calculator,
   Camera,
   ClipboardList,
   FileText,
@@ -9,6 +10,8 @@ import {
   Package,
   Settings,
   ShieldCheck,
+  Sparkles,
+  TrendingUp,
   Users,
 } from "lucide-react";
 import {
@@ -34,10 +37,21 @@ import {
   useNotificationDeepLink,
 } from "./push";
 import { evaluateEntry } from "./ListAvailability";
+import { readShoppingListPhoto } from "./ocr";
 import {
   cats,
   cost,
+  CostBasis,
+  computeBatchWac,
+  computeDynamicPrice,
+  formatPricingRule,
+  InventoryBatch,
+  PricingMode,
+  PricingRounding,
+  PricingRule,
   Product,
+  productTeluguLabel,
+  scoreProductSearch,
   StaffRole,
   money,
   amount,
@@ -50,17 +64,74 @@ import {
 } from "./model";
 
 function InventoryEntry() {
-  const { state: s, act } = useApp();
+  const { state: s, act, notice } = useApp();
   const [entry, setEntry] = useState("");
   const [status, setStatus] = useState("");
+  const [inlineQtys, setInlineQtys] = useState<Record<number, string>>({});
+  const [aiIds, setAiIds] = useState<number[] | undefined>();
+  const [aiNote, setAiNote] = useState("");
+  const [aiBusy, setAiBusy] = useState(false);
+
   const availableProducts = s.products
     .filter((p) => p.active)
     .map((p) => ({ ...p, stock: Math.max(0, p.stock - (p.reserved || 0)) }));
-  const { entryChecks, unknownEntries } = evaluateEntry(
+  const { entryChecks, unknownEntries, searchTerm } = evaluateEntry(
     entry,
     availableProducts,
   );
-  const ready = entryChecks.find((c) => c.available && c.required);
+  const aiChecks =
+    aiIds && entry.trim()
+      ? aiIds
+          .map((id) => availableProducts.find((p) => p.id === id))
+          .filter((p): p is (typeof availableProducts)[number] => Boolean(p))
+          .filter((p) => !entryChecks.some((c) => c.id === p.id))
+          .map((p) => ({
+            id: p.id,
+            name: p.name,
+            status:
+              p.stock > 0
+                ? "AI match · " + amount(p, p.stock) + " in stock"
+                : "Out of stock",
+            available: p.stock > 0,
+            needsCheck: false,
+            required: undefined as number | undefined,
+            stock: p.stock,
+            product: p,
+            start: 0,
+            end: 0,
+          }))
+      : [];
+  const allChecks = [...entryChecks, ...aiChecks];
+  const ready =
+    allChecks.length === 1 && allChecks[0].available && allChecks[0].required
+      ? allChecks[0]
+      : undefined;
+
+  async function runAiSearch() {
+    const q = (searchTerm || entry).trim();
+    if (!q) return;
+    setAiBusy(true);
+    try {
+      const res = await fetch("/api/ai/smart-search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-neki": "merchant" },
+        body: JSON.stringify({ query: q, store: s.store?.id }),
+      });
+      if (res.status === 404) {
+        throw new Error(
+          "Restart the NeKi server (Ctrl+C then npm run dev) to activate new AI routes.",
+        );
+      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Search failed");
+      setAiIds(Array.isArray(data.productIds) ? data.productIds : []);
+      setAiNote(`${data.engine}: ${data.explanation}`);
+    } catch (err: any) {
+      notice(err?.message || "Could not run AI search", true);
+    } finally {
+      setAiBusy(false);
+    }
+  }
 
   function submit(product: Product, qty: number) {
     act(
@@ -77,27 +148,54 @@ function InventoryEntry() {
             " remaining",
         );
         setEntry("");
+        setAiIds(undefined);
+        setAiNote("");
+        setInlineQtys({});
       },
     );
   }
 
   return (
     <div className="card stack">
-      <b>Quick stock update</b>
+      <div className="row between wrap">
+        <div>
+          <b>Quick stock update (English &amp; తెలుగు)</b>
+          <small>
+            {" "}
+            · Search e.g. <code>pindi</code>, <code>godhuma</code>,{" "}
+            <code>beeyam pindi</code>, <code>aavalu</code>,{" "}
+            <code>mentlulu</code>, <code>jelakara</code>, <code>bellam</code>
+          </small>
+        </div>
+        {entry.trim().length >= 2 && (
+          <button
+            type="button"
+            className="outline blue-tint enter-btn"
+            disabled={aiBusy}
+            onClick={runAiSearch}
+          >
+            <Sparkles size={14} />
+            <span>{aiBusy ? "AI Searching..." : "AI Telugu/English Search"}</span>
+          </button>
+        )}
+      </div>
       <form
         className="row item-entry"
         onSubmit={(e) => {
           e.preventDefault();
           if (ready?.required) submit(ready.product, ready.required);
+          else if (entry.trim() && allChecks.length === 0) void runAiSearch();
         }}
       >
         <input
           type="search"
-          placeholder="Enter item &amp; qty (e.g. ghee 1kg)"
+          placeholder="Enter item & qty (e.g. pindi, 500 g sugar, aavalu, mentlulu)…"
           value={entry}
           onChange={(e) => {
             setEntry(e.target.value);
             setStatus("");
+            setAiIds(undefined);
+            setAiNote("");
           }}
         />
         {ready?.required && (
@@ -106,50 +204,99 @@ function InventoryEntry() {
           </button>
         )}
       </form>
-      {(entryChecks.length > 0 || unknownEntries.length > 0) && (
-        <div className="list-availability item-check" aria-live="polite">
-          {entryChecks.map((item, index) => (
-            <div
-              className={
-                "availability-row " +
-                (item.available ? "in-stock" : "out-stock")
-              }
-              key={item.id + "-inv-" + index}
-            >
-              <span>
-                {item.name}
-                {item.required !== undefined &&
-                  " · " + amount(item.product, item.required)}
-              </span>
-              <div className="row">
-                <strong>
-                  {item.available && item.required
-                    ? "Available · " +
-                      amount(item.product, item.stock - item.required) +
-                      " left after update"
-                    : item.status}
-                </strong>
-                {item.available && item.required && (
-                  <button
-                    type="button"
-                    className="outline enter-btn"
-                    onClick={() => submit(item.product, item.required!)}
-                  >
-                    Enter {amount(item.product, item.required)}
-                  </button>
-                )}
+      {aiNote && <small className="stock-available">{aiNote}</small>}
+      {(allChecks.length > 0 || unknownEntries.length > 0) && (
+        <div
+          className="list-availability item-check quick-stock-results"
+          aria-live="polite"
+        >
+          {allChecks.map((item, index) => {
+            const teLabel = productTeluguLabel(item.product);
+            const inlineVal = Number(
+              inlineQtys[item.id] ??
+                (loose(item.product) ? "500" : "1"),
+            );
+            return (
+              <div
+                className={
+                  "availability-row " +
+                  (item.available ? "in-stock" : "out-stock")
+                }
+                key={item.id + "-inv-" + index}
+              >
+                <span>
+                  <b>{item.name}</b>
+                  {teLabel ? (
+                    <small style={{ marginLeft: 6, color: "#0e6b4a", fontWeight: 600 }}>
+                      {teLabel}
+                    </small>
+                  ) : null}
+                  {item.required !== undefined &&
+                    " · " + amount(item.product, item.required)}
+                </span>
+                <div className="row wrap">
+                  <strong>
+                    {item.available && item.required
+                      ? "Available · " +
+                        amount(item.product, item.stock - item.required) +
+                        " left after update"
+                      : item.status}
+                  </strong>
+                  {item.available && item.required ? (
+                    <button
+                      type="button"
+                      className="outline enter-btn"
+                      onClick={() => submit(item.product, item.required!)}
+                    >
+                      Enter {amount(item.product, item.required)}
+                    </button>
+                  ) : item.available ? (
+                    <div className="row">
+                      <input
+                        type="number"
+                        min="1"
+                        max={item.stock}
+                        style={{ width: 72, minHeight: 34, padding: "4px 8px" }}
+                        aria-label={`Deduct qty for ${item.name}`}
+                        value={
+                          inlineQtys[item.id] ??
+                          (loose(item.product) ? "500" : "1")
+                        }
+                        onChange={(e) =>
+                          setInlineQtys((prev) => ({
+                            ...prev,
+                            [item.id]: e.target.value,
+                          }))
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="outline enter-btn"
+                        disabled={
+                          !Number.isSafeInteger(inlineVal) ||
+                          inlineVal < 1 ||
+                          inlineVal > item.stock
+                        }
+                        onClick={() => submit(item.product, inlineVal)}
+                      >
+                        Deduct {loose(item.product) ? "g" : "pcs"}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
               </div>
-            </div>
-          ))}
-          {unknownEntries.map((item, index) => (
-            <div
-              className="availability-row out-stock"
-              key={"inv-unknown-" + index}
-            >
-              <span>{item}</span>
-              <strong>Out of stock · Not in inventory</strong>
-            </div>
-          ))}
+            );
+          })}
+          {allChecks.length === 0 &&
+            unknownEntries.map((item, index) => (
+              <div
+                className="availability-row out-stock"
+                key={"inv-unknown-" + index}
+              >
+                <span>{item}</span>
+                <strong>Out of stock · Not in inventory</strong>
+              </div>
+            ))}
         </div>
       )}
       {status && <small className="stock-available">{status}</small>}
@@ -960,13 +1107,60 @@ function ScanStockModal({
 
 function BatchModal({
   products,
+  batches,
+  initialDraft,
   close,
 }: {
   products: Product[];
+  batches: InventoryBatch[];
+  initialDraft?: { productId: number; qty: number; costPrice?: number };
   close: () => void;
 }) {
   const { act } = useApp();
-  const [productId, setProductId] = useState(String(products[0]?.id ?? 0));
+  const [productId, setProductId] = useState(
+    String(initialDraft?.productId ?? products[0]?.id ?? 0),
+  );
+  const [batchCostInr, setBatchCostInr] = useState(
+    initialDraft?.costPrice !== undefined
+      ? String(initialDraft.costPrice / 100)
+      : "",
+  );
+  const [batchQty, setBatchQty] = useState(
+    initialDraft?.qty ? String(initialDraft.qty) : "",
+  );
+  const selected = products.find((p) => String(p.id) === productId);
+  const hasRule = Boolean(
+    selected?.pricingRule && selected.pricingRule.mode !== "manual",
+  );
+  const [autoReprice, setAutoReprice] = useState(true);
+  const currentWac = selected
+    ? computeBatchWac(selected.id, batches)
+    : { batchQty: 0 };
+  const costNum = Number(batchCostInr) || 0;
+  const qtyNum = Number(batchQty) || 0;
+  const projectedWac =
+    costNum > 0 && qtyNum > 0 && currentWac.batchQty > 0 && currentWac.wacCost
+      ? Math.round(
+          (currentWac.batchQty * currentWac.wacCost + qtyNum * costNum * 100) /
+            (currentWac.batchQty + qtyNum),
+        )
+      : costNum > 0
+        ? Math.round(costNum * 100)
+        : undefined;
+  const previewPrice =
+    selected && hasRule && autoReprice && costNum > 0
+      ? computeDynamicPrice({
+          costPrice:
+            selected.pricingRule?.costBasis === "wac" && projectedWac
+              ? projectedWac
+              : Math.round(costNum * 100),
+          currentPrice: selected.price,
+          mrpPrice: selected.mrpPrice,
+          looseKg: loose(selected),
+          rule: selected.pricingRule!,
+        })
+      : undefined;
+
   return (
     <Pop title="Record supplier batch" close={close}>
       <form
@@ -983,6 +1177,7 @@ function BatchModal({
               costPrice: Math.round(Number(f.get("costPrice")) * 100),
               qty: Number(f.get("qty")),
               expiryDate: f.get("expiryDate"),
+              autoReprice: Boolean(hasRule && autoReprice),
             },
             () => close(),
           );
@@ -1018,19 +1213,916 @@ function BatchModal({
               min="0.01"
               step="0.01"
               required
+              value={batchCostInr}
+              onChange={(e) => setBatchCostInr(e.target.value)}
             />
           </label>
           <label className="grow">
             Quantity (g for kg)
-            <input name="qty" type="number" min="1" required />
+            <input
+              name="qty"
+              type="number"
+              min="1"
+              required
+              value={batchQty}
+              onChange={(e) => setBatchQty(e.target.value)}
+            />
           </label>
         </div>
         <label>
           Expiry date
           <input name="expiryDate" type="date" required />
         </label>
+        {selected && (
+          <aside className="stack rate-sim-box">
+            <small>
+              Current sell: <b>{money(selected.price)}</b>
+              {currentWac.wacCost !== undefined
+                ? ` · Open batch WAC: ${money(currentWac.wacCost)}`
+                : ""}
+              {projectedWac !== undefined && currentWac.batchQty > 0
+                ? ` → New WAC: ${money(projectedWac)}`
+                : ""}
+            </small>
+            {hasRule ? (
+              <>
+                <label className="row">
+                  <input
+                    type="checkbox"
+                    checked={autoReprice}
+                    onChange={(e) => setAutoReprice(e.target.checked)}
+                  />
+                  <span>
+                    Auto-update selling price ({formatPricingRule(selected.pricingRule)})
+                  </span>
+                </label>
+                {previewPrice && (
+                  <small>
+                    Projected sell: <b>{money(previewPrice.finalPrice)}</b>
+                    {previewPrice.heldByFloor
+                      ? ` (Sticky hold — extra ${money(previewPrice.profitPaise)} profit)`
+                      : ` · Profit ${money(previewPrice.profitPaise)} (${previewPrice.markupPct?.toFixed(1)}% markup)`}
+                    {previewPrice.clampedByMrp ? " · Capped at MRP" : ""}
+                  </small>
+                )}
+              </>
+            ) : (
+              <small>
+                Tip: Set a % Markup or Margin rule in Edit Product to auto-price new batches.
+              </small>
+            )}
+          </aside>
+        )}
         <button className="primary">Save batch &amp; add stock</button>
       </form>
+    </Pop>
+  );
+}
+
+type DeskRowDraft = {
+  costInr: string;
+  priceInr: string;
+  mrpInr: string;
+  rule?: PricingRule;
+  reason?: string;
+};
+
+type CopilotProposal = {
+  productId: number;
+  productName: string;
+  unit: string;
+  currentCost?: number;
+  proposedCost: number;
+  wacCost?: number;
+  currentPrice: number;
+  proposedPrice: number;
+  competitivePrice: number;
+  mrpPrice?: number;
+  profitPaise: number;
+  markupPct?: number;
+  marginPct?: number;
+  heldByFloor: boolean;
+  mrpSqueezed: boolean;
+  belowCost: boolean;
+  strategyLabel: string;
+  reason: string;
+};
+
+function DailyRateDeskModal({
+  products,
+  batches,
+  close,
+}: {
+  products: Product[];
+  batches: InventoryBatch[];
+  close: () => void;
+}) {
+  const { state: s, act, notice } = useApp();
+  const [deskTab, setDeskTab] = useState<"sheet" | "copilot">("sheet");
+  const [catFilter, setCatFilter] = useState<number>(-1);
+  const [search, setSearch] = useState("");
+  const [bulkMode, setBulkMode] = useState<PricingMode>("markup_pct");
+  const [bulkTarget, setBulkTarget] = useState("5");
+  const [bulkHold, setBulkHold] = useState(true);
+  const [bulkRounding, setBulkRounding] = useState<PricingRounding>("nearest_1");
+  const [drafts, setDrafts] = useState<Record<number, DeskRowDraft>>(() =>
+    Object.fromEntries(
+      products.map((p) => [
+        p.id,
+        {
+          costInr: p.costPrice !== undefined ? String(p.costPrice / 100) : "",
+          priceInr: String(p.price / 100),
+          mrpInr: p.mrpPrice !== undefined ? String(p.mrpPrice / 100) : "",
+          rule: p.pricingRule,
+        },
+      ]),
+    ),
+  );
+
+  // AI Rate Copilot state
+  const [dealerMsg, setDealerMsg] = useState("");
+  const [billScanBusy, setBillScanBusy] = useState(false);
+  const [copilotBusy, setCopilotBusy] = useState(false);
+  const [copilotData, setCopilotData] = useState<{
+    engine: string;
+    summary: string;
+    proposals: CopilotProposal[];
+    alerts: {
+      productId: number;
+      productName: string;
+      severity: string;
+      message: string;
+    }[];
+    unmatched: string[];
+  }>();
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [copilotOverrides, setCopilotOverrides] = useState<
+    Record<number, { pricePaise: number; costPaise: number }>
+  >({});
+
+  const [rateFilterMode, setRateFilterMode] = useState<"all" | "missing_cost" | "changed">("all");
+  const visibleProducts = products.filter((p) => {
+    if (!p.active || (catFilter >= 0 && p.cat !== catFilter)) return false;
+    if (search.trim() && scoreProductSearch(search, p) < 32) return false;
+    const d = drafts[p.id];
+    const costP = Math.round((Number(d?.costInr) || 0) * 100);
+    const sellP = Math.round((Number(d?.priceInr) || 0) * 100);
+    if (rateFilterMode === "missing_cost") return costP <= 0;
+    if (rateFilterMode === "changed") return sellP !== p.price || costP !== (p.costPrice || 0);
+    return true;
+  });
+  const missingCostCount = products.filter(
+    (p) => p.active && !(Number(drafts[p.id]?.costInr) > 0),
+  ).length;
+
+  function updateRow(p: Product, patch: Partial<DeskRowDraft>, autoCalc = false) {
+    setDrafts((prev) => {
+      const cur = prev[p.id] || {
+        costInr: p.costPrice !== undefined ? String(p.costPrice / 100) : "",
+        priceInr: String(p.price / 100),
+        mrpInr: p.mrpPrice !== undefined ? String(p.mrpPrice / 100) : "",
+        rule: p.pricingRule,
+      };
+      const next: DeskRowDraft = { ...cur, ...patch };
+      if (autoCalc) {
+        const rule: PricingRule =
+          next.rule && next.rule.mode !== "manual"
+            ? next.rule
+            : {
+                mode: "markup_pct",
+                targetValue:
+                  p.costPrice && p.costPrice > 0
+                    ? Math.round(
+                        ((priceMarkupPercent(p.costPrice, p.price) ?? 5) * 100),
+                      ) / 100
+                    : 5,
+                holdOnDrop: true,
+                rounding: loose(p) ? "exact" : "nearest_1",
+              };
+        const costP = Math.round((Number(next.costInr) || 0) * 100);
+        const mrpP = next.mrpInr ? Math.round(Number(next.mrpInr) * 100) : undefined;
+        if (costP > 0) {
+          const calc = computeDynamicPrice({
+            costPrice: costP,
+            currentPrice: p.price,
+            mrpPrice: mrpP,
+            looseKg: loose(p),
+            rule,
+          });
+          next.priceInr = String(calc.finalPrice / 100);
+          next.reason = calc.heldByFloor
+            ? "Held price on cost drop"
+            : `Auto-calculated (${formatPricingRule(rule)})`;
+        }
+      }
+      return { ...prev, [p.id]: next };
+    });
+  }
+
+  function applyBulkRuleToVisible() {
+    const val = Number(bulkTarget);
+    if (!Number.isFinite(val) || val < 0) {
+      notice("Enter a valid percentage or rupee target", true);
+      return;
+    }
+    const rule: PricingRule = {
+      mode: bulkMode,
+      targetValue: bulkMode === "min_profit" ? Math.round(val * 100) : val,
+      holdOnDrop: bulkHold,
+      rounding: bulkRounding,
+      minMarginPct: 3,
+    };
+    const costCount = visibleProducts.filter(
+      (p) => Math.round((Number(drafts[p.id]?.costInr) || 0) * 100) > 0,
+    ).length;
+    let applied = 0;
+    setDrafts((prev) => {
+      const next = { ...prev };
+      for (const p of visibleProducts) {
+        const cur = next[p.id];
+        if (!cur) continue;
+        const costP = Math.round((Number(cur.costInr) || 0) * 100);
+        const mrpP = cur.mrpInr ? Math.round(Number(cur.mrpInr) * 100) : undefined;
+        if (costCount > 0 && costP <= 0) continue;
+        if (costP > 0 && bulkMode !== "manual") {
+          const calc = computeDynamicPrice({
+            costPrice: costP,
+            currentPrice: p.price,
+            mrpPrice: mrpP,
+            looseKg: loose(p),
+            rule,
+          });
+          next[p.id] = {
+            ...cur,
+            rule,
+            priceInr: String(calc.finalPrice / 100),
+            reason: calc.heldByFloor
+              ? "Bulk rule: held price on drop"
+              : `Bulk rule: ${formatPricingRule(rule)}`,
+          };
+          applied++;
+        } else {
+          next[p.id] = { ...cur, rule };
+        }
+      }
+      return next;
+    });
+    notice(
+      applied > 0
+        ? `Updated sell prices for ${applied} item(s) with dealer cost`
+        : "Rule saved on visible items. Enter Today's Cost (₹) to auto-calculate prices.",
+    );
+  }
+
+  const changedUpdates = products
+    .map((p) => {
+      const d = drafts[p.id];
+      if (!d) return undefined;
+      const nextPrice = Math.round((Number(d.priceInr) || 0) * 100);
+      const nextCost =
+        d.costInr.trim() !== "" ? Math.round(Number(d.costInr) * 100) : undefined;
+      const nextMrp =
+        d.mrpInr.trim() !== "" ? Math.round(Number(d.mrpInr) * 100) : undefined;
+      const ruleChanged =
+        JSON.stringify(d.rule || null) !== JSON.stringify(p.pricingRule || null);
+      if (
+        nextPrice === p.price &&
+        nextCost === p.costPrice &&
+        nextMrp === p.mrpPrice &&
+        !ruleChanged
+      ) {
+        return undefined;
+      }
+      return {
+        id: p.id,
+        price: nextPrice,
+        ...(nextCost !== undefined ? { costPrice: nextCost } : {}),
+        ...(nextMrp !== undefined
+          ? { mrpPrice: nextMrp }
+          : p.mrpPrice !== undefined
+            ? { mrpPrice: null }
+            : {}),
+        ...(d.rule ? { pricingRule: d.rule } : {}),
+        reason: d.reason || "Daily Rate Desk update",
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+  async function runCopilot(message: string) {
+    setCopilotBusy(true);
+    try {
+      const res = await fetch("/api/ai/pricing-copilot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-neki": "merchant" },
+        body: JSON.stringify({
+          store: s.store?.id,
+          dealerMessage: message,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Pricing copilot failed");
+      setCopilotData(data);
+      const ids = new Set<number>(
+        (data.proposals || []).map((x: CopilotProposal) => x.productId),
+      );
+      setSelectedIds(ids);
+      setCopilotOverrides(
+        Object.fromEntries(
+          (data.proposals || []).map((x: CopilotProposal) => [
+            x.productId,
+            { pricePaise: x.proposedPrice, costPaise: x.proposedCost },
+          ]),
+        ),
+      );
+    } catch (err: any) {
+      notice(err?.message || "Could not analyze dealer rates", true);
+    } finally {
+      setCopilotBusy(false);
+    }
+  }
+
+  async function scanDealerBill(file?: File) {
+    if (!file) return;
+    setBillScanBusy(true);
+    try {
+      const text = await readShoppingListPhoto(file, () => {});
+      if (!text.trim()) {
+        notice("No readable rates found in that photo. Type or paste rates below.", true);
+        return;
+      }
+      setDealerMsg(text);
+      await runCopilot(text);
+    } catch {
+      notice("Could not scan dealer bill photo", true);
+    } finally {
+      setBillScanBusy(false);
+    }
+  }
+
+  return (
+    <Pop title="Daily Rate & Margin Desk" close={close}>
+      <div className="stack rate-desk-modal">
+        <div className="auth-segmented" role="tablist" aria-label="Rate desk modes">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={deskTab === "sheet"}
+            className={"auth-seg-btn " + (deskTab === "sheet" ? "active" : "")}
+            onClick={() => setDeskTab("sheet")}
+          >
+            <Calculator size={15} />
+            <span>Quick Rate Sheet</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={deskTab === "copilot"}
+            className={"auth-seg-btn " + (deskTab === "copilot" ? "active" : "")}
+            onClick={() => setDeskTab("copilot")}
+          >
+            <Sparkles size={15} />
+            <span>AI Rate &amp; Bill Copilot</span>
+          </button>
+        </div>
+
+        {deskTab === "sheet" ? (
+          <div className="stack">
+            <div className="rate-guide-strip">
+              <span className="rate-step-chip">
+                <b>1.</b> Enter Today&apos;s Cost (₹)
+              </span>
+              <span className="rate-step-chip">
+                <b>2.</b> Sell ₹ updates by your profit rule
+              </span>
+              <span className="rate-step-chip">
+                <b>3.</b> Auto-capped at Packet MRP
+              </span>
+            </div>
+            <div className="rate-filter-bar">
+              <input
+                type="search"
+                placeholder="Filter items in English or తెలుగు..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              <select
+                aria-label="Category filter"
+                value={catFilter}
+                onChange={(e) => setCatFilter(Number(e.target.value))}
+              >
+                <option value={-1}>All categories</option>
+                {cats.map((c, i) => (
+                  <option key={c} value={i}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="inv-filter-pills">
+              <button
+                type="button"
+                className={"pill-btn" + (rateFilterMode === "all" ? " active" : "")}
+                onClick={() => setRateFilterMode("all")}
+              >
+                All ({products.filter((p) => p.active).length})
+              </button>
+              <button
+                type="button"
+                className={"pill-btn" + (rateFilterMode === "missing_cost" ? " active" : "")}
+                onClick={() => setRateFilterMode("missing_cost")}
+              >
+                Needs Cost ({missingCostCount})
+              </button>
+              <button
+                type="button"
+                className={"pill-btn" + (rateFilterMode === "changed" ? " active" : "")}
+                onClick={() => setRateFilterMode("changed")}
+              >
+                Edited ({changedUpdates.length})
+              </button>
+            </div>
+
+            <details className="rate-preset-bar">
+              <summary className="row between wrap">
+                <span>
+                  <b>Bulk profit rule</b> · Apply markup / margin % to items
+                </span>
+                <span className="inv-badge blue-tint">
+                  {bulkMode === "markup_pct"
+                    ? `Markup +${bulkTarget}%`
+                    : bulkMode === "margin_pct"
+                      ? `Margin ${bulkTarget}%`
+                      : bulkMode === "min_profit"
+                        ? `Min ₹${bulkTarget} profit`
+                        : "Manual"}
+                </span>
+              </summary>
+              <div className="stack" style={{ marginTop: 10 }}>
+                <small>
+                  Example: Choose <b>Markup % on Cost</b> with <b>8</b> to add 8% on dealer cost. Check{" "}
+                  <b>Keep price if cost drops</b> so falling rates increase your margin automatically.
+                </small>
+                <div className="rate-bulk-controls">
+                  <select
+                    aria-label="Bulk pricing mode"
+                    value={bulkMode}
+                    onChange={(e) => setBulkMode(e.target.value as PricingMode)}
+                  >
+                    <option value="markup_pct">Markup % on Cost</option>
+                    <option value="margin_pct">Gross Margin %</option>
+                    <option value="min_profit">Min ₹ Profit / unit</option>
+                  </select>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    style={{ width: 88 }}
+                    aria-label="Target value"
+                    value={bulkTarget}
+                    onChange={(e) => setBulkTarget(e.target.value)}
+                  />
+                  <select
+                    aria-label="Bulk rounding"
+                    value={bulkRounding}
+                    onChange={(e) =>
+                      setBulkRounding(e.target.value as PricingRounding)
+                    }
+                  >
+                    <option value="nearest_1">Nearest ₹1</option>
+                    <option value="ceil_1">Round up ₹1</option>
+                    <option value="nearest_5">Nearest ₹5</option>
+                    <option value="exact">Exact paise</option>
+                  </select>
+                  <label
+                    className="row"
+                    style={{ fontSize: 13 }}
+                    title="Keep shelf price when dealer rate falls instead of cutting selling price"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={bulkHold}
+                      onChange={(e) => setBulkHold(e.target.checked)}
+                    />
+                    <span>Keep price if cost drops</span>
+                  </label>
+                  <button
+                    type="button"
+                    className="outline blue-tint"
+                    onClick={applyBulkRuleToVisible}
+                  >
+                    Apply to {visibleProducts.length} items
+                  </button>
+                </div>
+              </div>
+            </details>
+
+            <div className="rate-sheet-list">
+              {visibleProducts.map((p) => {
+                const d = drafts[p.id] || {
+                  costInr: "",
+                  priceInr: String(p.price / 100),
+                  mrpInr: "",
+                };
+                const costP = Math.round((Number(d.costInr) || 0) * 100);
+                const sellP = Math.round((Number(d.priceInr) || 0) * 100);
+                const mrpP = d.mrpInr ? Math.round(Number(d.mrpInr) * 100) : undefined;
+                const wac = computeBatchWac(p.id, batches);
+                const teLabel = productTeluguLabel(p);
+                const markup = priceMarkupPercent(costP, sellP);
+                const margin = grossMarginPercent(costP, sellP);
+                const profit = costP > 0 ? sellP - costP : 0;
+                const overMrp = mrpP !== undefined && sellP > mrpP;
+                const belowCost = costP > 0 && sellP < costP;
+                const changed = sellP !== p.price;
+                const previewComp =
+                  costP > 0 && d.rule && d.rule.mode !== "manual"
+                    ? computeDynamicPrice({
+                        costPrice: costP,
+                        currentPrice: p.price,
+                        mrpPrice: mrpP,
+                        looseKg: loose(p),
+                        rule: d.rule,
+                      })
+                    : undefined;
+                return (
+                  <div
+                    key={p.id}
+                    className={
+                      "rate-sheet-row stack " +
+                      (overMrp || belowCost
+                        ? "rate-warn"
+                        : changed
+                          ? "rate-changed"
+                          : "")
+                    }
+                  >
+                    <div className="row between wrap">
+                      <div className="row wrap">
+                        <b>{p.name}</b>
+                        {teLabel && <span className="te-pill">{teLabel}</span>}
+                        <small>({p.unit})</small>
+                        {wac.wacCost !== undefined && (
+                          <small>· Batch WAC {money(wac.wacCost)}</small>
+                        )}
+                      </div>
+                      <div className="row wrap">
+                        <span className="inv-badge blue-tint">
+                          {formatPricingRule(d.rule)}
+                        </span>
+                        {belowCost && (
+                          <span className="inv-badge out">Loss</span>
+                        )}
+                        {overMrp && (
+                          <span className="inv-badge out">Exceeds MRP</span>
+                        )}
+                        {previewComp?.heldByFloor && (
+                          <button
+                            type="button"
+                            className="inv-badge low"
+                            style={{ border: 0, cursor: "pointer" }}
+                            title="Cost dropped — click to switch to competitive price"
+                            onClick={() =>
+                              updateRow(p, {
+                                priceInr: String(previewComp.competitivePrice / 100),
+                                reason: "Competitive price on cost drop",
+                              })
+                            }
+                          >
+                            Held · Drop to {money(previewComp.competitivePrice)}?
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="rate-inputs-grid">
+                      <label>
+                        Today&apos;s Cost (₹)
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          placeholder="Buy ₹"
+                          value={d.costInr}
+                          onChange={(e) =>
+                            updateRow(p, { costInr: e.target.value }, true)
+                          }
+                        />
+                      </label>
+                      <label>
+                        Your Sell Price (₹)
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="0.01"
+                          value={d.priceInr}
+                          onChange={(e) =>
+                            updateRow(p, {
+                              priceInr: e.target.value,
+                              reason: "Manual rate adjustment",
+                            })
+                          }
+                        />
+                      </label>
+                      <label>
+                        Packet MRP (₹)
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="0.01"
+                          placeholder="Optional"
+                          value={d.mrpInr}
+                          onChange={(e) =>
+                            updateRow(p, { mrpInr: e.target.value })
+                          }
+                        />
+                      </label>
+                    </div>
+                    <div className="rate-row-summary stack">
+                      {costP > 0 ? (
+                        <div className="row between wrap">
+                          <small>
+                            Profit: <b className={profit >= 0 ? "rate-profit-pos" : "rate-profit-neg"}>{money(profit)}</b> · Markup:{" "}
+                            <b>{markup?.toFixed(1)}%</b> · Margin:{" "}
+                            <b>{margin?.toFixed(1)}%</b>
+                            {changed && (
+                              <>
+                                {" "}
+                                · Shelf: {money(p.price)} → <b>{money(sellP)}</b>
+                              </>
+                            )}
+                          </small>
+                          <div className="rate-quick-pcts">
+                            {[5, 8, 10].map((pct) => (
+                              <button
+                                key={pct}
+                                type="button"
+                                className="rate-pct-chip"
+                                title={`Set Sell ₹ to Cost + ${pct}% markup`}
+                                onClick={() => {
+                                  const rule: PricingRule = {
+                                    mode: "markup_pct",
+                                    targetValue: pct,
+                                    holdOnDrop: false,
+                                    rounding: loose(p) ? "exact" : "nearest_1",
+                                  };
+                                  const calc = computeDynamicPrice({
+                                    costPrice: costP,
+                                    currentPrice: p.price,
+                                    mrpPrice: mrpP,
+                                    looseKg: loose(p),
+                                    rule,
+                                  });
+                                  updateRow(p, {
+                                    rule,
+                                    priceInr: String(calc.finalPrice / 100),
+                                    reason: `Quick +${pct}% markup`,
+                                  });
+                                }}
+                              >
+                                +{pct}%
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                        <small>
+                          Shelf price: <b>{money(p.price)}</b> · Enter Today&apos;s Cost to see live profit %
+                        </small>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="modal-sticky-cta">
+              <button
+                type="button"
+                className="primary"
+                disabled={!changedUpdates.length}
+                onClick={() =>
+                  act({ op: "bulk_reprice", updates: changedUpdates }, () => {
+                    notice(`Updated ${changedUpdates.length} product rate(s)`);
+                    close();
+                  })
+                }
+              >
+                {changedUpdates.length
+                  ? `Save ${changedUpdates.length} changed rate${changedUpdates.length === 1 ? "" : "s"}`
+                  : "Enter Today's Cost or Sell ₹ above to save"}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="stack">
+            <small>
+              Paste your wholesaler&apos;s daily WhatsApp rate list or upload a
+              dealer bill photo. The AI Pricing Copilot matches SKUs, applies
+              your % rules &amp; MRP caps, and explains every move.
+            </small>
+            <textarea
+              rows={4}
+              placeholder={
+                "Example dealer rates:\nSunflower oil 156\nWhite sugar 45\nToor dal 173 mrp 190"
+              }
+              value={dealerMsg}
+              onChange={(e) => setDealerMsg(e.target.value)}
+            />
+            <div className="row wrap">
+              <button
+                type="button"
+                className="primary"
+                disabled={!dealerMsg.trim() || copilotBusy}
+                onClick={() => runCopilot(dealerMsg)}
+              >
+                <Sparkles size={15} />
+                <span>
+                  {copilotBusy ? "Analyzing rates..." : "Calculate Prices from Rates"}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="outline blue-tint"
+                disabled={copilotBusy}
+                onClick={() => runCopilot("")}
+              >
+                <TrendingUp size={15} />
+                <span>Audit Store Margins &amp; Expiry</span>
+              </button>
+              <label
+                className="outline"
+                style={{
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                }}
+              >
+                <Camera size={15} />
+                <span>{billScanBusy ? "Scanning bill..." : "Scan Dealer Bill"}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  style={{ display: "none" }}
+                  disabled={billScanBusy}
+                  onChange={(e) => {
+                    void scanDealerBill(e.target.files?.[0]);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+            </div>
+
+            {copilotData && (
+              <div className="stack">
+                <aside className="stack rate-sim-box">
+                  <b>{copilotData.engine}</b>
+                  <small>{copilotData.summary}</small>
+                </aside>
+
+                {copilotData.alerts.length > 0 && (
+                  <div className="stack">
+                    <b>Margin &amp; Expiry Alerts ({copilotData.alerts.length})</b>
+                    {copilotData.alerts.map((al, i) => (
+                      <div
+                        key={al.productId + "-" + i}
+                        className="availability-row needs-check"
+                      >
+                        <span>
+                          <b>{al.productName}</b>: {al.message}
+                        </span>
+                        <span
+                          className={
+                            "inv-badge " +
+                            (al.severity === "High" ? "out" : "low")
+                          }
+                        >
+                          {al.severity}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {copilotData.proposals.length > 0 && (
+                  <div className="stack">
+                    <b>Proposed Rate Updates ({copilotData.proposals.length})</b>
+                    {copilotData.proposals.map((pr) => {
+                      const ov = copilotOverrides[pr.productId] || {
+                        pricePaise: pr.proposedPrice,
+                        costPaise: pr.proposedCost,
+                      };
+                      const checked = selectedIds.has(pr.productId);
+                      return (
+                        <div key={pr.productId} className="card stack">
+                          <div className="row between wrap">
+                            <label className="row">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const next = new Set(selectedIds);
+                                  if (e.target.checked) next.add(pr.productId);
+                                  else next.delete(pr.productId);
+                                  setSelectedIds(next);
+                                }}
+                              />
+                              <b>
+                                {pr.productName} ({pr.unit})
+                              </b>
+                            </label>
+                            <div className="row wrap">
+                              <span className="pill">{pr.strategyLabel}</span>
+                              {pr.mrpSqueezed && (
+                                <span className="inv-badge low">MRP Squeeze</span>
+                              )}
+                            </div>
+                          </div>
+                          <small>{pr.reason}</small>
+                          <div className="row between wrap">
+                            <small>
+                              Cost:{" "}
+                              {pr.currentCost !== undefined
+                                ? `${money(pr.currentCost)} → `
+                                : ""}
+                              <b>{money(ov.costPaise)}</b>
+                              {pr.wacCost !== undefined
+                                ? ` (WAC ${money(pr.wacCost)})`
+                                : ""}
+                              {" · "}Sell: {money(pr.currentPrice)} →{" "}
+                              <b>{money(ov.pricePaise)}</b>
+                              {pr.mrpPrice ? ` (MRP ${money(pr.mrpPrice)})` : ""}
+                            </small>
+                            {pr.heldByFloor &&
+                              pr.competitivePrice < pr.proposedPrice && (
+                                <div className="row">
+                                  <button
+                                    type="button"
+                                    className="outline enter-btn"
+                                    onClick={() =>
+                                      setCopilotOverrides((prev) => ({
+                                        ...prev,
+                                        [pr.productId]: {
+                                          ...ov,
+                                          pricePaise:
+                                            ov.pricePaise === pr.proposedPrice
+                                              ? pr.competitivePrice
+                                              : pr.proposedPrice,
+                                        },
+                                      }))
+                                    }
+                                  >
+                                    {ov.pricePaise === pr.proposedPrice
+                                      ? `Use Competitive ${money(pr.competitivePrice)}`
+                                      : `Hold ${money(pr.proposedPrice)}`}
+                                  </button>
+                                </div>
+                              )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={!selectedIds.size}
+                      onClick={() => {
+                        const updates = copilotData.proposals
+                          .filter((pr) => selectedIds.has(pr.productId))
+                          .map((pr) => {
+                            const ov = copilotOverrides[pr.productId];
+                            return {
+                              id: pr.productId,
+                              costPrice: ov?.costPaise ?? pr.proposedCost,
+                              price: ov?.pricePaise ?? pr.proposedPrice,
+                              ...(pr.mrpPrice !== undefined
+                                ? { mrpPrice: pr.mrpPrice }
+                                : {}),
+                              reason: pr.reason.slice(0, 120),
+                            };
+                          });
+                        act({ op: "bulk_reprice", updates }, () => {
+                          notice(`Applied ${updates.length} copilot price update(s)`);
+                          close();
+                        });
+                      }}
+                    >
+                      Apply {selectedIds.size} Selected Update
+                      {selectedIds.size === 1 ? "" : "s"}
+                    </button>
+                  </div>
+                )}
+
+                {copilotData.unmatched.length > 0 && (
+                  <small>
+                    Unmatched lines: {copilotData.unmatched.join(" · ")}
+                  </small>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </Pop>
   );
 }
@@ -1564,29 +2656,63 @@ function MerchantSecurityCard() {
   );
 }
 
-function MerchantRestockPlanner() {
-  const { state: s, notice } = useApp();
+function MerchantRestockPlanner({
+  onOpenBatch,
+}: {
+  onOpenBatch: (draft: { productId: number; qty: number; costPrice?: number }) => void;
+}) {
+  const { state: s, act, notice } = useApp();
   const [busy, setBusy] = useState(false);
+  const [prioFilter, setPrioFilter] = useState<"All" | "High" | "Medium" | "Low">("All");
   const [plan, setPlan] = useState<{
     engine: string;
     summary: string;
     restock: {
       productId: number;
       productName: string;
+      nameTe?: string;
+      unit?: string;
       currentStock: string;
+      rawStock?: number;
       recommendedAdd: string;
-      priority: string;
+      suggestedQtyNum?: number;
+      costPrice?: number;
+      priority: "High" | "Medium" | "Low";
       reason: string;
     }[];
   }>();
+
+  const counts = plan
+    ? {
+        High: plan.restock.filter((r) => r.priority === "High").length,
+        Medium: plan.restock.filter((r) => r.priority === "Medium").length,
+        Low: plan.restock.filter((r) => r.priority === "Low").length,
+      }
+    : undefined;
+
+  const estimatedBudget = plan
+    ? plan.restock.reduce((sum, r) => {
+        const prod = s.products.find((x) => x.id === r.productId);
+        const unitCost = r.costPrice ?? prod?.costPrice;
+        const qtyNum = r.suggestedQtyNum ?? 0;
+        if (!unitCost || !qtyNum || !prod) return sum;
+        return sum + Math.round((unitCost * qtyNum) / (loose(prod) ? 1000 : 1));
+      }, 0)
+    : 0;
+
+  const visibleRestock = plan
+    ? plan.restock.filter((r) => prioFilter === "All" || r.priority === prioFilter)
+    : [];
+
   return (
-    <div className="card stack">
+    <div className="card stack restock-card">
       <div className="row between wrap">
         <div>
-          <b>AI Restock Planner</b>
+          <b>AI Restock Plan</b>
           <small>
             {" "}
-            · Analyzes low stock and recent sales for {s.store?.name || "your shop"}
+            · Smart low-stock, sales velocity &amp; budget planner for{" "}
+            {s.store?.name || "your shop"}
           </small>
         </div>
         <button
@@ -1607,6 +2733,7 @@ function MerchantRestockPlanner() {
               const data = await res.json();
               if (!res.ok) throw new Error(data.message || "Could not analyze");
               setPlan(data);
+              setPrioFilter("All");
             } catch (e: any) {
               notice(e?.message || "AI restock check failed", true);
             } finally {
@@ -1614,34 +2741,121 @@ function MerchantRestockPlanner() {
             }
           }}
         >
-          {busy ? "Analyzing stock..." : "Get AI restock plan"}
+          <Sparkles size={14} />
+          <span>{busy ? "Analyzing stock..." : plan ? "Refresh AI Plan" : "Get AI Restock Plan"}</span>
         </button>
       </div>
       {plan && (
         <div className="stack">
-          <small>
-            <b>{plan.engine}:</b> {plan.summary}
-          </small>
-          {plan.restock.map((r) => (
-            <div key={r.productId} className="row between wrap">
-              <span>
-                <span
-                  className={
-                    "inv-badge " +
-                    (r.priority === "High"
-                      ? "out"
-                      : r.priority === "Medium"
-                        ? "low"
-                        : "blue-tint")
-                  }
-                >
-                  {r.priority}
-                </span>{" "}
-                <b>{r.productName}</b> ({r.currentStock} left) — {r.reason}
+          <div className="row between wrap">
+            <small>
+              <b>{plan.engine}:</b> {plan.summary}
+            </small>
+            {estimatedBudget > 0 && (
+              <span className="inv-badge blue-tint">
+                Est. supplier budget: {money(estimatedBudget)}
               </span>
-              <b>Order +{r.recommendedAdd}</b>
+            )}
+          </div>
+          {plan.restock.length > 0 && counts && (
+            <div className="row wrap">
+              {(["All", "High", "Medium", "Low"] as const).map((tier) => (
+                <button
+                  key={tier}
+                  type="button"
+                  className={"pill-btn" + (prioFilter === tier ? " active" : "")}
+                  onClick={() => setPrioFilter(tier)}
+                >
+                  {tier === "All"
+                    ? `All (${plan.restock.length})`
+                    : `${tier} (${counts[tier]})`}
+                </button>
+              ))}
             </div>
-          ))}
+          )}
+          <div className="restock-scroll-list">
+            {visibleRestock.map((r) => {
+              const prod = s.products.find((x) => x.id === r.productId);
+              const teLabel = r.nameTe || (prod ? productTeluguLabel(prod) : undefined);
+              const qtyNum =
+                r.suggestedQtyNum ??
+                (prod ? (loose(prod) ? 5000 : 12) : 10);
+              const unitCost = r.costPrice ?? prod?.costPrice;
+              const estLineCost =
+                unitCost && prod
+                  ? Math.round((unitCost * qtyNum) / (loose(prod) ? 1000 : 1))
+                  : undefined;
+              return (
+                <div key={r.productId} className="restock-row row between wrap">
+                  <div className="row" style={{ minWidth: 0, flex: "1 1 240px" }}>
+                    {prod && <Photo p={prod} />}
+                    <div className="stack-tight" style={{ minWidth: 0 }}>
+                      <div className="row wrap">
+                        <span
+                          className={
+                            "inv-badge " +
+                            (r.priority === "High"
+                              ? "out"
+                              : r.priority === "Medium"
+                                ? "low"
+                                : "blue-tint")
+                          }
+                        >
+                          {r.priority}
+                        </span>
+                        <b>{r.productName}</b>
+                        {teLabel && (
+                          <small style={{ color: "#0e6b4a", fontWeight: 600 }}>
+                            {teLabel}
+                          </small>
+                        )}
+                      </div>
+                      <small>
+                        Now: <b>{r.currentStock}</b> · {r.reason}
+                        {estLineCost ? ` · Est. cost ${money(estLineCost)}` : ""}
+                      </small>
+                    </div>
+                  </div>
+                  <div className="row wrap">
+                    <button
+                      type="button"
+                      className="outline enter-btn"
+                      onClick={() =>
+                        onOpenBatch({
+                          productId: r.productId,
+                          qty: qtyNum,
+                          costPrice: unitCost,
+                        })
+                      }
+                    >
+                      + Batch ({r.recommendedAdd})
+                    </button>
+                    {prod && (
+                      <button
+                        type="button"
+                        className="primary enter-btn"
+                        onClick={() =>
+                          act(
+                            {
+                              op: "product",
+                              previous: prod.stock,
+                              product: { ...prod, stock: prod.stock + qtyNum },
+                            },
+                            () => notice(`Added +${r.recommendedAdd} to ${prod.name}`),
+                          )
+                        }
+                      >
+                        Quick +{r.recommendedAdd}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            {!visibleRestock.length && (
+              <small>No items in this priority tier.</small>
+            )}
+          </div>
         </div>
       )}
     </div>
@@ -1660,19 +2874,36 @@ export default function Merchant() {
   const [page, V] = useState("Queue"),
     [q, Q] = useState(""),
     [product, B] = useState<Product & { reserved?: number }>(),
+    [modalName, setModalName] = useState(""),
+    [modalNameTe, setModalNameTe] = useState(""),
+    [modalAliases, setModalAliases] = useState(""),
     [modalUnit, setModalUnit] = useState("1 pack"),
     [modalStock, setModalStock] = useState(0),
     [priceDraft, setPriceDraft] = useState(0),
     [costDraft, setCostDraft] = useState(0),
+    [mrpDraft, setMrpDraft] = useState(""),
+    [ruleMode, setRuleMode] = useState<PricingMode>("manual"),
+    [ruleTarget, setRuleTarget] = useState("5"),
+    [ruleHold, setRuleHold] = useState(true),
+    [ruleRounding, setRuleRounding] = useState<PricingRounding>("nearest_1"),
+    [ruleBasis, setRuleBasis] = useState<CostBasis>("latest"),
+    [simCostDraft, setSimCostDraft] = useState(""),
     [editPhoto, setEditPhoto] = useState(""),
     [removePhoto, setRemovePhoto] = useState(false),
     [qrPhoto, setQrPhoto] = useState(""),
     [removeQr, setRemoveQr] = useState(false),
     [showImport, setShowImport] = useState(false),
     [showBatch, setShowBatch] = useState(false),
+    [batchDraft, setBatchDraft] = useState<
+      { productId: number; qty: number; costPrice?: number } | undefined
+    >(),
     [showScan, setShowScan] = useState(false),
+    [showRateDesk, setShowRateDesk] = useState(false),
     [filter, F] = useState("Active"),
-    [invFilter, setInvFilter] = useState<"All" | "InStock" | "OutStock">("All"),
+    [invFilter, setInvFilter] = useState<"All" | "InStock" | "OutStock" | "LowStock">("All"),
+    [invCat, setInvCat] = useState<number>(-1),
+    [indexBusy, setIndexBusy] = useState(false),
+    [invAiIds, setInvAiIds] = useState<number[] | undefined>(),
     [deepTicketFilter, setDeepTicketFilter] = useState("All");
 
   useNotificationDeepLink((url) => {
@@ -1696,10 +2927,25 @@ export default function Merchant() {
   function openProductModal(p: Product & { reserved?: number }) {
     setEditPhoto("");
     setRemovePhoto(false);
+    setModalName(p.name);
+    setModalNameTe(p.nameTe || productTeluguLabel(p) || "");
+    setModalAliases(p.aliases);
     setModalUnit(p.unit);
     setModalStock(p.stock);
     setPriceDraft(p.price / 100);
     setCostDraft((p.costPrice || 0) / 100);
+    setMrpDraft(p.mrpPrice ? String(p.mrpPrice / 100) : "");
+    const pr = p.pricingRule;
+    setRuleMode(pr?.mode || "manual");
+    setRuleTarget(
+      pr
+        ? String(pr.mode === "min_profit" ? pr.targetValue / 100 : pr.targetValue)
+        : "5",
+    );
+    setRuleHold(pr?.holdOnDrop ?? true);
+    setRuleRounding(pr?.rounding || (loose(p) ? "exact" : "nearest_1"));
+    setRuleBasis(pr?.costBasis || "latest");
+    setSimCostDraft(p.costPrice ? String(p.costPrice / 100) : "");
     B(p);
   }
   const orders = s.orders.filter((o) =>
@@ -1788,7 +3034,7 @@ export default function Merchant() {
           }}
         />
       )}
-      <div className="row between wrap">
+      <div className="row between wrap merchant-topbar">
         <Brand />
         <div className="row wrap">
           <div className="order-filters" role="group" aria-label="Language">
@@ -1917,12 +3163,14 @@ export default function Merchant() {
         <>
           <div className="stack">
             <NotificationPromptBanner roleLabel="merchant" />
+          <div className="merchant-hero-header">
             <div>
               <h1>{storeName}</h1>
               <small>
                 Merchant workspace · {storeCode} · {s.staffName || "Staff"}
               </small>
             </div>
+          </div>
             <div className="stat-strip stat-strip-4">
               <button
                 type="button"
@@ -1991,9 +3239,10 @@ export default function Merchant() {
               </span>
             </aside>
           )}
-          <nav className="row tabs">
+          <nav className="row tabs merchant-tabs">
             {tabs.map((t) => (
               <button
+                aria-label={t === "Lists" ? "Shopping lists" : t}
                 className={
                   (t === page ? "primary " : "") +
                   (t === "Tickets" ? "tab-support-pill" : "")
@@ -2006,7 +3255,7 @@ export default function Merchant() {
               >
                 {t === "Queue" ? (
                   <>
-                    <ClipboardList size={15} />
+                    <ClipboardList size={14} />
                     <span>
                       {(te ? "ఆర్డర్లు" : "Orders") +
                         (orders.filter((o) => !terminal(o)).length
@@ -2016,20 +3265,20 @@ export default function Merchant() {
                   </>
                 ) : t === "Lists" ? (
                   <>
-                    <FileText size={15} />
+                    <FileText size={14} />
                     <span>
-                      {(te ? "షాపింగ్ లిస్ట్‌లు" : "Shopping lists") +
+                      {(te ? "లిస్ట్‌లు" : "Lists") +
                         (s.requests.length ? " (" + s.requests.length + ")" : "")}
                     </span>
                   </>
                 ) : t === "Inventory" ? (
                   <>
-                    <Package size={15} />
+                    <Package size={14} />
                     <span>{te ? "సరుకు" : "Inventory"}</span>
                   </>
                 ) : t === "Tickets" ? (
                   <>
-                    <LifeBuoy size={15} />
+                    <LifeBuoy size={14} />
                     <span>
                       {(te ? "టికెట్లు" : "Tickets") +
                         (openTicketsCount ? " (" + openTicketsCount + ")" : "")}
@@ -2037,17 +3286,17 @@ export default function Merchant() {
                   </>
                 ) : t === "Settings" ? (
                   <>
-                    <Settings size={15} />
+                    <Settings size={14} />
                     <span>{te ? "సెట్టింగ్స్" : "Settings"}</span>
                   </>
                 ) : t === "Reports" ? (
                   <>
-                    <BarChart3 size={15} />
+                    <BarChart3 size={14} />
                     <span>{te ? "లెక్కలు" : "Reports"}</span>
                   </>
                 ) : t === "Team" ? (
                   <>
-                    <Users size={15} />
+                    <Users size={14} />
                     <span>{te ? "సిబ్బంది" : "Team"}</span>
                   </>
                 ) : (
@@ -2072,24 +3321,28 @@ export default function Merchant() {
           )}
           {["Inventory", "Queue"].includes(page) && (
             <input
+              type="search"
               placeholder={
                 page === "Queue"
                   ? "Search order, phone or name"
-                  : "Find a product or barcode"
+                  : "Search English, తెలుగు, pindi, aavalu, mentlulu, jelakara, bellam or barcode…"
               }
               value={q}
-              onChange={(e) => Q(e.target.value)}
+              onChange={(e) => {
+                Q(e.target.value);
+                setInvAiIds(undefined);
+              }}
             />
           )}
           {page === "Queue" && (
             <>
-              <div className="row tabs">
+              <div className="row tabs order-status-pills">
                 {[
-                  "All",
                   "Active",
                   "Submitted",
                   "Packing",
                   "Ready",
+                  "All",
                   "Cancelled",
                   "History",
                 ].map((t) => (
@@ -2141,10 +3394,17 @@ export default function Merchant() {
           )}
           {page === "Inventory" && (
             <>
-              <div className="row" style={{ flexWrap: "wrap" }}>
+              <div className="inv-actions-bar">
                 <button
                   type="button"
                   className="primary"
+                  onClick={() => setShowRateDesk(true)}
+                >
+                  <TrendingUp size={16} /> Daily Rate &amp; Margin Desk
+                </button>
+                <button
+                  type="button"
+                  className="outline"
                   onClick={() => setShowScan(true)}
                 >
                   <Camera size={16} /> Scan packet / Photo
@@ -2169,7 +3429,10 @@ export default function Merchant() {
                 <button
                   type="button"
                   className="outline"
-                  onClick={() => setShowBatch(true)}
+                  onClick={() => {
+                    setBatchDraft(undefined);
+                    setShowBatch(true);
+                  }}
                 >
                   Add supplier batch
                 </button>
@@ -2180,9 +3443,97 @@ export default function Merchant() {
                 >
                   Import CSV
                 </button>
+                <button
+                  type="button"
+                  className="outline blue-tint"
+                  disabled={indexBusy}
+                  onClick={async () => {
+                    setIndexBusy(true);
+                    try {
+                      const res = await fetch("/api/ai/index-catalog", {
+                        method: "POST",
+                        headers: {
+                          "Content-Type": "application/json",
+                          "x-neki": "merchant",
+                        },
+                        body: JSON.stringify({ store: s.store?.id }),
+                      });
+                      if (res.status === 404) {
+                        throw new Error(
+                          "Restart the NeKi server (Ctrl+C then npm run dev) to activate new AI routes.",
+                        );
+                      }
+                      const data = await res.json();
+                      if (!res.ok) throw new Error(data.message || "Indexing failed");
+                      if (Array.isArray(data.items) && data.items.length) {
+                        await act(
+                          { op: "index_catalog", items: data.items },
+                          () =>
+                            notice(
+                              `Indexed ${data.items.length} products in Telugu & English (${data.engine})`,
+                            ),
+                        );
+                      }
+                    } catch (err: any) {
+                      notice(err?.message || "Could not index catalog", true);
+                    } finally {
+                      setIndexBusy(false);
+                    }
+                  }}
+                >
+                  <Sparkles size={15} />
+                  <span>
+                    {indexBusy ? "Indexing..." : "AI Index Telugu & English"}
+                  </span>
+                </button>
               </div>
-              <InventoryEntry />
-              <MerchantRestockPlanner />
+              {(() => {
+                const activeProds = s.products.filter((p) => p.active);
+                const costEntered = activeProds.filter((p) => (p.costPrice || 0) > 0);
+                const belowOrThin = costEntered.filter((p) => {
+                  const m = grossMarginPercent(p.costPrice || 0, p.price) ?? 0;
+                  return p.price < (p.costPrice || 0) || m < (p.pricingRule?.minMarginPct ?? 3);
+                });
+                const avgMarkup = costEntered.length
+                  ? costEntered.reduce(
+                      (acc, p) => acc + (priceMarkupPercent(p.costPrice || 0, p.price) || 0),
+                      0,
+                    ) / costEntered.length
+                  : undefined;
+                return (
+                  <div className="inv-pulse-strip">
+                    <button
+                      type="button"
+                      className="pulse-chip"
+                      onClick={() => setShowRateDesk(true)}
+                    >
+                      <span>Dealer costs filled</span>
+                      <b>{costEntered.length} / {activeProds.length}</b>
+                    </button>
+                    <button
+                      type="button"
+                      className={"pulse-chip" + (belowOrThin.length > 0 ? " warn" : "")}
+                      onClick={() => setShowRateDesk(true)}
+                    >
+                      <span>Margin alerts</span>
+                      <b>{belowOrThin.length}</b>
+                    </button>
+                    <div className="pulse-chip">
+                      <span>Avg markup</span>
+                      <b>{avgMarkup !== undefined ? `${avgMarkup.toFixed(1)}%` : "Set costs"}</b>
+                    </div>
+                  </div>
+                );
+              })()}
+              <div className="merchant-tools-grid">
+                <InventoryEntry />
+                <MerchantRestockPlanner
+                  onOpenBatch={(draft) => {
+                    setBatchDraft(draft);
+                    setShowBatch(true);
+                  }}
+                />
+              </div>
               <div className="inv-toolbar">
                 <div className="inv-filter-pills">
                   <button
@@ -2201,14 +3552,58 @@ export default function Merchant() {
                   </button>
                   <button
                     type="button"
+                    className={"pill-btn" + (invFilter === "LowStock" ? " active" : "")}
+                    onClick={() => setInvFilter("LowStock")}
+                  >
+                    Low ({lowStockItems.length})
+                  </button>
+                  <button
+                    type="button"
                     className={"pill-btn" + (invFilter === "OutStock" ? " active" : "")}
                     onClick={() => setInvFilter("OutStock")}
                   >
-                    Out of Stock ({s.products.filter((p) => p.stock === 0).length})
+                    Out ({s.products.filter((p) => p.stock === 0).length})
                   </button>
+                  <select
+                    aria-label="Filter inventory category"
+                    style={{ minHeight: 34, padding: "4px 10px", fontSize: 13 }}
+                    value={invCat}
+                    onChange={(e) => setInvCat(Number(e.target.value))}
+                  >
+                    <option value={-1}>All categories</option>
+                    {cats.map((c, i) => (
+                      <option key={c} value={i}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  {q.trim().length >= 2 && (
+                    <button
+                      type="button"
+                      className="outline blue-tint enter-btn"
+                      onClick={async () => {
+                        const res = await fetch("/api/ai/smart-search", {
+                          method: "POST",
+                          headers: {
+                            "Content-Type": "application/json",
+                            "x-neki": "merchant",
+                          },
+                          body: JSON.stringify({ query: q, store: s.store?.id }),
+                        });
+                        const data = await res.json();
+                        if (res.ok && Array.isArray(data.productIds)) {
+                          setInvAiIds(data.productIds);
+                          notice(`${data.engine}: ${data.explanation}`);
+                        }
+                      }}
+                    >
+                      <Sparkles size={13} />
+                      <span>AI Search</span>
+                    </button>
+                  )}
                 </div>
                 <small className="workflow-help" style={{ margin: 0 }}>
-                  Booked orders reserve stock immediately; shelf stock deducts after payment &amp; pickup.
+                  Scroll inside the stock box below · Booked orders reserve stock immediately.
                 </small>
               </div>
               {lowStockItems.length > 0 && (
@@ -2238,83 +3633,180 @@ export default function Merchant() {
               {showBatch && (
                 <BatchModal
                   products={s.products}
-                  close={() => setShowBatch(false)}
+                  batches={s.batches || []}
+                  initialDraft={batchDraft}
+                  close={() => {
+                    setShowBatch(false);
+                    setBatchDraft(undefined);
+                  }}
                 />
               )}
-              {s.products
-                .filter(
-                  (p) =>
-                    (invFilter === "All" ||
-                      (invFilter === "InStock" ? p.stock > 0 : p.stock === 0)) &&
-                    (p.name + " " + p.aliases + " " + (p.barcode || ""))
-                      .toLowerCase()
-                      .includes(q.toLowerCase()),
-                )
-                .map((p) => {
-                  const low =
-                    p.stock > 0 &&
-                    p.stock <= (p.lowStockThreshold ?? (loose(p) ? 1000 : 3));
-                  return (
-                    <div
-                      key={p.id}
-                      className={
-                        "row item" +
-                        (p.stock === 0 ? " item-out" : low ? " item-low" : "")
-                      }
-                    >
-                      <Photo p={p} />
-                      <div className="grow">
-                        <b>{p.name}</b>
-                        <small>
-                          {money(p.price)} / {p.unit}
-                          {p.mrpPrice ? " · MRP " + money(p.mrpPrice) : ""}
-                          {!p.active ? " · Hidden" : ""}
-                          {p.barcode ? " · #" + p.barcode : ""}
-                        </small>
-                        {p.costPrice !== undefined && (
-                          <small>
-                            Buy {money(p.costPrice)} · Profit {money(p.price - p.costPrice)} · Markup {priceMarkupPercent(p.costPrice, p.price)?.toFixed(1)}%
-                          </small>
-                        )}
-                      </div>
-                      <small>
-                        {loose(p) ? amount(p, p.stock) + " · " : ""}
-                        {p.stock}
-                        {loose(p) ? " g" : ""} stock
-                        <span
-                          className={
-                            "inv-badge " +
-                            (p.stock === 0 ? "out" : low ? "low" : "ok")
-                          }
-                        >
-                          {p.stock === 0
-                            ? "Out"
-                            : low
-                              ? "Low"
-                              : "In stock"}
-                        </span>
-                        {(p.reserved || 0) > 0 && (
-                          <>
-                            <br />
-                            {p.reserved} in orders · {Math.max(0, p.stock - (p.reserved || 0))} free
-                          </>
-                        )}
-                        {p.quoted ? (
-                          <>
-                            <br />
-                            {p.quoted} quoted
-                          </>
-                        ) : null}
-                      </small>
-                      <button
-                        className="outline"
-                        onClick={() => openProductModal(p)}
+              {showRateDesk && (
+                <DailyRateDeskModal
+                  products={s.products}
+                  batches={s.batches || []}
+                  close={() => setShowRateDesk(false)}
+                />
+              )}
+              <div className="inv-scroll-list">
+                {s.products
+                  .filter((p) => {
+                    const low =
+                      p.stock > 0 &&
+                      p.stock <= (p.lowStockThreshold ?? (loose(p) ? 1000 : 3));
+                    const statusOk =
+                      invFilter === "All" ||
+                      (invFilter === "InStock"
+                        ? p.stock > 0
+                        : invFilter === "LowStock"
+                          ? low
+                          : p.stock === 0);
+                    const catOk = invCat < 0 || p.cat === invCat;
+                    const qClean = q.trim();
+                    const searchOk =
+                      !qClean ||
+                      scoreProductSearch(qClean, p) >= 32 ||
+                      Boolean(invAiIds?.includes(p.id));
+                    return statusOk && catOk && searchOk;
+                  })
+                  .sort((a, b) =>
+                    q.trim()
+                      ? scoreProductSearch(q, b) - scoreProductSearch(q, a)
+                      : a.id - b.id,
+                  )
+                  .map((p) => {
+                    const low =
+                      p.stock > 0 &&
+                      p.stock <= (p.lowStockThreshold ?? (loose(p) ? 1000 : 3));
+                    const wac = computeBatchWac(p.id, s.batches || []);
+                    const teLabel = productTeluguLabel(p);
+                    const margin =
+                      p.costPrice && p.costPrice > 0
+                        ? grossMarginPercent(p.costPrice, p.price)
+                        : undefined;
+                    const squeezed =
+                      margin !== undefined &&
+                      margin < (p.pricingRule?.minMarginPct ?? 3);
+                    return (
+                      <div
+                        key={p.id}
+                        className={
+                          "row item inv-card" +
+                          (p.stock === 0 ? " item-out" : low ? " item-low" : "")
+                        }
                       >
-                        Edit
-                      </button>
-                    </div>
-                  );
-                })}
+                        <Photo p={p} />
+                        <div className="grow">
+                          <div className="row wrap">
+                            <b>{p.name}</b>
+                            {teLabel && (
+                              <span className="te-pill">{teLabel}</span>
+                            )}
+                            {p.pricingRule && p.pricingRule.mode !== "manual" && (
+                              <span className="inv-badge blue-tint">
+                                {formatPricingRule(p.pricingRule)}
+                              </span>
+                            )}
+                            {p.costPrice !== undefined && p.price < p.costPrice && (
+                              <span className="inv-badge out">Below cost</span>
+                            )}
+                            {squeezed && p.price >= (p.costPrice || 0) && (
+                              <span className="inv-badge low">Thin margin</span>
+                            )}
+                          </div>
+                          <small>
+                            {money(p.price)} / {p.unit}
+                            {p.mrpPrice ? " · MRP " + money(p.mrpPrice) : ""}
+                            {!p.active ? " · Hidden" : ""}
+                            {p.barcode ? " · #" + p.barcode : ""}
+                          </small>
+                          {p.costPrice !== undefined && (
+                            <small>
+                              Buy {money(p.costPrice)}
+                              {wac.wacCost !== undefined && wac.wacCost !== p.costPrice
+                                ? ` (WAC ${money(wac.wacCost)})`
+                                : ""}{" "}
+                              · Profit {money(p.price - p.costPrice)} · Markup{" "}
+                              {priceMarkupPercent(p.costPrice, p.price)?.toFixed(1)}% (Margin{" "}
+                              {margin?.toFixed(1)}%)
+                            </small>
+                          )}
+                        </div>
+                        <div className="inv-card-side">
+                          <small className="inv-stock-meta">
+                            {loose(p) ? amount(p, p.stock) + " · " : ""}
+                            {p.stock}
+                            {loose(p) ? " g" : ""} stock
+                            <span
+                              className={
+                                "inv-badge " +
+                                (p.stock === 0 ? "out" : low ? "low" : "ok")
+                              }
+                            >
+                              {p.stock === 0
+                                ? "Out"
+                                : low
+                                  ? "Low"
+                                  : "In stock"}
+                            </span>
+                            {(p.reserved || 0) > 0 && (
+                              <>
+                                <br />
+                                {p.reserved} in orders · {Math.max(0, p.stock - (p.reserved || 0))} free
+                              </>
+                            )}
+                            {p.quoted ? (
+                              <>
+                                <br />
+                                {p.quoted} quoted
+                              </>
+                            ) : null}
+                          </small>
+                          <div className="inv-stepper" role="group" aria-label={`Quick stock adjust for ${p.name}`}>
+                            <button
+                              type="button"
+                              aria-label="Decrease stock"
+                              title={loose(p) ? "-250 g" : "-1"}
+                              disabled={p.stock <= 0}
+                              onClick={() => {
+                                const step = loose(p) ? 250 : 1;
+                                const nextStock = Math.max(0, p.stock - step);
+                                act({
+                                  op: "product",
+                                  previous: p.stock,
+                                  product: { ...p, stock: nextStock },
+                                });
+                              }}
+                            >
+                              −
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Increase stock"
+                              title={loose(p) ? "+250 g" : "+1"}
+                              onClick={() => {
+                                const step = loose(p) ? 250 : 1;
+                                act({
+                                  op: "product",
+                                  previous: p.stock,
+                                  product: { ...p, stock: p.stock + step },
+                                });
+                              }}
+                            >
+                              +
+                            </button>
+                          </div>
+                          <button
+                            className="outline inv-edit-btn"
+                            onClick={() => openProductModal(p)}
+                          >
+                            Edit
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
               {(s.batches || []).length > 0 && (
                 <details className="original-list-text">
                   <summary>
@@ -2324,13 +3816,13 @@ export default function Merchant() {
                     {(s.batches || []).slice(0, 12).map((b) => {
                       const p = s.products.find((x) => x.id === b.productId);
                       return (
-                        <div key={b.id} className="row between">
+                        <div key={b.id} className="row between wrap">
                           <span>
                             <b>{p?.name || "#" + b.productId}</b> · {b.batchCode}{" "}
                             · {b.supplier}
                           </span>
                           <small>
-                            +{b.qty} · Cost {money(b.costPrice)} · Exp{" "}
+                            {b.remainingQty}/{b.qty} left · Cost {money(b.costPrice)} · Exp{" "}
                             {b.expiryDate}
                           </small>
                         </div>
@@ -2348,6 +3840,17 @@ export default function Merchant() {
                 onSubmit={(e) => {
                   e.preventDefault();
                   const f = new FormData(e.currentTarget);
+                  const targetNum = Number(ruleTarget) || 0;
+                  const nextRule: PricingRule = {
+                    mode: ruleMode,
+                    targetValue:
+                      ruleMode === "min_profit"
+                        ? Math.round(targetNum * 100)
+                        : targetNum,
+                    holdOnDrop: ruleHold,
+                    rounding: ruleRounding,
+                    costBasis: ruleBasis,
+                  };
                   act(
                     {
                       op: "product",
@@ -2358,13 +3861,13 @@ export default function Merchant() {
                         ...product,
                         ...Object.fromEntries(f),
                         active: f.has("active"),
-                        price: Math.round(Number(f.get("price")) * 100),
-                        costPrice: f.get("costPrice")
-                          ? Math.round(Number(f.get("costPrice")) * 100)
+                        price: Math.round(priceDraft * 100),
+                        costPrice:
+                          costDraft > 0 ? Math.round(costDraft * 100) : undefined,
+                        mrpPrice: mrpDraft.trim()
+                          ? Math.round(Number(mrpDraft) * 100)
                           : undefined,
-                        mrpPrice: f.get("mrpPrice")
-                          ? Math.round(Number(f.get("mrpPrice")) * 100)
-                          : undefined,
+                        pricingRule: nextRule,
                         stock: Number(f.get("stock")),
                         cat: Number(f.get("cat")),
                       },
@@ -2389,11 +3892,67 @@ export default function Merchant() {
                 />
                 <label>
                   Name
-                  <input name="name" required defaultValue={product.name} />
+                  <input
+                    name="name"
+                    required
+                    value={modalName}
+                    onChange={(e) => setModalName(e.target.value)}
+                  />
                 </label>
+                <div className="row between wrap">
+                  <label className="grow">
+                    Telugu label (తెలుగు పేరు)
+                    <input
+                      name="nameTe"
+                      placeholder="e.g. రాగి పిండి"
+                      value={modalNameTe}
+                      onChange={(e) => setModalNameTe(e.target.value)}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="outline blue-tint enter-btn"
+                    style={{ alignSelf: "flex-end" }}
+                    onClick={async () => {
+                      if (!modalName.trim()) return;
+                      const res = await fetch("/api/ai/index-catalog", {
+                        method: "POST",
+                        headers: {
+                          "Content-Type": "application/json",
+                          "x-neki": "merchant",
+                        },
+                        body: JSON.stringify({
+                          store: s.store?.id,
+                          items: [
+                            {
+                              id: product.id,
+                              name: modalName,
+                              nameTe: modalNameTe,
+                              aliases: modalAliases,
+                            },
+                          ],
+                        }),
+                      });
+                      const data = await res.json();
+                      const first = data?.items?.[0];
+                      if (res.ok && first) {
+                        if (first.nameTe) setModalNameTe(first.nameTe);
+                        if (first.aliases) setModalAliases(first.aliases);
+                        notice(`Indexed Telugu & English via ${data.engine}`);
+                      }
+                    }}
+                  >
+                    <Sparkles size={14} />
+                    <span>AI Telugu/English Index</span>
+                  </button>
+                </div>
                 <label>
-                  Search aliases
-                  <input name="aliases" defaultValue={product.aliases} />
+                  Search aliases (English + Roman Telugu + తెలుగు)
+                  <input
+                    name="aliases"
+                    value={modalAliases}
+                    onChange={(e) => setModalAliases(e.target.value)}
+                  />
                 </label>
                 <label>
                   Category
@@ -2437,7 +3996,7 @@ export default function Merchant() {
                     type="number"
                     min=".01"
                     step=".01"
-                    defaultValue={product.price / 100}
+                    value={priceDraft || ""}
                     onChange={(e) => setPriceDraft(Number(e.target.value) || 0)}
                   />
                 </label>
@@ -2477,31 +4036,226 @@ export default function Merchant() {
                     type="number"
                     min="0"
                     step=".01"
-                    defaultValue={
-                      product.costPrice !== undefined
-                        ? product.costPrice / 100
-                        : ""
-                    }
+                    value={costDraft || ""}
                     onChange={(e) => setCostDraft(Number(e.target.value) || 0)}
                   />
                 </label>
                 {costDraft > 0 && (
                   <div className="card stack" aria-live="polite">
-                    <b>Price and profit guide</b>
-                    <small>Markup: {priceMarkupPercent(costDraft * 100, priceDraft * 100)?.toFixed(1)}% · Gross margin: {grossMarginPercent(costDraft * 100, priceDraft * 100)?.toFixed(1)}%</small>
-                    <small>Estimated profit: {money(Math.round((priceDraft - costDraft) * 100))} per {product.unit}.</small>
-                    {product.costPrice && product.price && <small>Keeping the saved {priceMarkupPercent(product.costPrice, product.price)?.toFixed(1)}% markup, a buying cost of {money(Math.round(costDraft * 100))} suggests selling at {money(suggestedSellingPrice(product.costPrice, product.price, Math.round(costDraft * 100)) || 0)}.</small>}
+                    <div className="row between wrap">
+                      <b>Price and profit guide</b>
+                      {priceDraft > costDraft && (
+                        <button
+                          type="button"
+                          className="outline enter-btn"
+                          onClick={() => {
+                            const m = priceMarkupPercent(
+                              costDraft * 100,
+                              priceDraft * 100,
+                            );
+                            if (m !== undefined) {
+                              setRuleMode("markup_pct");
+                              setRuleTarget(m.toFixed(2));
+                            }
+                          }}
+                        >
+                          Lock {priceMarkupPercent(costDraft * 100, priceDraft * 100)?.toFixed(1)}% markup rule
+                        </button>
+                      )}
+                    </div>
+                    <small>
+                      Markup: {priceMarkupPercent(costDraft * 100, priceDraft * 100)?.toFixed(1)}% · Gross margin:{" "}
+                      {grossMarginPercent(costDraft * 100, priceDraft * 100)?.toFixed(1)}%
+                    </small>
+                    <small>
+                      Estimated profit: {money(Math.round((priceDraft - costDraft) * 100))} per {product.unit}.
+                    </small>
+                    {product.costPrice && product.price && (
+                      <small>
+                        Keeping the saved {priceMarkupPercent(product.costPrice, product.price)?.toFixed(1)}% markup, a buying cost of{" "}
+                        {money(Math.round(costDraft * 100))} suggests selling at{" "}
+                        {money(suggestedSellingPrice(product.costPrice, product.price, Math.round(costDraft * 100)) || 0)}.
+                      </small>
+                    )}
                   </div>
                 )}
                 <label>
                   MRP in INR (optional)
-                  <input name="mrpPrice" type="number" min=".01" step=".01" defaultValue={product.mrpPrice ? product.mrpPrice / 100 : ""} />
+                  <input
+                    name="mrpPrice"
+                    type="number"
+                    min=".01"
+                    step=".01"
+                    value={mrpDraft}
+                    onChange={(e) => setMrpDraft(e.target.value)}
+                  />
                 </label>
+                <div className="card stack rate-sim-box">
+                  <b>Auto-Pricing Rule &amp; Daily Rate Simulator</b>
+                  <div className="rate-inputs-grid">
+                    <label>
+                      Strategy
+                      <select
+                        value={ruleMode}
+                        onChange={(e) => {
+                          const nextMode = e.target.value as PricingMode;
+                          setRuleMode(nextMode);
+                          if (costDraft > 0 && priceDraft > costDraft) {
+                            if (nextMode === "markup_pct") {
+                              setRuleTarget(
+                                (priceMarkupPercent(costDraft * 100, priceDraft * 100) ?? 5).toFixed(2),
+                              );
+                            } else if (nextMode === "margin_pct") {
+                              setRuleTarget(
+                                (grossMarginPercent(costDraft * 100, priceDraft * 100) ?? 5).toFixed(2),
+                              );
+                            } else if (nextMode === "min_profit") {
+                              setRuleTarget((priceDraft - costDraft).toFixed(2));
+                            }
+                          }
+                        }}
+                      >
+                        <option value="manual">Manual fixed price</option>
+                        <option value="markup_pct">Markup % on cost</option>
+                        <option value="margin_pct">Gross margin %</option>
+                        <option value="min_profit">Fixed ₹ profit</option>
+                      </select>
+                    </label>
+                    {ruleMode !== "manual" && (
+                      <label>
+                        {ruleMode === "min_profit" ? "Min Profit (₹)" : "Target (%)"}
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={ruleTarget}
+                          onChange={(e) => setRuleTarget(e.target.value)}
+                        />
+                      </label>
+                    )}
+                    <label>
+                      Rounding
+                      <select
+                        value={ruleRounding}
+                        onChange={(e) =>
+                          setRuleRounding(e.target.value as PricingRounding)
+                        }
+                      >
+                        <option value="nearest_1">Nearest ₹1</option>
+                        <option value="ceil_1">Round up ₹1</option>
+                        <option value="nearest_5">Nearest ₹5</option>
+                        <option value="exact">Exact paise</option>
+                      </select>
+                    </label>
+                  </div>
+                  {ruleMode !== "manual" && (
+                    <>
+                      <div className="row between wrap">
+                        <label className="row">
+                          <input
+                            type="checkbox"
+                            checked={ruleHold}
+                            onChange={(e) => setRuleHold(e.target.checked)}
+                          />
+                          <span>Hold selling price when dealer cost drops (extra margin)</span>
+                        </label>
+                        <select
+                          aria-label="Cost basis"
+                          value={ruleBasis}
+                          onChange={(e) => setRuleBasis(e.target.value as CostBasis)}
+                        >
+                          <option value="latest">Use latest dealer cost</option>
+                          <option value="wac">Use batch avg (WAC)</option>
+                        </select>
+                      </div>
+                      <div className="row wrap">
+                        <label className="grow">
+                          Test tomorrow&apos;s dealer cost (₹)
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            placeholder="e.g. 156 or 173"
+                            value={simCostDraft}
+                            onChange={(e) => setSimCostDraft(e.target.value)}
+                          />
+                        </label>
+                        {costDraft > 0 && (
+                          <button
+                            type="button"
+                            className="outline enter-btn"
+                            onClick={() => {
+                              const nextPrice = computeDynamicPrice({
+                                costPrice: Math.round(costDraft * 100),
+                                currentPrice: Math.round(priceDraft * 100),
+                                mrpPrice: mrpDraft ? Math.round(Number(mrpDraft) * 100) : undefined,
+                                looseKg: modalUnit.trim() === "kg",
+                                rule: {
+                                  mode: ruleMode,
+                                  targetValue:
+                                    ruleMode === "min_profit"
+                                      ? Math.round((Number(ruleTarget) || 0) * 100)
+                                      : Number(ruleTarget) || 0,
+                                  holdOnDrop: ruleHold,
+                                  rounding: ruleRounding,
+                                },
+                              });
+                              setPriceDraft(nextPrice.finalPrice / 100);
+                            }}
+                          >
+                            Apply rule to selling price
+                          </button>
+                        )}
+                      </div>
+                      {Number(simCostDraft) > 0 && (() => {
+                        const simRule: PricingRule = {
+                          mode: ruleMode,
+                          targetValue:
+                            ruleMode === "min_profit"
+                              ? Math.round((Number(ruleTarget) || 0) * 100)
+                              : Number(ruleTarget) || 0,
+                          holdOnDrop: ruleHold,
+                          rounding: ruleRounding,
+                          minMarginPct: 3,
+                        };
+                        const sim = computeDynamicPrice({
+                          costPrice: Math.round(Number(simCostDraft) * 100),
+                          currentPrice: Math.round(priceDraft * 100),
+                          mrpPrice: mrpDraft ? Math.round(Number(mrpDraft) * 100) : undefined,
+                          looseKg: modalUnit.trim() === "kg",
+                          rule: simRule,
+                        });
+                        return (
+                          <small>
+                            At dealer cost {money(Math.round(Number(simCostDraft) * 100))}:{" "}
+                            <b>Sell {money(sim.finalPrice)}</b> · Profit{" "}
+                            <b>{money(sim.profitPaise)}</b> ({sim.markupPct?.toFixed(1)}% markup)
+                            {sim.heldByFloor
+                              ? ` · Held steady (competitive price ${money(sim.competitivePrice)})`
+                              : ""}
+                            {sim.clampedByMrp ? " · Clamped by MRP!" : ""}
+                          </small>
+                        );
+                      })()}
+                    </>
+                  )}
+                </div>
                 <small>Selling price cannot be higher than MRP. Previous MRP values remain in the merchant history.</small>
                 {(product.mrpHistory || []).length > 0 && (
                   <details className="original-list-text">
                     <summary>Previous MRP values (inactive)</summary>
                     {(product.mrpHistory || []).map((entry, index) => <small key={entry.changedAt + "-" + index}>{money(entry.price)} · inactive since {new Date(entry.changedAt).toLocaleDateString("en-IN")}</small>)}
+                  </details>
+                )}
+                {(product.priceHistory || []).length > 0 && (
+                  <details className="original-list-text">
+                    <summary>Cost &amp; selling price history ({product.priceHistory!.length})</summary>
+                    {product.priceHistory!.slice(0, 8).map((h, i) => (
+                      <small key={h.at + "-" + i}>
+                        {time(h.at)} · Sell {money(h.price)}
+                        {h.costPrice !== undefined ? ` · Cost ${money(h.costPrice)}` : ""} — {h.reason}
+                      </small>
+                    ))}
                   </details>
                 )}
                 <label>
@@ -2723,43 +4477,72 @@ export default function Merchant() {
             </div>
           )}
           {page === "Reports" && (
-            <div className="stack">
+            <div className="merchant-tools-grid">
               <div className="card stack">
-                <h2>Today's sales</h2>
-                <strong>Collected {sum()}</strong>
-                {["Cash", "UPI", "Demo prepaid"].map((m) => (
-                  <div key={m}>
-                    {m} · {sum(m)}
+                <div className="row between wrap">
+                  <h2>Today&apos;s sales</h2>
+                  <span className="inv-badge ok">{totals.length} collected</span>
+                </div>
+                <div className="report-kpi-grid">
+                  <div className="report-kpi">
+                    <small>Collected today</small>
+                    <strong>{sum()}</strong>
                   </div>
-                ))}
-                <span>{totals.length} orders picked up today</span>
-                <h3>Summary</h3>
-                <span>
-                  Pending pickup total{" "}
-                  {money(
-                    s.orders
-                      .filter((o) => !terminal(o))
-                      .reduce((n, o) => n + o.total - o.paid, 0),
+                  <div className="report-kpi">
+                    <small>Est. profit</small>
+                    <strong>
+                      {collectedWithCost.length
+                        ? money(marginRevenue - marginCost)
+                        : "Set costs"}
+                    </strong>
+                  </div>
+                  <div className="report-kpi">
+                    <small>Pending pickup due</small>
+                    <strong>
+                      {money(
+                        s.orders
+                          .filter((o) => !terminal(o))
+                          .reduce((n, o) => n + o.total - o.paid, 0),
+                      )}
+                    </strong>
+                  </div>
+                </div>
+                <div className="row wrap">
+                  {["Cash", "UPI", "Demo prepaid"].map((m) => (
+                    <span key={m} className="inv-badge blue-tint">
+                      {m} · {sum(m)}
+                    </span>
+                  ))}
+                </div>
+                <div className="rate-row-summary stack">
+                  <small>
+                    {s.orders.filter((o) => o.status === "No-show").length} missed
+                    pickups · {s.orders.filter((o) => o.status === "Cancelled").length}{" "}
+                    cancelled orders
+                  </small>
+                  {collectedWithCost.length ? (
+                    <small>
+                      Margin tracked across {money(marginRevenue)} collected sales
+                    </small>
+                  ) : (
+                    canManageCatalog && (
+                      <button
+                        type="button"
+                        className="outline blue-tint"
+                        onClick={() => {
+                          V("Inventory");
+                          setShowRateDesk(true);
+                        }}
+                      >
+                        <TrendingUp size={15} /> Add dealer costs to see profit
+                      </button>
+                    )
                   )}
-                </span>
-                <span>
-                  {s.orders.filter((o) => o.status === "No-show").length} missed
-                  pickups
-                </span>
-                <span>
-                  {s.orders.filter((o) => o.status === "Cancelled").length}{" "}
-                  cancelled orders
-                </span>
-                <span>
-                  Profit (on items with cost entered):{" "}
-                  {collectedWithCost.length
-                    ? `${money(marginRevenue - marginCost)} on ${money(marginRevenue)} sales`
-                    : "Add cost prices in Inventory to see profit"}
-                </span>
+                </div>
               </div>
               {s.statement && (
                 <div className="card stack">
-                  <div className="row between">
+                  <div className="row between wrap">
                     <h2>Payment summary</h2>
                     {canManageCatalog && (
                       <a className="outline" href="/api/export">
@@ -2767,17 +4550,29 @@ export default function Merchant() {
                       </a>
                     )}
                   </div>
-                  <span>Online payments: {money(s.statement.captures)}</span>
-                  <span>Cash / UPI at shop: {money(s.statement.counter)}</span>
-                  <span>Refunds: {money(s.statement.refunds)}</span>
-                  <strong>
-                    Net total: {money(s.statement.netSettlement)}
-                  </strong>
+                  <div className="report-kv-list stack">
+                    <div className="row between wrap">
+                      <span>Online payments</span>
+                      <b>{money(s.statement.captures)}</b>
+                    </div>
+                    <div className="row between wrap">
+                      <span>Cash / UPI at shop</span>
+                      <b>{money(s.statement.counter)}</b>
+                    </div>
+                    <div className="row between wrap">
+                      <span>Refunds</span>
+                      <b>{money(s.statement.refunds)}</b>
+                    </div>
+                    <div className="row between wrap rate-row-summary">
+                      <strong>Net settlement</strong>
+                      <strong>{money(s.statement.netSettlement)}</strong>
+                    </div>
+                  </div>
                   {s.statement.exceptions.length > 0 && (
                     <div className="stack">
                       <b>Needs check ({s.statement.exceptions.length})</b>
                       {s.statement.exceptions.map((ex) => (
-                        <div key={ex.id} className="row between">
+                        <div key={ex.id} className="row between wrap">
                           <span>
                             {ex.orderId} · {ex.kind} · {money(ex.amount)} (
                             {ex.status})
@@ -2813,7 +4608,7 @@ export default function Merchant() {
             </div>
           )}
           {page === "Team" && role === "Owner" && (
-            <div className="stack">
+            <div className="merchant-tools-grid">
               <form
                 className="card stack"
                 onSubmit={(e) => {
@@ -2834,12 +4629,12 @@ export default function Merchant() {
                 }}
               >
                 <b>Add or update staff member</b>
-                <div className="row">
-                  <label className="grow">
+                <div className="merchant-form-grid">
+                  <label>
                     Name
                     <input name="name" required maxLength={60} />
                   </label>
-                  <label className="grow">
+                  <label>
                     Mobile
                     <input
                       name="phone"
@@ -2849,9 +4644,7 @@ export default function Merchant() {
                       maxLength={10}
                     />
                   </label>
-                </div>
-                <div className="row">
-                  <label className="grow">
+                  <label>
                     Role
                     <select name="role" defaultValue="Packer">
                       <option value="Owner">Owner</option>
@@ -2860,7 +4653,7 @@ export default function Merchant() {
                       <option value="Cashier">Cashier</option>
                     </select>
                   </label>
-                  <label className="grow">
+                  <label>
                     Password
                     <input
                       name="password"
@@ -2874,7 +4667,7 @@ export default function Merchant() {
               <div className="card stack">
                 <b>Active team ({(s.members || []).length})</b>
                 {(s.members || []).map((m) => (
-                  <div key={m.id} className="row between">
+                  <div key={m.id} className="row between wrap">
                     <span>
                       <b>{m.name}</b> · {m.phone} · {m.role}
                     </span>

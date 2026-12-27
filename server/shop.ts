@@ -9,6 +9,12 @@ import {
   StockProposal,
   ListRequest,
   Line,
+  PricingRule,
+  PricingMode,
+  PricingRounding,
+  CostBasis,
+  PriceHistoryEntry,
+  autoEnrichProductAliases,
   amount,
   bill,
   money,
@@ -122,7 +128,14 @@ export function view(s: Shop, staff: boolean, user?: User) {
       .filter((p) => staff || p.active)
       .map((p) => ({
         ...p,
-        ...(staff ? {} : { costPrice: undefined, mrpHistory: undefined }),
+        ...(staff
+          ? {}
+          : {
+              costPrice: undefined,
+              mrpHistory: undefined,
+              pricingRule: undefined,
+              priceHistory: undefined,
+            }),
         stock: Math.max(0, p.stock - (staff ? 0 : held(s, p.id))),
         reserved: staff ? held(s, p.id) : 0,
         quoted: staff ? quoted(s, p.id) : 0,
@@ -233,6 +246,8 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "settings",
     "product",
     "import_products",
+    "bulk_reprice",
+    "index_catalog",
     "deduct",
     "list_text",
     "quote",
@@ -256,6 +271,8 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "settings",
     "product",
     "import_products",
+    "bulk_reprice",
+    "index_catalog",
     "deduct",
     "list_text",
     "quote",
@@ -295,6 +312,57 @@ export function canStaffPerform(role: StaffRole, op: string) {
   return ROLE_OPS[role]?.has(op) ?? false;
 }
 
+function sanitizePricingRule(raw: any): PricingRule | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const mode = String(raw.mode || "manual") as PricingMode;
+  check(
+    ["manual", "markup_pct", "margin_pct", "min_profit"].includes(mode),
+    "Invalid pricing rule mode",
+  );
+  const rounding = String(raw.rounding || "nearest_1") as PricingRounding;
+  check(
+    ["nearest_1", "ceil_1", "nearest_5", "exact"].includes(rounding),
+    "Invalid price rounding",
+  );
+  const targetRaw = Number(raw.targetValue ?? 0);
+  check(
+    Number.isFinite(targetRaw) && targetRaw >= 0 && targetRaw <= 1000000,
+    "Pricing rule target out of range",
+  );
+  if (mode === "margin_pct") {
+    check(targetRaw < 95, "Gross margin percentage must be under 95%");
+  }
+  const costBasis = raw.costBasis
+    ? (String(raw.costBasis) as CostBasis)
+    : undefined;
+  if (costBasis) {
+    check(["latest", "wac"].includes(costBasis), "Invalid cost basis");
+  }
+  const minMarginPct =
+    raw.minMarginPct !== undefined && raw.minMarginPct !== ""
+      ? Number(raw.minMarginPct)
+      : undefined;
+  if (minMarginPct !== undefined) {
+    check(
+      Number.isFinite(minMarginPct) && minMarginPct >= 0 && minMarginPct <= 90,
+      "Invalid minimum margin percentage",
+    );
+  }
+  return {
+    mode,
+    targetValue:
+      mode === "min_profit"
+        ? Math.round(targetRaw)
+        : Math.round(targetRaw * 100) / 100,
+    holdOnDrop: raw.holdOnDrop !== false,
+    rounding,
+    ...(costBasis ? { costBasis } : {}),
+    ...(minMarginPct !== undefined
+      ? { minMarginPct: Math.round(minMarginPct * 10) / 10 }
+      : {}),
+  };
+}
+
 export function command(
   s: Shop,
   a: any,
@@ -310,7 +378,13 @@ export function command(
       role + " role is not permitted to perform " + op,
     );
   }
-  if (op === "settings" || op === "product" || op === "import_products") {
+  if (
+    op === "settings" ||
+    op === "product" ||
+    op === "import_products" ||
+    op === "bulk_reprice" ||
+    op === "index_catalog"
+  ) {
     check(staff, "Staff login required");
     if (op === "settings") {
       const b = a.settings;
@@ -373,6 +447,11 @@ export function command(
             (barcode && p.barcode && p.barcode === barcode) ||
             p.name.toLowerCase() === name.toLowerCase(),
         );
+        const enriched = autoEnrichProductAliases(
+          name,
+          aliases || existing?.aliases || "",
+          row.nameTe ? String(row.nameTe).trim().slice(0, 60) : existing?.nameTe,
+        );
         if (existing) {
           const wasZero = existing.stock === 0;
           if (unit !== existing.unit)
@@ -383,7 +462,8 @@ export function command(
           const nextStock = int(existing.stock + stock, held(s, existing.id));
           existing.price = price;
           existing.stock = nextStock;
-          existing.aliases = aliases || existing.aliases;
+          existing.aliases = enriched.aliases;
+          if (enriched.nameTe) existing.nameTe = enriched.nameTe;
           existing.barcode = barcode || existing.barcode;
           existing.costPrice = costPrice ?? existing.costPrice;
           existing.active =
@@ -396,7 +476,8 @@ export function command(
             id,
             unit,
             name,
-            aliases,
+            ...(enriched.nameTe ? { nameTe: enriched.nameTe } : {}),
+            aliases: enriched.aliases,
             price,
             stock,
             active: row.active === undefined ? true : !!row.active,
@@ -408,6 +489,91 @@ export function command(
         }
       }
       return { created, updated };
+    } else if (op === "bulk_reprice") {
+      check(
+        Array.isArray(a.updates) && a.updates.length > 0 && a.updates.length <= 200,
+        "Provide 1 to 200 price updates",
+      );
+      const now = Date.now();
+      let updated = 0;
+      for (const row of a.updates) {
+        const pid = Number(row?.id);
+        const prev = s.products.find((p) => p.id === pid);
+        check(prev, "Product not found for reprice");
+        const nextPrice = int(
+          Math.round(Number(row.price)),
+          loose(prev) ? 500 : 1,
+          1000000,
+        );
+        const nextCost =
+          row.costPrice !== undefined && row.costPrice !== ""
+            ? int(Math.round(Number(row.costPrice)), 0, 1000000)
+            : prev.costPrice;
+        const nextMrp =
+          row.mrpPrice !== undefined && row.mrpPrice !== ""
+            ? int(Math.round(Number(row.mrpPrice)), 1, 1000000)
+            : row.mrpPrice === null
+              ? undefined
+              : prev.mrpPrice;
+        check(
+          nextMrp === undefined || nextPrice <= nextMrp,
+          `Selling price for ${prev.name} cannot exceed MRP`,
+        );
+        const nextRule =
+          row.pricingRule !== undefined
+            ? sanitizePricingRule(row.pricingRule)
+            : prev.pricingRule;
+        const mrpHistory = [...(prev.mrpHistory || [])];
+        if (prev.mrpPrice && prev.mrpPrice !== nextMrp) {
+          mrpHistory.unshift({
+            price: prev.mrpPrice,
+            active: false,
+            changedAt: now,
+          });
+        }
+        const priceHistory: PriceHistoryEntry[] = [...(prev.priceHistory || [])];
+        if (prev.price !== nextPrice || prev.costPrice !== nextCost) {
+          const reason = String(row.reason || "Daily rate update")
+            .trim()
+            .slice(0, 120);
+          priceHistory.unshift({
+            price: nextPrice,
+            ...(nextCost !== undefined ? { costPrice: nextCost } : {}),
+            ...(nextMrp !== undefined ? { mrpPrice: nextMrp } : {}),
+            reason,
+            at: now,
+          });
+        }
+        prev.price = nextPrice;
+        if (nextCost !== undefined) prev.costPrice = nextCost;
+        if (nextMrp !== undefined) prev.mrpPrice = nextMrp;
+        else delete prev.mrpPrice;
+        if (mrpHistory.length) prev.mrpHistory = mrpHistory.slice(0, 20);
+        if (nextRule) prev.pricingRule = nextRule;
+        if (priceHistory.length) prev.priceHistory = priceHistory.slice(0, 20);
+        updated++;
+      }
+      return { updated };
+    } else if (op === "index_catalog") {
+      check(
+        Array.isArray(a.items) && a.items.length > 0 && a.items.length <= 200,
+        "Provide 1 to 200 catalog index items",
+      );
+      let updated = 0;
+      for (const row of a.items) {
+        const p = s.products.find((x) => x.id === Number(row?.id));
+        if (!p) continue;
+        const nameTe =
+          typeof row.nameTe === "string" ? row.nameTe.trim().slice(0, 60) : p.nameTe;
+        const aliases =
+          typeof row.aliases === "string"
+            ? row.aliases.trim().slice(0, 220)
+            : p.aliases;
+        if (nameTe) p.nameTe = nameTe;
+        p.aliases = aliases;
+        updated++;
+      }
+      return { updated };
     } else {
       const b = a.product;
       const id =
@@ -452,16 +618,43 @@ export function command(
           changedAt: Date.now(),
         });
       }
+      const pricingRule =
+        b.pricingRule !== undefined
+          ? sanitizePricingRule(b.pricingRule)
+          : prev?.pricingRule;
+      const priceHistory: PriceHistoryEntry[] = [...(prev?.priceHistory || [])];
+      if (
+        !prev ||
+        prev.price !== sellingPrice ||
+        prev.costPrice !== costPrice
+      ) {
+        priceHistory.unshift({
+          price: sellingPrice,
+          ...(costPrice !== undefined ? { costPrice } : {}),
+          ...(mrpPrice !== undefined ? { mrpPrice } : {}),
+          reason: prev ? "Product price updated" : "Opening product price",
+          at: Date.now(),
+        });
+      }
       const photo = a.removePhoto
         ? undefined
         : typeof a.photoVersion === "number"
           ? a.photoVersion
           : prev?.photo;
+      const prodName = str(b.name);
+      const enriched = autoEnrichProductAliases(
+        prodName,
+        String(b.aliases || "").slice(0, 220),
+        typeof b.nameTe === "string" && b.nameTe.trim()
+          ? b.nameTe.trim().slice(0, 60)
+          : prev?.nameTe,
+      );
       s.products[id] = {
         id,
         unit,
-        name: str(b.name),
-        aliases: String(b.aliases || "").slice(0, 150),
+        name: prodName,
+        ...(enriched.nameTe ? { nameTe: enriched.nameTe } : {}),
+        aliases: enriched.aliases,
         price: sellingPrice,
         stock,
         active: !!b.active,
@@ -470,6 +663,10 @@ export function command(
         ...(costPrice !== undefined ? { costPrice } : {}),
         ...(mrpPrice !== undefined ? { mrpPrice } : {}),
         ...(mrpHistory.length ? { mrpHistory: mrpHistory.slice(0, 20) } : {}),
+        ...(pricingRule ? { pricingRule } : {}),
+        ...(priceHistory.length
+          ? { priceHistory: priceHistory.slice(0, 20) }
+          : {}),
         ...(lowStockThreshold !== undefined ? { lowStockThreshold } : {}),
         ...(photo ? { photo } : {}),
       };

@@ -48,15 +48,20 @@ import {
   verifyRazorpayWebhookSignature,
 } from "../build/server/payments.js";
 import {
+  runCatalogIndexAgent,
   runMerchantRestockAgent,
+  runPricingCopilotAgent,
   runShopAssistantAgent,
+  runSmartSearchAgent,
   runSupportTriageAgent,
 } from "../build/server/agents.js";
 import {
   authenticateStaff,
   authenticateStaffWithTotp,
+  findStore,
   initDatabase,
   listActiveLockouts,
+  listBatches,
   listComplianceAlerts,
   listMaintenanceStats,
   runDatabaseMaintenance,
@@ -73,10 +78,21 @@ import {
   savePushSubscription,
 } from "../build/server/push.js";
 import {
+  addInventoryBatch,
+  consumeBatchesFifo,
   resolveComplianceAlert,
   writeCompliance,
 } from "../build/server/platform.js";
-import { stockSeed } from "../build/src/model.js";
+import {
+  autoEnrichProductAliases,
+  computeBatchWac,
+  computeDynamicPrice,
+  grossMarginPercent,
+  priceMarkupPercent,
+  productTeluguLabel,
+  scoreProductSearch,
+  stockSeed,
+} from "../build/src/model.js";
 const user = { phone: "9000000018", name: "Test" };
 function setup() {
   const s = {
@@ -1840,4 +1856,264 @@ test("out-of-stock drop skips customer approval, syncs inventory, and refunds on
   assert.equal(offOrder.paid, packedTotal);
   assert.equal(offOrder.refundDue || 0, 0);
   assert.equal(s.products.find((p) => p.id === p1.id).stock, p1BeforeCollect);
+});
+
+test("dynamic pricing engine: Freedom Oil markup/margin, sticky floor on drop, hike, and MRP ceiling", () => {
+  // Bought ₹168, Selling ₹175 -> 4.17% markup, 4.00% gross margin
+  const markup = priceMarkupPercent(16800, 17500);
+  const margin = grossMarginPercent(16800, 17500);
+  assert.ok(Math.abs(markup - 4.1667) < 0.01);
+  assert.ok(Math.abs(margin - 4.0) < 0.01);
+
+  const stickyRule = {
+    mode: "markup_pct",
+    targetValue: 4.17,
+    holdOnDrop: true,
+    rounding: "nearest_1",
+    minMarginPct: 3,
+  };
+
+  // Cost drops ₹168 -> ₹156: Sticky holds ₹175 (+₹19 profit), competitive would be ₹163
+  const dropSticky = computeDynamicPrice({
+    costPrice: 15600,
+    currentPrice: 17500,
+    mrpPrice: 18000,
+    rule: stickyRule,
+  });
+  assert.equal(dropSticky.finalPrice, 17500);
+  assert.equal(dropSticky.competitivePrice, 16300);
+  assert.equal(dropSticky.heldByFloor, true);
+  assert.equal(dropSticky.profitPaise, 1900);
+
+  // Competitive mode drops to ₹163
+  const dropComp = computeDynamicPrice({
+    costPrice: 15600,
+    currentPrice: 17500,
+    mrpPrice: 18000,
+    rule: { ...stickyRule, holdOnDrop: false },
+  });
+  assert.equal(dropComp.finalPrice, 16300);
+  assert.equal(dropComp.heldByFloor, false);
+
+  // Cost rises ₹168 -> ₹173: 173 * 1.0417 = 180.21 -> ₹180
+  const hike = computeDynamicPrice({
+    costPrice: 17300,
+    currentPrice: 17500,
+    mrpPrice: 18000,
+    rule: stickyRule,
+  });
+  assert.equal(hike.finalPrice, 18000);
+  assert.equal(hike.clampedByMrp, false);
+
+  // Cost rises to ₹176 with MRP ₹180 -> clamped at ₹180 and flagged squeezed
+  const squeeze = computeDynamicPrice({
+    costPrice: 17600,
+    currentPrice: 17500,
+    mrpPrice: 18000,
+    rule: stickyRule,
+  });
+  assert.equal(squeeze.finalPrice, 18000);
+  assert.equal(squeeze.clampedByMrp, true);
+  assert.equal(squeeze.mrpSqueezed, true);
+  assert.equal(squeeze.profitPaise, 400);
+});
+
+test("bulk_reprice enforces MRP, RBAC, records priceHistory, and strips rules from customer view", () => {
+  const s = {
+    products: stockSeed(),
+    orders: [],
+    requests: [],
+    settings: { ...seedSettings },
+  };
+  const oil = s.products[2]; // Sunflower oil
+
+  // Packer cannot bulk_reprice
+  assert.throws(() =>
+    command(
+      s,
+      { op: "bulk_reprice", updates: [{ id: oil.id, price: 17500 }] },
+      true,
+      undefined,
+      { role: "Packer" },
+    ),
+  );
+
+  // Selling above MRP is rejected atomically
+  assert.throws(() =>
+    command(
+      s,
+      {
+        op: "bulk_reprice",
+        updates: [{ id: oil.id, costPrice: 16800, price: 18500, mrpPrice: 18000 }],
+      },
+      true,
+      undefined,
+      { role: "Manager" },
+    ),
+  );
+
+  const res = command(
+    s,
+    {
+      op: "bulk_reprice",
+      updates: [
+        {
+          id: oil.id,
+          costPrice: 16800,
+          price: 17500,
+          mrpPrice: 18000,
+          pricingRule: {
+            mode: "markup_pct",
+            targetValue: 4.17,
+            holdOnDrop: true,
+            rounding: "nearest_1",
+          },
+          reason: "Morning dealer rate",
+        },
+      ],
+    },
+    true,
+    undefined,
+    { role: "Manager" },
+  );
+  assert.equal(res.updated, 1);
+  assert.equal(oil.price, 17500);
+  assert.equal(oil.costPrice, 16800);
+  assert.equal(oil.mrpPrice, 18000);
+  assert.equal(oil.pricingRule?.mode, "markup_pct");
+  assert.equal(oil.priceHistory?.[0]?.reason, "Morning dealer rate");
+
+  // Customer view must strip internal costPrice, mrpHistory, pricingRule, and priceHistory
+  const custView = view(s, false, user);
+  const custOil = custView.products.find((p) => p.id === oil.id);
+  assert.equal(custOil.price, 17500);
+  assert.equal(custOil.mrpPrice, 18000);
+  assert.equal(custOil.costPrice, undefined);
+  assert.equal(custOil.pricingRule, undefined);
+  assert.equal(custOil.priceHistory, undefined);
+});
+
+test("batch WAC, auto-reprice on batch arrival, FIFO depletion, and AI Pricing Copilot", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "neki-pricing-"));
+  const db = await initDatabase(dir);
+  try {
+    const store = await findStore(db, "pooja");
+    assert.ok(store);
+    const oil = store.doc.products[2];
+    oil.stock = 0;
+    oil.price = 17500;
+    oil.mrpPrice = 18500;
+    oil.pricingRule = {
+      mode: "markup_pct",
+      targetValue: 4.2,
+      holdOnDrop: true,
+      rounding: "nearest_1",
+      costBasis: "wac",
+    };
+
+    // Batch 1: 10 units @ ₹168
+    await addInventoryBatch(db, store, {
+      productId: oil.id,
+      batchCode: "B-168",
+      supplier: "Freedom Depot",
+      costPrice: 16800,
+      qty: 10,
+      expiryDate: "2027-06-01",
+      autoReprice: false,
+    });
+    // Batch 2: 10 units @ ₹176 with autoReprice using WAC -> WAC = (10*16800 + 10*17600)/20 = 17200
+    // 17200 * 1.042 = 17922.4 -> nearest ₹1 = 17900
+    const b2 = await addInventoryBatch(db, store, {
+      productId: oil.id,
+      batchCode: "B-176",
+      supplier: "Freedom Depot",
+      costPrice: 17600,
+      qty: 10,
+      expiryDate: "2027-08-01",
+      autoReprice: true,
+    });
+    assert.equal(b2.wacCost, 17200);
+    assert.equal(b2.repriced?.newPrice, 17900);
+
+    // FIFO consumption of 12 units drains B-168 (10) and takes 2 from B-176 (8 left)
+    await db.transaction(async (tx) => {
+      await consumeBatchesFifo(tx, store.id, [{ id: oil.id, qty: 12 }]);
+    });
+    const remainingBatches = await listBatches(db, store.id);
+    const wacAfter = computeBatchWac(oil.id, remainingBatches);
+    assert.equal(wacAfter.batchQty, 8);
+    assert.equal(wacAfter.wacCost, 17600);
+
+    // AI Pricing Copilot parses dealer message & flags sticky drop vs hike
+    const copilot = await runPricingCopilotAgent({
+      dealerMessage: "Sunflower oil 156\nWhite sugar 46",
+      products: store.doc.products,
+      batches: remainingBatches,
+      orders: store.doc.orders,
+      storeName: store.name,
+    });
+    assert.equal(copilot.proposals.length, 2);
+    const oilProp = copilot.proposals.find((x) => x.productId === oil.id);
+    assert.ok(oilProp);
+    assert.equal(oilProp.proposedCost, 15600);
+    assert.equal(oilProp.heldByFloor, true);
+    assert.equal(oilProp.proposedPrice, 17900);
+  } finally {
+    await db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("bilingual Telugu-English search, phonetic typos, AI catalog indexing, and smart search", async () => {
+  const products = stockSeed();
+  const findMatches = (q) =>
+    products
+      .filter((p) => scoreProductSearch(q, p) >= 32)
+      .sort((a, b) => scoreProductSearch(q, b) - scoreProductSearch(q, a))
+      .map((p) => p.name);
+
+  // Searching "pindi" must return ALL flours (Atta, Maida, Rice flour, Ragi flour, Besan), not just Atta
+  const pindiHits = findMatches("pindi");
+  assert.ok(pindiHits.includes("Whole wheat atta"));
+  assert.ok(pindiHits.includes("Maida (All-purpose flour)"));
+  assert.ok(pindiHits.includes("Rice flour"));
+  assert.ok(pindiHits.includes("Ragi flour"));
+  assert.ok(pindiHits.includes("Besan (Gram flour)"));
+
+  // Specific Telugu & phonetic queries match accurately
+  assert.equal(findMatches("godhuma")[0], "Whole wheat atta");
+  assert.equal(findMatches("beeyam pindi")[0], "Rice flour");
+  assert.equal(findMatches("ragi powder")[0], "Ragi flour");
+  assert.equal(findMatches("aavulu")[0], "Mustard seeds");
+  assert.equal(findMatches("mentlulu")[0], "Fenugreek seeds");
+  assert.equal(findMatches("jelakara")[0], "Cumin seeds");
+  assert.equal(findMatches("bellam")[0], "Jaggery");
+  assert.equal(findMatches("మెంతులు")[0], "Fenugreek seeds");
+
+  // Auto-enriching a newly added product like "Ragi powder" populates Telugu + Roman-Telugu aliases
+  const enriched = autoEnrichProductAliases("Ragi powder");
+  assert.equal(enriched.nameTe, "రాగి పిండి");
+  assert.ok(enriched.aliases.includes("ragi pindi"));
+  assert.ok(enriched.aliases.includes("రాగి పిండి"));
+
+  const s = {
+    products: [{ id: 0, name: "Organic Ragi Powder", unit: "500 g", price: 5000, stock: 10, cat: 1, aliases: "", active: true }],
+    orders: [],
+    requests: [],
+    settings: { ...seedSettings },
+  };
+  const idxRes = await runCatalogIndexAgent({
+    products: s.products,
+    storeName: "Pooja Kiranam",
+  });
+  assert.equal(idxRes.items[0].nameTe, "రాగి పిండి");
+  command(s, { op: "index_catalog", items: idxRes.items }, true, undefined, { role: "Manager" });
+  assert.equal(productTeluguLabel(s.products[0]), "రాగి పిండి");
+
+  const searchRes = await runSmartSearchAgent({
+    query: "mentlulu",
+    products,
+    storeName: "Pooja Kiranam",
+  });
+  assert.ok(searchRes.productIds.includes(21)); // Fenugreek seeds
 });

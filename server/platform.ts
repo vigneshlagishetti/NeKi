@@ -2,7 +2,10 @@ import type { DbClient } from "./pg-adapter";
 import { hashPassword } from "./auth";
 import { dispatchPushEvents } from "./push";
 import {
+  computeBatchWac,
+  computeDynamicPrice,
   LedgerEntry,
+  loose,
   StaffRole,
   stockSeed,
   StoreStatus,
@@ -488,23 +491,111 @@ export async function addInventoryBatch(
   const batchCode = str(body.batchCode, 40);
   const supplier = str(body.supplier, 80);
   const expiryDate = str(body.expiryDate, 20);
+  const now = Date.now();
+  const id = "bat_" + token().slice(0, 10);
   const wasZero = product.stock === 0;
   product.stock += qty;
   product.costPrice = costPrice;
-  await saveStoreDoc(db, store);
-  const id = "bat_" + token().slice(0, 10);
+
   await db.query(
     `insert into inventory_batches(id, store_id, product_id, batch_code, supplier, cost_price, qty, remaining_qty, expiry_date, created_at)
      values($1,$2,$3,$4,$5,$6,$7,$7,$8,$9)`,
-    [id, store.id, productId, batchCode, supplier, costPrice, qty, expiryDate, Date.now()],
+    [id, store.id, productId, batchCode, supplier, costPrice, qty, expiryDate, now],
   );
+
+  const batches = await listBatches(db, store.id);
+  const wac = computeBatchWac(productId, batches);
+  let repriced: { previousPrice: number; newPrice: number; reason: string } | undefined;
+
+  if (body.autoReprice && product.pricingRule && product.pricingRule.mode !== "manual") {
+    const effectiveCost =
+      product.pricingRule.costBasis === "wac" && wac.wacCost !== undefined
+        ? wac.wacCost
+        : costPrice;
+    const calc = computeDynamicPrice({
+      costPrice: effectiveCost,
+      currentPrice: product.price,
+      mrpPrice: product.mrpPrice,
+      looseKg: loose(product),
+      rule: product.pricingRule,
+    });
+    const prevPrice = product.price;
+    const reason = calc.heldByFloor
+      ? `Batch ${batchCode}: held price (bonus margin on drop)`
+      : `Batch ${batchCode}: auto-repriced from ${product.pricingRule.costBasis === "wac" ? "WAC" : "dealer"} cost`;
+    product.price = calc.finalPrice;
+    product.priceHistory = [
+      {
+        price: calc.finalPrice,
+        costPrice,
+        ...(product.mrpPrice ? { mrpPrice: product.mrpPrice } : {}),
+        reason,
+        at: now,
+      },
+      ...(product.priceHistory || []),
+    ].slice(0, 20);
+    if (calc.finalPrice !== prevPrice) {
+      repriced = { previousPrice: prevPrice, newPrice: calc.finalPrice, reason };
+    }
+  } else {
+    product.priceHistory = [
+      {
+        price: product.price,
+        costPrice,
+        ...(product.mrpPrice ? { mrpPrice: product.mrpPrice } : {}),
+        reason: `Batch ${batchCode} received`,
+        at: now,
+      },
+      ...(product.priceHistory || []),
+    ].slice(0, 20);
+  }
+
+  await saveStoreDoc(db, store);
   if (wasZero && product.stock > 0) {
     await db.query(
       "update restock_subscriptions set notified_at=$3 where store_id=$1 and product_id=$2 and notified_at is null",
-      [store.id, productId, Date.now()],
+      [store.id, productId, now],
     );
   }
-  return { id, stock: product.stock };
+  return {
+    id,
+    stock: product.stock,
+    wacCost: wac.wacCost,
+    ...(repriced ? { repriced } : {}),
+  };
+}
+
+/**
+ * Decrements supplier batch remaining_qty in FIFO order (oldest expiry / creation first)
+ * when an order is collected, keeping Weighted Average Cost (WAC) accurate.
+ */
+export async function consumeBatchesFifo(
+  tx: DbClient,
+  storeId: string,
+  lines: { id: number; qty: number }[],
+): Promise<void> {
+  for (const line of lines) {
+    let need = Math.max(0, Math.round(Number(line.qty || 0)));
+    if (need <= 0) continue;
+    const rows = await tx.query<{ id: string; remaining_qty: number }>(
+      `select id, remaining_qty from inventory_batches
+       where store_id=$1 and product_id=$2 and remaining_qty > 0
+       order by expiry_date asc, created_at asc`,
+      [storeId, line.id],
+    );
+    for (const row of rows.rows) {
+      if (need <= 0) break;
+      const avail = Number(row.remaining_qty || 0);
+      const take = Math.min(avail, need);
+      if (take > 0) {
+        await tx.query(
+          "update inventory_batches set remaining_qty = remaining_qty - $2 where id=$1",
+          [row.id, take],
+        );
+        need -= take;
+      }
+    }
+  }
 }
 
 export async function updateSubscription(

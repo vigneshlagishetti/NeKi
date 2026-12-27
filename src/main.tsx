@@ -232,6 +232,8 @@ function App() {
         settings: "Store settings saved",
         product: "Inventory updated",
         import_products: "Catalog import complete",
+        bulk_reprice: "Daily rates & prices saved",
+        index_catalog: "Catalog Telugu & English index updated",
         quote: "Quote sent to the shopper",
         list: "List sent · Check My orders for the quote",
         list_text: "Photo text extracted and matched to shop stock",

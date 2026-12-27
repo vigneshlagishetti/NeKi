@@ -1,4 +1,4 @@
-import { amount, loose, Product } from "./model";
+import { amount, loose, Product, scoreProductSearch } from "./model";
 import { isNonGroceryLine } from "./ocr";
 
 type Match = {
@@ -180,7 +180,11 @@ function fuzzyMatchSegment(
           const maxAllowed = cw.length >= 7 ? 2 : cw.length >= 4 ? 1 : 0;
           if (dist <= maxAllowed) {
             const sim = 1 - dist / Math.max(w.length, cw.length);
-            productBest = Math.max(productBest, 75 * sim + (dist === 0 ? 15 : 0));
+            const baseWeight = cw.length >= 6 && sim >= 0.8 ? 85 : 75;
+            productBest = Math.max(
+              productBest,
+              baseWeight * sim + (dist === 0 ? 15 : 0),
+            );
           }
         }
       }
@@ -491,43 +495,78 @@ export function checkItems(
 
 export function evaluateEntry(query: string, products: Product[]) {
   const trimmed = query.trim();
-  const searchTerm = stripLeadingQuantity(trimmed).toLowerCase();
+  const parsedQty = trimmed ? extractLooseQty(trimmed) : undefined;
+  const strippedTrailing = trimmed
+    .replace(
+      new RegExp("\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:" + QTY_UNITS + ")?\\s*$", "i"),
+      "",
+    )
+    .trim();
+  const searchTerm = stripLeadingQuantity(strippedTrailing || trimmed)
+    .replace(
+      new RegExp("\\b\\d+(?:[.,]\\d+)?\\s*(?:" + QTY_UNITS + ")?\\b", "gi"),
+      " ",
+    )
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+
   const analysis = trimmed ? checkItems(trimmed, products) : undefined;
-  const matchedIds = new Set(analysis?.checks.map((c) => c.id) || []);
-  const matches = products.filter((p) => {
-    if (!trimmed) return true;
-    if (matchedIds.has(p.id)) return true;
-    if (!searchTerm) return true;
-    return (p.name + " " + p.aliases).toLowerCase().includes(searchTerm);
-  });
-  const singleMatchCheck: ItemCheck | undefined =
-    trimmed &&
-    searchTerm &&
-    (!analysis || !analysis.checks.length) &&
-    matches.length === 1
-      ? (() => {
-          const p = matches[0];
+  const checkById = new Map<number, ItemCheck>();
+  for (const c of analysis?.checks || []) {
+    if (!checkById.has(c.id)) checkById.set(c.id, c);
+  }
+
+  const scored = products
+    .map((p) => ({
+      product: p,
+      score:
+        !trimmed || !searchTerm
+          ? 1
+          : Math.max(
+              scoreProductSearch(searchTerm, p),
+              checkById.has(p.id) ? 70 : 0,
+            ),
+    }))
+    .filter((x) => x.score >= 32 || !trimmed || !searchTerm)
+    .sort((a, b) => b.score - a.score);
+
+  const matches = scored.map((x) => x.product);
+  const entryChecks: ItemCheck[] =
+    trimmed && searchTerm
+      ? matches.map((p) => {
+          const existing = checkById.get(p.id);
+          if (existing) return existing;
+          const reqQty = requestedUnits(p, parsedQty);
+          const needsCheck = Number.isNaN(reqQty);
+          const avail = p.stock;
+          const enough =
+            avail > 0 && (reqQty === undefined || needsCheck || avail >= reqQty);
+          const status =
+            avail <= 0
+              ? "Out of stock"
+              : reqQty === undefined
+                ? "Available · " + amount(p, avail) + " in stock"
+                : needsCheck
+                  ? "Shop will confirm pack size · " + amount(p, avail) + " in stock"
+                  : avail >= reqQty
+                    ? "Available · " + amount(p, avail) + " in stock"
+                    : "Only " + amount(p, avail) + " available";
           return {
             id: p.id,
             name: p.name,
-            status:
-              p.stock > 0
-                ? "Available · " + amount(p, p.stock) + " in stock"
-                : "Out of stock",
-            available: p.stock > 0,
-            stock: p.stock,
+            status,
+            available: enough,
+            needsCheck,
+            required: reqQty,
+            stock: avail,
             product: p,
             start: 0,
             end: trimmed.length,
           };
-        })()
-      : undefined;
-  const entryChecks =
-    analysis && analysis.checks.length > 0
-      ? analysis.checks
-      : singleMatchCheck
-        ? [singleMatchCheck]
-        : [];
+        })
+      : analysis?.checks || [];
+
   const unknownEntries =
     trimmed && searchTerm && matches.length === 0
       ? analysis?.unknown.length
