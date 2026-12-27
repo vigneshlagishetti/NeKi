@@ -1,7 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import type { DbClient } from "./pg-adapter";
 
-export type MediaKind = "product" | "list";
+export type MediaKind = "product" | "list" | "payment_qr";
 export type StorageProvider = "r2" | "supabase" | "database";
 
 function r2Config() {

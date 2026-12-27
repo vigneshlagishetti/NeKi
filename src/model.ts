@@ -54,6 +54,8 @@ export type Order = {
   paymentId?: string;
   refundDue?: number;
   refundStatus?: "Pending" | "Refunded";
+  refundId?: string;
+  refundError?: string;
   customerUpi?: string;
   bag: string;
   created: number;
@@ -87,6 +89,7 @@ export type Settings = {
   locality?: string;
   postalCode?: string;
   settlementUpi?: string;
+  paymentQrVersion?: number;
   lat?: number;
   lng?: number;
 };
@@ -142,6 +145,7 @@ export type CustomerProfile = {
   homeStoreId?: string;
   language: "en" | "te";
   favouritesByStore: Record<string, number[]>;
+  defaultUpi?: string;
 };
 export type TicketRoute = "Store" | "Admin" | "Developers";
 export type TicketMessage = {

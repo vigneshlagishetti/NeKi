@@ -27,7 +27,10 @@ import {
   PasswordStrength,
   Pop,
   QR,
+  RazorpayLogo,
   SiteFooter,
+  UpiLogo,
+  openRazorpayCheckout,
   portalLinkProps,
   useApp,
   Photo,
@@ -231,61 +234,37 @@ export default function Shop() {
   const changed = panel === "Checkout" && priceKey !== reviewed;
   async function checkout() {
     if (method === "Razorpay") {
-      try {
-        if (!(window as any).Razorpay) {
-          await new Promise<void>((res, rej) => {
-            const sc = document.createElement("script");
-            sc.src = "https://checkout.razorpay.com/v1/checkout.js";
-            sc.onload = () => res();
-            sc.onerror = () => rej(new Error("Could not load Razorpay"));
-            document.head.appendChild(sc);
-          });
-        }
-        const ordRes = await fetch("/api/payments/razorpay/order", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-neki": "customer" },
-          body: JSON.stringify({ amountPaise: total, receipt: "neki_" + Date.now() }),
-        });
-        const ord = await ordRes.json();
-        if (!ordRes.ok) {
-          notice(ord.message || "Could not start online payment", true);
-          return;
-        }
-        const rzp = new (window as any).Razorpay({
-          key: ord.keyId,
-          amount: ord.amount,
-          currency: ord.currency || "INR",
-          name: s.store?.name || "NearbyKiranam",
-          description: "Kirana order payment",
-          order_id: ord.id,
-          prefill: { name: s.user?.name || "", contact: s.user?.phone || "" },
-          handler: (resp: any) => {
-            act(
-              {
-                op: "checkout",
-                lines: payload(ls),
-                total,
-                method: "Razorpay",
-                razorpayOrderId: resp.razorpay_order_id,
-                razorpayPaymentId: resp.razorpay_payment_id,
-                razorpaySignature: resp.razorpay_signature,
-                bag,
-                slot: activeSlot,
-                ...link,
-              },
-              ({ id }) => {
-                B({});
-                K(undefined);
-                H(0);
-                openOrder(id);
-              },
-            );
-          },
-        });
-        rzp.open();
-      } catch {
-        notice("Unable to open Razorpay checkout", true);
-      }
+      await openRazorpayCheckout({
+        amountPaise: total,
+        receipt: "neki_" + Date.now(),
+        storeCode: s.store?.code,
+        storeName: s.store?.name,
+        description: "Kirana order payment",
+        user: s.user,
+        notice,
+        onSuccess: (resp) => {
+          act(
+            {
+              op: "checkout",
+              lines: payload(ls),
+              total,
+              method: "Razorpay",
+              razorpayOrderId: resp.razorpayOrderId,
+              razorpayPaymentId: resp.razorpayPaymentId,
+              razorpaySignature: resp.razorpaySignature,
+              bag,
+              slot: activeSlot,
+              ...link,
+            },
+            ({ id }) => {
+              B({});
+              K(undefined);
+              H(0);
+              openOrder(id);
+            },
+          );
+        },
+      });
       return;
     }
     act(
@@ -1629,44 +1608,97 @@ export default function Shop() {
                       <label>
                         Payment
                         <select
-                          value={method}
+                          value={method === "Razorpay" ? "UPI" : method}
                           onChange={(e) => M(e.target.value)}
                         >
                           <option value="Counter">
-                            Pay at Store (Offline Cash / Counter UPI)
+                            Pay at Store (Cash / Counter UPI)
                           </option>
                           <option value="UPI">
-                            Pay Online Now via UPI ({s.store?.settlementUpi || "7997238424@ibl"})
+                            Pay Online (UPI &amp; Razorpay)
                           </option>
-                          {s.payments?.razorpay && (
-                            <option value="Razorpay">
-                              Pay Online (Razorpay UPI / Card)
-                            </option>
-                          )}
                           <option>Demo prepaid</option>
                         </select>
                       </label>
+                      <div className="pay-mode-switch" role="group" aria-label="Choose Store or Online mode">
+                        <button
+                          type="button"
+                          className={"pay-mode-tab pay-store " + (method === "Counter" ? "active" : "")}
+                          onClick={() => M("Counter")}
+                        >
+                          <div className="row between" style={{ width: "100%" }}>
+                            <b>Pay at Store</b>
+                            <span className="mode-badge mode-offline">
+                              {method === "Counter" ? "SELECTED" : "OFFLINE"}
+                            </span>
+                          </div>
+                          <small>Cash or UPI QR at counter</small>
+                        </button>
+                        <button
+                          type="button"
+                          className={
+                            "pay-mode-tab pay-online " +
+                            (method === "UPI" || method === "Razorpay" ? "active" : "")
+                          }
+                          onClick={() => {
+                            if (method !== "UPI" && method !== "Razorpay") M("UPI");
+                          }}
+                        >
+                          <div className="row between" style={{ width: "100%" }}>
+                            <b>Pay Online</b>
+                            <span className="mode-badge mode-online">
+                              {method === "UPI" || method === "Razorpay" ? "SELECTED" : "INSTANT"}
+                            </span>
+                          </div>
+                          <div className="pay-logo-pair">
+                            <UpiLogo />
+                            <RazorpayLogo />
+                          </div>
+                        </button>
+                      </div>
                       {method === "Counter" && (
                         <aside className="stack store-pay-box">
-                          <span className="zone-pill zone-offline">
-                            OFFLINE STORE PAY · DUE AT PICKUP
-                          </span>
                           <small>
                             Pay <b>{money(total)}</b> by Cash or shop UPI QR
-                            after you visit the store to collect your packed bag.
+                            when picking up your packed bag at the counter.
                           </small>
                         </aside>
                       )}
-                      {method === "UPI" && (
-                        <aside className="stack upi-pay-box pay-zone-card">
-                          <span className="zone-pill zone-pay">
-                            ONLINE UPI · PAY {money(total)} TO{" "}
-                            {s.store?.settlementUpi || "7997238424@ibl"}
-                          </span>
-                          <small>
-                            Tap &ldquo;Place order &amp; Pay via UPI&rdquo; to
-                            scan the store&apos;s QR code or open PhonePe / GPay
-                            immediately.
+                      {(method === "UPI" || method === "Razorpay") && (
+                        <aside className="stack pay-online-sheet">
+                          <div className="pay-rail-grid" role="radiogroup" aria-label="Online payment option">
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={method === "UPI"}
+                              className={"pay-rail-card " + (method === "UPI" ? "active" : "")}
+                              onClick={() => M("UPI")}
+                            >
+                              <UpiLogo />
+                              <b>Direct UPI</b>
+                              <small>GPay / PhonePe · ₹0 fee</small>
+                            </button>
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={method === "Razorpay"}
+                              disabled={!s.payments?.razorpay}
+                              className={"pay-rail-card " + (method === "Razorpay" ? "active" : "")}
+                              onClick={() => M("Razorpay")}
+                            >
+                              <RazorpayLogo />
+                              <b>Razorpay</b>
+                              <small>
+                                {s.payments?.razorpay
+                                  ? "Cards / UPI · Auto-refund"
+                                  : "Add API keys to enable"}
+                              </small>
+                            </button>
+                          </div>
+                          <small className="pay-online-hint">
+                            {method === "Razorpay"
+                              ? "Opens Razorpay instant checkout with automatic refund on cancel."
+                              : `Pay ${money(total)} directly to ${s.store?.settlementUpi || "7997238424@ibl"} via QR or UPI app.`}
                           </small>
                         </aside>
                       )}
@@ -1694,7 +1726,8 @@ export default function Shop() {
                       changed ||
                       !first ||
                       ls.some((l) => l.qty > l.stock) ||
-                      (panel === "Checkout" && !s.slots.includes(activeSlot))
+                      (panel === "Checkout" && !s.slots.includes(activeSlot)) ||
+                      (panel === "Checkout" && method === "Razorpay" && !s.payments?.razorpay)
                     }
                     onClick={() =>
                       panel === "Checkout"

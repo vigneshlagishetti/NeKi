@@ -227,6 +227,7 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "collect",
     "confirm_upi",
     "mark_upi_refund",
+    "retry_razorpay_refund",
     "missed",
     "cancel",
   ]),
@@ -247,6 +248,7 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "collect",
     "confirm_upi",
     "mark_upi_refund",
+    "retry_razorpay_refund",
     "missed",
     "cancel",
   ]),
@@ -261,7 +263,7 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "resolve",
     "ready",
   ]),
-  Cashier: new Set(["verify", "collect", "confirm_upi", "mark_upi_refund", "missed"]),
+  Cashier: new Set(["verify", "collect", "confirm_upi", "mark_upi_refund", "retry_razorpay_refund", "missed"]),
 };
 
 export function canStaffPerform(role: StaffRole, op: string) {
@@ -302,6 +304,11 @@ export function command(
         settlementUpi: String(b.settlementUpi ?? s.settings.settlementUpi ?? "")
           .trim()
           .slice(0, 60),
+        paymentQrVersion: a.removePaymentQr
+          ? undefined
+          : typeof a.paymentQrVersion === "number"
+            ? a.paymentQrVersion
+            : s.settings.paymentQrVersion,
         lat:
           typeof b.lat === "number" && Number.isFinite(b.lat)
             ? b.lat
@@ -624,6 +631,14 @@ export function command(
         " · " +
         o.reason;
       if (o.paid) {
+        if (
+          o.method === "UPI" &&
+          !o.customerUpi &&
+          typeof a.defaultCustomerUpi === "string" &&
+          /^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$/.test(a.defaultCustomerUpi)
+        ) {
+          o.customerUpi = a.defaultCustomerUpi;
+        }
         const refLabel =
           o.method === "Demo prepaid"
             ? " · Demo refund "
@@ -938,6 +953,12 @@ export function command(
         .replace(/[^A-Za-z0-9]/g, "")
         .slice(0, 24);
       check(utr.length >= 6, "Enter a valid 12-digit UPI UTR / reference number");
+      if (typeof a.customerUpi === "string" && a.customerUpi.trim()) {
+        const upi = a.customerUpi.trim().slice(0, 60);
+        if (/^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$/.test(upi)) {
+          o.customerUpi = upi;
+        }
+      }
       o.method = "UPI";
       o.upiRef = utr;
       event = `UPI ref ${utr} submitted · Awaiting shop verification`;
@@ -948,6 +969,26 @@ export function command(
         amount: o.total - o.paid,
         status: "Pending",
         providerRef: "UTR:" + utr,
+      });
+      break;
+    }
+    case "pay_razorpay": {
+      check(!staff && o.paid < o.total, "Order is already paid");
+      const due = o.total - o.paid;
+      const payId = String(a.razorpayPaymentId || "").trim().slice(0, 60);
+      check(payId, "Missing Razorpay payment ID");
+      o.method = "Razorpay";
+      o.paid = o.total;
+      o.paymentId = payId;
+      delete o.upiRef;
+      event = "Paid via Razorpay · " + money(o.total);
+      hooks?.onLedger?.({
+        orderId: o.id,
+        kind: "Capture",
+        method: "Razorpay",
+        amount: due,
+        status: "Captured",
+        providerRef: payId,
       });
       break;
     }

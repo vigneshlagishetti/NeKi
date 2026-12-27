@@ -2418,6 +2418,92 @@ video {
 .pulse-dot.amber {
   background: #c26a11;
 }
+.pay-logo-pair {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+.brand-pay-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px solid #d5e3db;
+  font-size: 11px;
+  font-weight: 800;
+  color: #163327;
+  line-height: 1.2;
+}
+.brand-pay-badge.brand-rzp {
+  color: #072654;
+}
+.pay-online-sheet {
+  padding: 13px 14px;
+  border-radius: 14px;
+  border: 1px solid #cfe2d6;
+  background: #ffffff;
+  gap: 11px;
+}
+.pay-rail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.pay-rail-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 3px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  border: 1.5px solid #dce6e0;
+  background: #f9fcfb;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+.pay-rail-card b {
+  font-size: 13px;
+  color: var(--dark);
+}
+.pay-rail-card small {
+  font-size: 11px;
+  color: #5a6d62;
+}
+.pay-rail-card.active {
+  border-color: var(--green);
+  background: #effaf4;
+  box-shadow: 0 2px 10px rgba(0, 102, 75, 0.1);
+}
+.pay-rail-card:disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+.pay-online-hint {
+  color: #4f6358;
+}
+.merchant-scanner-thumb {
+  width: 110px;
+  height: 110px;
+  object-fit: contain;
+  border-radius: 12px;
+  border: 1.5px solid #c5dbd0;
+  background: #ffffff;
+  padding: 4px;
+}
+.merchant-scanner-frame {
+  text-decoration: none;
+}
+.merchant-scanner-img {
+  width: 126px;
+  height: 126px;
+  object-fit: contain;
+  display: block;
+  border-radius: 8px;
+}
 .upi-pay-box,
 .upi-verify-box {
   padding: 14px;

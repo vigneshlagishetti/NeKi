@@ -32,6 +32,7 @@ export function buildUpiLink(params: {
 export async function createRazorpayOrder(
   amountPaise: number,
   receipt: string,
+  notes?: Record<string, string>,
 ): Promise<{ id: string; amount: number; currency: string; keyId: string }> {
   const keyId = getRazorpayKeyId();
   const keySecret = (process.env.RAZORPAY_KEY_SECRET || "").trim();
@@ -49,6 +50,7 @@ export async function createRazorpayOrder(
       amount: amountPaise,
       currency: "INR",
       receipt: receipt.slice(0, 40),
+      ...(notes && Object.keys(notes).length ? { notes } : {}),
     }),
     signal: AbortSignal.timeout(10000),
   });
@@ -77,13 +79,35 @@ export function verifyRazorpaySignature(params: {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+export function verifyRazorpayWebhookSignature(
+  rawBody: Buffer | string,
+  signature: string,
+  secret = (process.env.RAZORPAY_WEBHOOK_SECRET || "").trim(),
+): boolean {
+  if (!secret || !signature) return false;
+  const expected = createHmac("sha256", secret).update(rawBody).digest("hex");
+  const actual = String(signature || "").trim();
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(actual, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export type RazorpayRefundResult = {
+  ok: boolean;
+  refundId?: string;
+  status?: string;
+  error?: string;
+};
+
 export async function refundRazorpayPayment(
   paymentId: string,
   amountPaise: number,
-): Promise<boolean> {
+): Promise<RazorpayRefundResult> {
   const keyId = getRazorpayKeyId();
   const keySecret = (process.env.RAZORPAY_KEY_SECRET || "").trim();
-  if (!keyId || !keySecret || !paymentId) return false;
+  if (!keyId || !keySecret || !paymentId) {
+    return { ok: false, error: "Razorpay keys or payment ID missing" };
+  }
   const auth = Buffer.from(`${keyId}:${keySecret}`).toString("base64");
   try {
     const res = await fetch(
@@ -94,12 +118,29 @@ export async function refundRazorpayPayment(
           "Content-Type": "application/json",
           Authorization: `Basic ${auth}`,
         },
-        body: JSON.stringify({ amount: amountPaise }),
-        signal: AbortSignal.timeout(10000),
+        body: JSON.stringify({
+          amount: amountPaise,
+          speed: "optimum",
+        }),
+        signal: AbortSignal.timeout(12000),
       },
     );
-    return res.ok;
-  } catch {
-    return false;
+    const data: any = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        error:
+          data?.error?.description ||
+          data?.error?.reason ||
+          `Razorpay refund HTTP ${res.status}`,
+      };
+    }
+    return {
+      ok: true,
+      refundId: typeof data?.id === "string" ? data.id : undefined,
+      status: typeof data?.status === "string" ? data.status : "processed",
+    };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || "Razorpay refund network error" };
   }
 }

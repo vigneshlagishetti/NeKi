@@ -1661,6 +1661,8 @@ export default function Merchant() {
     [modalStock, setModalStock] = useState(0),
     [editPhoto, setEditPhoto] = useState(""),
     [removePhoto, setRemovePhoto] = useState(false),
+    [qrPhoto, setQrPhoto] = useState(""),
+    [removeQr, setRemoveQr] = useState(false),
     [showImport, setShowImport] = useState(false),
     [showBatch, setShowBatch] = useState(false),
     [showScan, setShowScan] = useState(false),
@@ -2471,16 +2473,24 @@ export default function Merchant() {
                 onSubmit={(e) => {
                   e.preventDefault();
                   const f = new FormData(e.currentTarget);
-                  act({
-                    op: "settings",
-                    settings: {
-                      ...Object.fromEntries(f),
-                      open: Number(f.get("open")),
-                      close: Number(f.get("close")),
-                      capacity: Number(f.get("capacity")),
-                      paused: f.has("paused"),
+                  act(
+                    {
+                      op: "settings",
+                      ...(qrPhoto ? { photo: qrPhoto } : {}),
+                      ...(removeQr && !qrPhoto ? { removePaymentQr: true } : {}),
+                      settings: {
+                        ...Object.fromEntries(f),
+                        open: Number(f.get("open")),
+                        close: Number(f.get("close")),
+                        capacity: Number(f.get("capacity")),
+                        paused: f.has("paused"),
+                      },
                     },
-                  });
+                    () => {
+                      setQrPhoto("");
+                      setRemoveQr(false);
+                    },
+                  );
                 }}
               >
                 <label>
@@ -2514,6 +2524,58 @@ export default function Merchant() {
                     defaultValue={settings.settlementUpi || ""}
                   />
                 </label>
+                <div className="stack" style={{ gap: 8 }}>
+                  <b>Shop Payment Scanner QR (PhonePe / GPay / Paytm)</b>
+                  <small>
+                    Upload your printed/standee store payment QR image. Customers will see your exact scanner when paying online.
+                  </small>
+                  {(qrPhoto || (settings.paymentQrVersion && !removeQr)) && (
+                    <div className="row wrap">
+                      <img
+                        className="merchant-scanner-thumb"
+                        src={
+                          qrPhoto ||
+                          `/api/payment-qr/${s.store?.id || storeCode}?v=${settings.paymentQrVersion}`
+                        }
+                        alt="Uploaded shop payment QR"
+                      />
+                      <button
+                        type="button"
+                        className="outline"
+                        onClick={() => {
+                          setQrPhoto("");
+                          setRemoveQr(true);
+                        }}
+                      >
+                        Remove scanner
+                      </button>
+                    </div>
+                  )}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const file = e.currentTarget.files?.[0];
+                      readImageFile(file, 3000000, notice, (dataUrl) => {
+                        setQrPhoto(dataUrl);
+                        setRemoveQr(false);
+                      });
+                    }}
+                  />
+                </div>
+                <aside className="stack" style={{ gap: 4 }}>
+                  <div className="row between wrap">
+                    <b>Real-Time Payments &amp; Auto-Refund</b>
+                    <span className={"inv-badge " + (s.payments?.razorpay ? "ok" : "low")}>
+                      {s.payments?.razorpay ? "Razorpay Live ✓" : "Direct UPI Mode"}
+                    </span>
+                  </div>
+                  <small>
+                    {s.payments?.razorpay
+                      ? "Customers can pay via instant Razorpay (auto-verified + automatic refund on cancel) or direct 0%-fee UPI."
+                      : `Direct store UPI (${settings.settlementUpi || "7997238424@ibl"}) is active with ₹0 fee. Set RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET in Render for instant Razorpay checkout and automatic API refunds.`}
+                  </small>
+                </aside>
                 <label>
                   Opening hour (IST)
                   <input

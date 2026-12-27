@@ -103,8 +103,10 @@ export async function initDatabase(dataDir: string): Promise<DbClient> {
       home_store_id text,
       language text not null default 'en',
       favourites_json jsonb not null default '{}'::jsonb,
+      default_upi text,
       updated_at bigint not null
     );
+    alter table customer_profiles add column if not exists default_upi text;
     create table if not exists support_tickets(
       id text primary key,
       store_id text not null,
@@ -605,6 +607,7 @@ export async function getCustomerProfile(
     homeStoreId: r.home_store_id ?? undefined,
     language: (r.language as "en" | "te") || "en",
     favouritesByStore: r.favourites_json || {},
+    defaultUpi: r.default_upi ?? undefined,
   };
 }
 
@@ -613,18 +616,20 @@ export async function saveCustomerProfile(
   profile: CustomerProfile,
 ) {
   await db.query(
-    `insert into customer_profiles(phone, home_store_id, language, favourites_json, updated_at)
-     values($1, $2, $3, $4::jsonb, $5)
+    `insert into customer_profiles(phone, home_store_id, language, favourites_json, default_upi, updated_at)
+     values($1, $2, $3, $4::jsonb, $5, $6)
      on conflict(phone) do update set
        home_store_id=excluded.home_store_id,
        language=excluded.language,
        favourites_json=excluded.favourites_json,
+       default_upi=excluded.default_upi,
        updated_at=excluded.updated_at`,
     [
       profile.phone,
       profile.homeStoreId ?? null,
       profile.language,
       JSON.stringify(profile.favouritesByStore || {}),
+      profile.defaultUpi ?? null,
       Date.now(),
     ],
   );

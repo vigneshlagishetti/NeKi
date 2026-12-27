@@ -43,6 +43,7 @@ import {
   isRazorpayEnabled,
   refundRazorpayPayment,
   verifyRazorpaySignature,
+  verifyRazorpayWebhookSignature,
 } from "./payments";
 import {
   runMerchantRestockAgent,
@@ -90,6 +91,7 @@ import {
 } from "./auth";
 import {
   backfillPasses,
+  canStaffPerform,
   command,
   LedgerDraft,
   view,
@@ -154,6 +156,16 @@ const defaultStaffPassword = process.env.NEKI_STAFF_PASSWORD || "neki-demo";
 const adminPassword = process.env.NEKI_ADMIN_PASSWORD || "neki-admin";
 const attempts = new Map<string, number[]>();
 let revision = Date.now();
+
+async function lockStoreForUpdate(
+  tx: DbClient,
+  storeId: string,
+): Promise<StoreRecord | undefined> {
+  const r = (
+    await tx.query("select * from stores where id=$1 for update", [storeId])
+  ).rows[0];
+  return r ? rowToStore(r) : undefined;
+}
 
 function limit(key: string, max: number) {
   const times = (attempts.get(key) || []).filter((x) => Date.now() - x < 60000);
@@ -419,10 +431,164 @@ class Api {
     check(id.mode === "customer" && id.user, "Sign in to pay online");
     const amountPaise = Number(body?.amountPaise);
     check(Number.isSafeInteger(amountPaise) && amountPaise >= 100);
+    const target = await resolveTargetStore(req, body?.store, id.user).catch(
+      () => undefined,
+    );
+    const notes: Record<string, string> = {};
+    if (body?.orderId) notes.neki_order_id = str(body.orderId, 40);
+    if (target) {
+      notes.store_id = target.id;
+      notes.store_code = target.code;
+    }
     return createRazorpayOrder(
       amountPaise,
       str(body?.receipt || "neki_" + token().slice(0, 8), 40),
+      notes,
     );
+  }
+
+  @Post("payments/razorpay/webhook") async razorpayWebhook(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    const secret = (process.env.RAZORPAY_WEBHOOK_SECRET || "").trim();
+    const sig = String(req.headers["x-razorpay-signature"] || "");
+    const rawBody = (req as any).rawBody || JSON.stringify(body || {});
+    if (secret) {
+      check(
+        verifyRazorpayWebhookSignature(rawBody, sig, secret),
+        "Invalid webhook signature",
+      );
+    } else {
+      check(
+        process.env.NODE_ENV !== "production",
+        "RAZORPAY_WEBHOOK_SECRET is required in production",
+      );
+    }
+    const eventName = String(body?.event || "");
+    const payEntity = body?.payload?.payment?.entity;
+    const refundEntity = body?.payload?.refund?.entity;
+    const notes =
+      payEntity?.notes ||
+      refundEntity?.notes ||
+      body?.payload?.order?.entity?.notes ||
+      {};
+    const storeIdHint = str(notes?.store_id, 40);
+    const orderIdHint = str(notes?.neki_order_id, 40);
+    const payId = str(payEntity?.id || refundEntity?.payment_id, 60);
+
+    const stores = storeIdHint
+      ? [await findStore(db, storeIdHint)].filter((x): x is NonNullable<typeof x> => Boolean(x))
+      : await listStores(db, true);
+    for (const st of stores) {
+      const ord = st.doc.orders.find(
+        (o) =>
+          (orderIdHint && o.id === orderIdHint) ||
+          (payId && o.paymentId === payId),
+      );
+      if (!ord) continue;
+      if (eventName === "payment.captured" && payEntity && ord.paid < ord.total) {
+        await db.transaction(async (tx) => {
+          const locked = await lockStoreForUpdate(tx, st.id);
+          const lockedOrd = locked?.doc.orders.find((o) => o.id === ord.id);
+          if (!locked || !lockedOrd || lockedOrd.paid >= lockedOrd.total) return;
+          const due = lockedOrd.total - lockedOrd.paid;
+          lockedOrd.method = "Razorpay";
+          lockedOrd.paid = lockedOrd.total;
+          lockedOrd.paymentId = payId || lockedOrd.paymentId;
+          delete lockedOrd.upiRef;
+          lockedOrd.version++;
+          lockedOrd.history.push({
+            message: "Payment captured via Razorpay",
+            at: Date.now(),
+          });
+          await tx.query(
+            `insert into payment_ledger(id,store_id,order_id,kind,method,amount,status,provider_ref,created)
+             values($1,$2,$3,'Capture','Razorpay',$4,'Captured',$5,$6)`,
+            ["led_" + token(), locked.id, lockedOrd.id, due, payId, Date.now()],
+          );
+          await saveStoreDoc(tx, locked);
+        });
+        notifyStore(st.id);
+        void dispatchPushEvents(db, [
+          {
+            role: "customer",
+            subject: ord.user.phone,
+            payload: {
+              title: `Payment Confirmed! · #${ord.id}`,
+              body: `Razorpay confirmed payment for #${ord.id}.`,
+              url: `/shop/store/${encodeURIComponent(st.code)}?order=${encodeURIComponent(ord.id)}`,
+              tag: `order-${ord.id}`,
+            },
+          },
+          {
+            role: "merchant",
+            storeId: st.id,
+            payload: {
+              title: `Payment Received · #${ord.id}`,
+              body: `${ord.user.name} paid online via Razorpay.`,
+              url: `/merchant/?tab=Queue&q=${encodeURIComponent(ord.id)}`,
+              tag: `merch-pay-${ord.id}`,
+            },
+          },
+        ]);
+      } else if (
+        (eventName === "refund.processed" || eventName === "refund.failed") &&
+        refundEntity
+      ) {
+        const refId = str(refundEntity.id, 60);
+        const succeeded = eventName === "refund.processed";
+        await db.transaction(async (tx) => {
+          const locked = await lockStoreForUpdate(tx, st.id);
+          const lockedOrd = locked?.doc.orders.find((o) => o.id === ord.id);
+          if (!locked || !lockedOrd) return;
+          if (succeeded) {
+            lockedOrd.refundStatus = "Refunded";
+            if (refId) lockedOrd.refundId = refId;
+            delete lockedOrd.refundError;
+            lockedOrd.history.push({
+              message: `Auto-refund completed via Razorpay${refId ? ` (${refId})` : ""}`,
+              at: Date.now(),
+            });
+            await tx.query(
+              "update payment_ledger set status='Refunded', provider_ref=coalesce(nullif($3,''), provider_ref) where store_id=$1 and order_id=$2 and kind='Refund'",
+              [locked.id, lockedOrd.id, refId],
+            );
+          } else {
+            lockedOrd.refundStatus = "Pending";
+            lockedOrd.refundError = str(
+              refundEntity.status_details_description || "Razorpay refund failed",
+              160,
+            );
+            await tx.query(
+              "update payment_ledger set status='Pending' where store_id=$1 and order_id=$2 and kind='Refund'",
+              [locked.id, lockedOrd.id],
+            );
+          }
+          lockedOrd.version++;
+          await saveStoreDoc(tx, locked);
+        });
+        notifyStore(st.id);
+        void dispatchPushEvents(db, [
+          {
+            role: "customer",
+            subject: ord.user.phone,
+            payload: {
+              title: succeeded
+                ? `Auto-Refund Processed · #${ord.id}`
+                : `Refund Delayed · #${ord.id}`,
+              body: succeeded
+                ? `Your Razorpay refund${refId ? ` (${refId})` : ""} has been processed.`
+                : "Razorpay refund is being retried by the platform.",
+              url: `/shop/store/${encodeURIComponent(st.code)}?order=${encodeURIComponent(ord.id)}&status=Cancelled`,
+              tag: `refund-${ord.id}`,
+            },
+          },
+        ]);
+      }
+      break;
+    }
+    return { ok: true };
   }
 
   @Post("ai/shop-assistant") async aiShopAssistant(
@@ -753,6 +919,21 @@ class Api {
       return res.redirect(302, cdnUrl);
     }
     const image = await getMedia(db, "product", storeId, String(productId));
+    check(image);
+    res.setHeader(
+      "Cache-Control",
+      "public, max-age=86400, stale-while-revalidate=604800",
+    );
+    res.type("image/webp").send(image);
+  }
+
+  @Get("payment-qr/:storeId") async paymentQr(
+    @Param("storeId") storeIdRaw: string,
+    @Res() res: Response,
+  ) {
+    const target = await findStore(db, storeIdRaw);
+    const storeId = target ? target.id : storeIdRaw;
+    const image = await getMedia(db, "payment_qr", storeId, "scanner");
     check(image);
     res.setHeader(
       "Cache-Control",
@@ -2342,7 +2523,10 @@ class Api {
         });
     }
 
-    if (a.op === "checkout" && a.method === "Razorpay") {
+    if (
+      (a.op === "checkout" && a.method === "Razorpay") ||
+      a.op === "pay_razorpay"
+    ) {
       check(
         verifyRazorpaySignature({
           razorpayOrderId: String(a.razorpayOrderId || ""),
@@ -2351,6 +2535,58 @@ class Api {
         }),
         "Payment signature verification failed",
       );
+    }
+
+    if (a.op === "retry_razorpay_refund") {
+      check(id.staff && id.staffRole, "Staff login required");
+      check(
+        canStaffPerform(id.staffRole!, "retry_razorpay_refund"),
+        "Permission denied",
+      );
+      check(isRazorpayEnabled(), "Razorpay API keys are not configured");
+      const ordId = str(a.id, 40);
+      const existingOrd = targetStore.doc.orders.find((o) => o.id === ordId);
+      check(
+        existingOrd &&
+          existingOrd.method === "Razorpay" &&
+          existingOrd.refundDue &&
+          existingOrd.refundDue > 0 &&
+          existingOrd.refundStatus !== "Refunded" &&
+          existingOrd.paymentId,
+        "No pending Razorpay refund on this order",
+      );
+      const retryRes = await refundRazorpayPayment(
+        existingOrd!.paymentId!,
+        existingOrd!.refundDue!,
+      );
+      await db.transaction(async (tx) => {
+        const locked = await lockStoreForUpdate(tx, targetStore.id);
+        const ord = locked?.doc.orders.find((o) => o.id === ordId);
+        if (!locked || !ord) return;
+        if (retryRes.ok) {
+          ord.refundStatus = "Refunded";
+          if (retryRes.refundId) ord.refundId = retryRes.refundId;
+          delete ord.refundError;
+          ord.history.push({
+            message: `Auto-refund sent via Razorpay${retryRes.refundId ? ` (${retryRes.refundId})` : ""}`,
+            at: Date.now(),
+          });
+          await tx.query(
+            "update payment_ledger set status='Refunded', provider_ref=coalesce(nullif($3,''), provider_ref) where store_id=$1 and order_id=$2 and kind='Refund'",
+            [locked.id, ord.id, retryRes.refundId || ""],
+          );
+        } else {
+          ord.refundStatus = "Pending";
+          ord.refundError = retryRes.error || "Razorpay refund failed";
+        }
+        ord.version++;
+        await saveStoreDoc(tx, locked);
+      });
+      notifyStore(targetStore.id);
+      if (!retryRes.ok) {
+        throw new BadRequestException(retryRes.error || "Razorpay refund failed");
+      }
+      return { ok: true, refundId: retryRes.refundId };
     }
 
     const actorKey = id.staff
@@ -2362,8 +2598,9 @@ class Api {
     let image: Buffer | undefined;
     if (a.photo) {
       check(
-        (a.op === "list" || a.op === "product") && typeof a.photo === "string",
-        "Photo is only supported on list requests and products",
+        (a.op === "list" || a.op === "product" || a.op === "settings") &&
+          typeof a.photo === "string",
+        "Photo is only supported on list requests, products, and shop scanner",
       );
       try {
         image = await sharp(Buffer.from(a.photo.split(",")[1], "base64"), {
@@ -2373,12 +2610,23 @@ class Api {
           .resize(
             a.op === "product"
               ? { width: 480, height: 480, fit: "inside", withoutEnlargement: true }
-              : { width: 1400, withoutEnlargement: true },
+              : a.op === "settings"
+                ? { width: 720, height: 720, fit: "inside", withoutEnlargement: true }
+                : { width: 1400, withoutEnlargement: true },
           )
           .webp()
           .toBuffer();
       } catch {
         throw new BadRequestException("Choose a valid photo under 3 MB");
+      }
+    }
+
+    let defaultCustomerUpi: string | undefined;
+    if (a.op === "cancel" || a.op === "missed") {
+      const targetOrd = targetStore.doc.orders.find((o) => o.id === a.id);
+      if (targetOrd?.user?.phone) {
+        const prof = await getCustomerProfile(db, targetOrd.user.phone);
+        defaultCustomerUpi = prof.defaultUpi;
       }
     }
 
@@ -2411,7 +2659,11 @@ class Api {
         const cmdPayload =
           a.op === "product" && image
             ? { ...a, photoVersion: Date.now() }
-            : a;
+            : a.op === "settings" && image
+              ? { ...a, paymentQrVersion: Date.now() }
+              : defaultCustomerUpi
+                ? { ...a, defaultCustomerUpi }
+                : a;
         const result = command(lockedStore.doc, cmdPayload, id.staff, id.user, {
           role: id.staffRole,
           suspended: lockedStore.status === "Suspended",
@@ -2431,17 +2683,29 @@ class Api {
           beforePackingDone,
         });
         let mediaAction:
-          | { kind: "put" | "delete"; media: "list" | "product"; id: string }
+          | {
+              kind: "put" | "delete";
+              media: "list" | "product" | "payment_qr";
+              id: string;
+            }
           | undefined;
         if (image && a.op === "list")
           mediaAction = { kind: "put", media: "list", id: String(result.id) };
         if (image && a.op === "product")
           mediaAction = { kind: "put", media: "product", id: String(result.id) };
+        if (image && a.op === "settings")
+          mediaAction = { kind: "put", media: "payment_qr", id: "scanner" };
         if (a.removePhoto && a.op === "product")
           mediaAction = {
             kind: "delete",
             media: "product",
             id: String(a.product?.id),
+          };
+        if (a.removePaymentQr && a.op === "settings")
+          mediaAction = {
+            kind: "delete",
+            media: "payment_qr",
+            id: "scanner",
           };
         if (
           ["checkout", "dismiss"].includes(a.op) &&
@@ -2539,10 +2803,73 @@ class Api {
             mediaAction.id,
           );
         }
+        if (
+          id.user &&
+          (a.op === "submit_upi" || a.op === "set_refund_upi") &&
+          typeof a.customerUpi === "string" &&
+          /^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$/.test(a.customerUpi.trim())
+        ) {
+          const prof = await getCustomerProfile(db, id.user.phone);
+          await saveCustomerProfile(db, {
+            ...prof,
+            defaultUpi: a.customerUpi.trim().slice(0, 60),
+          });
+        }
         if (txLedgerQueue && isRazorpayEnabled()) {
           for (const l of txLedgerQueue) {
             if (l.kind === "Refund" && l.method === "Razorpay") {
-              await refundRazorpayPayment(l.providerRef, l.amount);
+              const rzpRes = await refundRazorpayPayment(l.providerRef, l.amount);
+              await db.transaction(async (tx) => {
+                const locked = await lockStoreForUpdate(tx, targetStore.id);
+                const ord = locked?.doc.orders.find((o) => o.id === l.orderId);
+                if (!locked || !ord) return;
+                if (rzpRes.ok) {
+                  ord.refundStatus = "Refunded";
+                  if (rzpRes.refundId) ord.refundId = rzpRes.refundId;
+                  delete ord.refundError;
+                  ord.history.push({
+                    message: `Auto-refund sent via Razorpay${rzpRes.refundId ? ` (${rzpRes.refundId})` : ""}`,
+                    at: Date.now(),
+                  });
+                  await tx.query(
+                    "update payment_ledger set status='Refunded', provider_ref=coalesce(nullif($3,''), provider_ref) where store_id=$1 and order_id=$2 and kind='Refund'",
+                    [locked.id, ord.id, rzpRes.refundId || ""],
+                  );
+                } else {
+                  ord.refundStatus = "Pending";
+                  ord.refundError = rzpRes.error || "Razorpay refund requires retry";
+                  await tx.query(
+                    "update payment_ledger set status='Pending' where store_id=$1 and order_id=$2 and kind='Refund'",
+                    [locked.id, ord.id],
+                  );
+                }
+                ord.version++;
+                await saveStoreDoc(tx, locked);
+              });
+              if (!rzpRes.ok) {
+                await writeCompliance(db, {
+                  category: "payment",
+                  severity: "warning",
+                  actorRole: id.staff ? "Staff" : "Customer",
+                  actorId: id.memberId || id.user?.phone || targetStore.code,
+                  storeId: targetStore.id,
+                  title: `Razorpay Auto-Refund Pending (#${l.orderId})`,
+                  detail:
+                    rzpRes.error ||
+                    "Gateway rejected automatic refund; retry from Merchant Queue.",
+                });
+                pushEvents.push({
+                  role: "merchant",
+                  storeId: targetStore.id,
+                  payload: {
+                    title: `Refund Retry Needed · #${l.orderId}`,
+                    body: rzpRes.error || "Automatic Razorpay refund failed. Tap to retry.",
+                    url: `/merchant/?tab=Queue&q=${encodeURIComponent(l.orderId)}`,
+                    tag: `merch-refund-${l.orderId}`,
+                    requireInteraction: true,
+                  },
+                });
+              }
             }
           }
         }
@@ -2585,7 +2912,12 @@ async function main() {
     bodyParser: false,
   });
   app.set("trust proxy", 1);
-  app.useBodyParser("json", { limit: "5mb" });
+  (app as any).useBodyParser("json", {
+    limit: "5mb",
+    verify: (req: any, _res: any, buf: Buffer) => {
+      req.rawBody = buf;
+    },
+  });
   app.use((req: Request, res: Response, next: () => void) => {
     if (!ready)
       return res.status(503).send("NeKi is starting. Please retry shortly.");

@@ -547,14 +547,20 @@ export function buildStorePushEvents(params: {
         },
       });
       break;
-    case "cancel":
+    case "cancel": {
+      const refNote =
+        order.refundDue && order.refundDue > 0
+          ? order.method === "Razorpay"
+            ? ` · Auto-refund ${rupee(order.refundDue)} initiated`
+            : ` · Refund ${rupee(order.refundDue)}`
+          : " · No charge taken";
       if (actorIsStaff) {
         events.push({
           role: "customer",
           subject: order.user.phone,
           payload: {
             title: `Order Cancelled · #${order.id}`,
-            body: `${storeName} cancelled #${order.id}${order.refundDue ? ` · Refund ${rupee(order.refundDue)}` : ""}.`,
+            body: `${storeName} cancelled #${order.id}${refNote}.`,
             url: orderLink(order.id, "Cancelled"),
             tag: `order-${order.id}`,
             requireInteraction: true,
@@ -566,13 +572,14 @@ export function buildStorePushEvents(params: {
           storeId,
           payload: {
             title: `Order Cancelled · #${order.id}`,
-            body: `${order.user.name} cancelled #${order.id}.`,
+            body: `${order.user.name} cancelled #${order.id}${refNote}.`,
             url: merchOrderLink(order.id),
             tag: `merch-order-${order.id}`,
           },
         });
       }
       break;
+    }
     case "missed":
       events.push({
         role: "customer",
@@ -607,6 +614,29 @@ export function buildStorePushEvents(params: {
           body: `${storeName} verified your ${rupee(order.total)} UPI payment.`,
           url: orderLink(order.id),
           tag: `order-${order.id}`,
+        },
+      });
+      break;
+    case "pay_razorpay":
+      events.push({
+        role: "customer",
+        subject: order.user.phone,
+        payload: {
+          title: `Payment Confirmed! · #${order.id}`,
+          body: `Razorpay payment (${rupee(order.total)}) verified for #${order.id}.`,
+          url: orderLink(order.id),
+          tag: `order-${order.id}`,
+        },
+      });
+      events.push({
+        role: "merchant",
+        storeId,
+        payload: {
+          title: `Payment Received · #${order.id} (${rupee(order.total)})`,
+          body: `${order.user.name} paid online via Razorpay (auto-verified).`,
+          url: merchOrderLink(order.id),
+          tag: `merch-pay-${order.id}`,
+          requireInteraction: true,
         },
       });
       break;

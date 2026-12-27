@@ -45,6 +45,7 @@ import {
 import {
   buildUpiLink,
   verifyRazorpaySignature,
+  verifyRazorpayWebhookSignature,
 } from "../build/server/payments.js";
 import {
   runMerchantRestockAgent,
@@ -1234,6 +1235,7 @@ test("UPI QR/UTR checkout, merchant verification, and Razorpay HMAC signature va
       id: o.id,
       version: o.version,
       reason: "Customer requested cancellation",
+      defaultCustomerUpi: "savedbuyer@ybl",
     },
     false,
     user,
@@ -1241,6 +1243,7 @@ test("UPI QR/UTR checkout, merchant verification, and Razorpay HMAC signature va
   );
   assert.equal(o.refundDue, o.total || ledger[1].amount);
   assert.equal(o.refundStatus, "Pending");
+  assert.equal(o.customerUpi, "savedbuyer@ybl");
   assert.equal(ledger[2].kind, "Refund");
   assert.equal(ledger[2].status, "Pending");
   command(
@@ -1252,6 +1255,20 @@ test("UPI QR/UTR checkout, merchant verification, and Razorpay HMAC signature va
   assert.equal(o.customerUpi, "ravi@upi");
   command(s, { op: "mark_upi_refund", id: o.id }, true);
   assert.equal(o.refundStatus, "Refunded");
+
+  // Merchant scanner QR version persisted & cleared cleanly in settings
+  command(
+    s,
+    { op: "settings", settings: s.settings, paymentQrVersion: 1700000 },
+    true,
+  );
+  assert.equal(s.settings.paymentQrVersion, 1700000);
+  command(
+    s,
+    { op: "settings", settings: s.settings, removePaymentQr: true },
+    true,
+  );
+  assert.equal(s.settings.paymentQrVersion, undefined);
 
   const prevSecret = process.env.RAZORPAY_KEY_SECRET;
   process.env.RAZORPAY_KEY_SECRET = "test_rzp_secret";
@@ -1275,10 +1292,72 @@ test("UPI QR/UTR checkout, merchant verification, and Razorpay HMAC signature va
       }),
       false,
     );
+
+    const webhookBody = JSON.stringify({ event: "payment.captured" });
+    const whSig = createHmac("sha256", "whsec_test_123")
+      .update(webhookBody)
+      .digest("hex");
+    assert.equal(
+      verifyRazorpayWebhookSignature(webhookBody, whSig, "whsec_test_123"),
+      true,
+    );
+    assert.equal(
+      verifyRazorpayWebhookSignature(webhookBody, "bad_sig", "whsec_test_123"),
+      false,
+    );
   } finally {
     if (prevSecret === undefined) delete process.env.RAZORPAY_KEY_SECRET;
     else process.env.RAZORPAY_KEY_SECRET = prevSecret;
   }
+
+  // Real-time Razorpay upgrade on unpaid order + cancel auto-refund ledger
+  const s2 = {
+    products: stockSeed(),
+    orders: [],
+    requests: [],
+    settings: { address: "Main Road", open: 0, close: 24, capacity: 8, paused: false },
+  };
+  const rzpLedger = [];
+  const co2 = command(
+    s2,
+    {
+      op: "checkout",
+      lines: [{ id: 0, qty: 1, price: s2.products[0].price }],
+      total: s2.products[0].price,
+      method: "UPI",
+      bag: "Own",
+      slot: slots(s2)[2],
+    },
+    false,
+    user,
+  );
+  const o2 = s2.orders.find((x) => x.id === co2.id);
+  command(
+    s2,
+    {
+      op: "pay_razorpay",
+      id: o2.id,
+      version: o2.version,
+      razorpayPaymentId: "pay_realtime_123",
+    },
+    false,
+    user,
+    { onLedger: (e) => rzpLedger.push(e) },
+  );
+  assert.equal(o2.method, "Razorpay");
+  assert.equal(o2.paid, o2.total);
+  assert.equal(o2.paymentId, "pay_realtime_123");
+  assert.equal(rzpLedger[0].kind, "Capture");
+  command(
+    s2,
+    { op: "cancel", id: o2.id, version: o2.version, reason: "Out of stock" },
+    true,
+    undefined,
+    { onLedger: (e) => rzpLedger.push(e) },
+  );
+  assert.equal(o2.refundDue, o2.total);
+  assert.equal(rzpLedger[1].kind, "Refund");
+  assert.equal(rzpLedger[1].providerRef, "pay_realtime_123");
 });
 
 test("AI Shop Assistant, Merchant Restock Planner, and Ticket Triage agents bound outputs safely", async () => {

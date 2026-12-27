@@ -93,6 +93,97 @@ export function portalLinkProps(targetPath: string): {
   }
   return {};
 }
+export function UpiLogo() {
+  return (
+    <span className="brand-pay-badge brand-upi" aria-label="UPI">
+      <svg width="16" height="14" viewBox="0 0 24 20" aria-hidden="true">
+        <polygon points="10,1 16,10 6,19" fill="#097939" />
+        <polygon points="4,1 10,10 0,19" fill="#ed752e" />
+      </svg>
+      <span>UPI</span>
+    </span>
+  );
+}
+export function RazorpayLogo() {
+  return (
+    <span className="brand-pay-badge brand-rzp" aria-label="Razorpay">
+      <svg width="13" height="14" viewBox="0 0 20 22" aria-hidden="true">
+        <polygon points="12,1 19,1 11,15 16,15 4,21 8,11 3,11" fill="#072654" />
+        <polygon points="12,1 16,1 9,13 5,13" fill="#3395ff" />
+      </svg>
+      <span>Razorpay</span>
+    </span>
+  );
+}
+export async function openRazorpayCheckout(params: {
+  amountPaise: number;
+  receipt: string;
+  storeCode?: string;
+  storeName?: string;
+  description?: string;
+  orderId?: string;
+  user?: { name?: string; phone?: string };
+  notice: (msg: string, err?: boolean) => void;
+  onSuccess: (resp: {
+    razorpayOrderId: string;
+    razorpayPaymentId: string;
+    razorpaySignature: string;
+  }) => void;
+}): Promise<void> {
+  try {
+    if (!(window as any).Razorpay) {
+      await new Promise<void>((res, rej) => {
+        const sc = document.createElement("script");
+        sc.src = "https://checkout.razorpay.com/v1/checkout.js";
+        sc.onload = () => res();
+        sc.onerror = () => rej(new Error("Could not load Razorpay"));
+        document.head.appendChild(sc);
+      });
+    }
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      "x-neki": "customer",
+    };
+    if (params.storeCode) headers["x-neki-store"] = params.storeCode;
+    const ordRes = await fetch("/api/payments/razorpay/order", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        amountPaise: params.amountPaise,
+        receipt: params.receipt,
+        store: params.storeCode,
+        orderId: params.orderId,
+      }),
+    });
+    const ord = await ordRes.json();
+    if (!ordRes.ok) {
+      params.notice(ord.message || "Could not start online payment", true);
+      return;
+    }
+    const rzp = new (window as any).Razorpay({
+      key: ord.keyId,
+      amount: ord.amount,
+      currency: ord.currency || "INR",
+      name: params.storeName || "NearbyKiranam",
+      description: params.description || "Kirana order payment",
+      order_id: ord.id,
+      prefill: {
+        name: params.user?.name || "",
+        contact: params.user?.phone || "",
+      },
+      handler: (resp: any) => {
+        params.onSuccess({
+          razorpayOrderId: String(resp.razorpay_order_id || ""),
+          razorpayPaymentId: String(resp.razorpay_payment_id || ""),
+          razorpaySignature: String(resp.razorpay_signature || ""),
+        });
+      },
+    });
+    rzp.open();
+  } catch {
+    params.notice("Unable to open Razorpay checkout", true);
+  }
+}
 export type Statement = {
   captures: number;
   counter: number;
