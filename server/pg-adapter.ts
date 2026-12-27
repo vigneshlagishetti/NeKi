@@ -39,7 +39,11 @@ export async function createDbClient(dataDir: string): Promise<DbClient> {
     connectionString: conn,
     max: 10,
     idleTimeoutMillis: 20000,
+    keepAlive: true,
     ssl: isLocal ? undefined : { rejectUnauthorized: false },
+  });
+  pool.on("error", (err) => {
+    console.warn("[PG-POOL]", err?.message || "idle client reset");
   });
 
   return {

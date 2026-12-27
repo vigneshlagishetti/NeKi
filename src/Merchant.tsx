@@ -2656,6 +2656,171 @@ function MerchantSecurityCard() {
   );
 }
 
+function MerchantClearanceAgent() {
+  const { state: s, act, notice } = useApp();
+  const [busy, setBusy] = useState(false);
+  const [report, setReport] = useState<{
+    engine: string;
+    summary: string;
+    deals: {
+      productId: number;
+      productName: string;
+      nameTe?: string;
+      unit: string;
+      batchCode?: string;
+      expiryDate?: string;
+      daysLeft?: number;
+      remainingQty?: number;
+      currentPrice: number;
+      costPrice?: number;
+      mrpPrice?: number;
+      proposedPrice: number;
+      discountPct: number;
+      projectedProfitPaise?: number;
+      urgency: "Critical" | "Soon" | "Slow";
+      reason: string;
+    }[];
+  }>();
+
+  async function scan() {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/ai/expiry-clearance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-neki": "merchant" },
+        body: JSON.stringify({ store: s.store?.id }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Clearance scan failed");
+      setReport(data);
+    } catch (err: any) {
+      notice(err?.message || "Could not scan expiring stock", true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function applyDeals(
+    deals: NonNullable<typeof report>["deals"],
+    label: string,
+  ) {
+    if (!deals.length) return;
+    act(
+      {
+        op: "bulk_reprice",
+        updates: deals.map((d) => ({
+          id: d.productId,
+          price: d.proposedPrice,
+          reason: d.reason,
+        })),
+      },
+      () => {
+        notice(label);
+        void scan();
+      },
+    );
+  }
+
+  return (
+    <div className="card stack restock-card">
+      <div className="row between wrap">
+        <div>
+          <b>AI Expiry &amp; Slow-Stock Clearance</b>
+          <small>
+            {" "}
+            · Spot batches expiring soon &amp; slow stock with cost-safe clearance deals
+          </small>
+        </div>
+        <div className="row wrap" style={{ gap: 6 }}>
+          {report && report.deals.length > 0 && (
+            <button
+              type="button"
+              className="primary"
+              onClick={() =>
+                applyDeals(
+                  report.deals,
+                  `Applied ${report.deals.length} clearance price(s)`,
+                )
+              }
+            >
+              Apply All ({report.deals.length})
+            </button>
+          )}
+          <button
+            type="button"
+            className="outline blue-tint"
+            disabled={busy}
+            onClick={scan}
+          >
+            <Sparkles size={14} />
+            <span>
+              {busy
+                ? "Scanning..."
+                : report
+                  ? "Re-scan"
+                  : "Scan Expiry & Slow Stock"}
+            </span>
+          </button>
+        </div>
+      </div>
+      {report && (
+        <div className="stack">
+          <small>
+            <b>{report.engine}:</b> {report.summary}
+          </small>
+          {report.deals.length > 0 && (
+            <div className="restock-scroll-list">
+              {report.deals.map((d) => (
+                <div key={d.productId} className="row between wrap restock-row">
+                  <div className="grow">
+                    <div className="row wrap">
+                      <b>{d.productName}</b>
+                      {d.nameTe && <span className="te-pill">{d.nameTe}</span>}
+                      <span
+                        className={
+                          "inv-badge " +
+                          (d.urgency === "Critical"
+                            ? "out"
+                            : d.urgency === "Soon"
+                              ? "low"
+                              : "blue-tint")
+                        }
+                      >
+                        {d.urgency === "Slow"
+                          ? "Slow Stock"
+                          : `Exp ${d.daysLeft ?? 0}d`}
+                      </span>
+                    </div>
+                    <small>
+                      {money(d.currentPrice)} → <b>{money(d.proposedPrice)}</b> (-
+                      {d.discountPct}%)
+                      {d.projectedProfitPaise !== undefined &&
+                        ` · Profit ${money(d.projectedProfitPaise)}`}
+                    </small>
+                    <small>{d.reason}</small>
+                  </div>
+                  <button
+                    type="button"
+                    className="outline"
+                    onClick={() =>
+                      applyDeals(
+                        [d],
+                        `Applied -${d.discountPct}% clearance on ${d.productName}`,
+                      )
+                    }
+                  >
+                    Apply {money(d.proposedPrice)}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function MerchantRestockPlanner({
   onOpenBatch,
 }: {
@@ -3597,6 +3762,7 @@ export default function Merchant() {
                   }}
                 />
               </div>
+              <MerchantClearanceAgent />
               <div className="inv-toolbar">
                 <div className="inv-filter-pills">
                   <button

@@ -1,9 +1,11 @@
 import { GoogleGenAI } from "@google/genai";
 import {
   amount,
+  applyPriceRounding,
   autoEnrichProductAliases,
   computeBatchWac,
   computeDynamicPrice,
+  cost,
   formatPricingRule,
   grossMarginPercent,
   InventoryBatch,
@@ -13,6 +15,7 @@ import {
   priceMarkupPercent,
   PricingRule,
   Product,
+  productTeluguLabel,
   scoreProductSearch,
   SupportTicket,
 } from "../src/model";
@@ -1050,4 +1053,691 @@ export async function runCatalogIndexAgent(params: {
     };
   });
   return { engine: "Kirana Telugu-English Lexicon Indexer", items };
+}
+
+export type SubstituteCandidate = {
+  productId: number;
+  productName: string;
+  nameTe?: string;
+  unit: string;
+  price: number;
+  availableStock: number;
+  suggestedQty: number;
+  lineTotal: number;
+  deltaPaise: number;
+  reason: string;
+};
+
+export type SubstitutionAgentResult = {
+  engine: string;
+  summary: string;
+  substitutes: SubstituteCandidate[];
+};
+
+/**
+ * Ranks best in-stock substitute products when an ordered item is unavailable during packing.
+ */
+export async function runSubstitutionAgent(params: {
+  missingProductId: number;
+  missingName?: string;
+  missingUnit?: string;
+  missingCat?: number;
+  desiredQty: number;
+  products: Product[];
+  excludeIds?: number[];
+  storeName: string;
+}): Promise<SubstitutionAgentResult> {
+  const missingProd = params.products.find(
+    (p) => p.id === Number(params.missingProductId),
+  );
+  const missingName = str(
+    params.missingName || missingProd?.name || "Item",
+    90,
+  );
+  const missingUnit = String(
+    params.missingUnit || missingProd?.unit || "",
+  ).trim();
+  const missingCat = params.missingCat ?? missingProd?.cat;
+  const missingLoose = missingProd
+    ? loose(missingProd)
+    : /\bkg\b/i.test(missingUnit);
+  const desiredQty = Math.max(
+    missingLoose ? 250 : 1,
+    Math.round(Number(params.desiredQty) || (missingLoose ? 500 : 1)),
+  );
+  const origLineTotal = missingProd
+    ? cost(missingProd, desiredQty)
+    : 0;
+  const exclude = new Set<number>([
+    Number(params.missingProductId),
+    ...(params.excludeIds || []).map(Number),
+  ]);
+
+  const candidates = params.products
+    .filter((p) => p.active && p.stock > 0 && !exclude.has(p.id))
+    .map((p) => {
+      const sameCat = missingCat !== undefined && p.cat === missingCat;
+      const sameMeasure = loose(p) === missingLoose;
+      const textSim = scoreProductSearch(missingName, p);
+      const suggestedQty = Math.min(
+        p.stock,
+        loose(p)
+          ? Math.max(250, missingLoose ? desiredQty : 500)
+          : Math.max(1, missingLoose ? 1 : desiredQty),
+      );
+      const lineTotal = cost(p, suggestedQty);
+      let priceProximity = 0;
+      if (origLineTotal > 0 && lineTotal > 0) {
+        const ratio = Math.min(lineTotal, origLineTotal) / Math.max(lineTotal, origLineTotal);
+        priceProximity = Math.round(ratio * 24);
+      }
+      const score =
+        (sameCat ? 48 : 0) +
+        (sameMeasure ? 20 : 0) +
+        Math.round(textSim * 0.4) +
+        priceProximity;
+      return {
+        p,
+        sameCat,
+        sameMeasure,
+        textSim,
+        suggestedQty,
+        lineTotal,
+        deltaPaise: origLineTotal > 0 ? lineTotal - origLineTotal : 0,
+        score,
+      };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  const deterministicTop = candidates.slice(0, 4).map((c) => {
+    const te = productTeluguLabel(c.p);
+    const deltaLabel =
+      c.deltaPaise === 0
+        ? "same price"
+        : c.deltaPaise > 0
+          ? `+${money(c.deltaPaise)} more`
+          : `${money(Math.abs(c.deltaPaise))} cheaper`;
+    const reasonParts: string[] = [];
+    if (c.sameCat) reasonParts.push("Same category");
+    if (c.textSim >= 40) reasonParts.push("Closest match");
+    reasonParts.push(deltaLabel);
+    return {
+      productId: c.p.id,
+      productName: c.p.name,
+      ...(te ? { nameTe: te } : {}),
+      unit: c.p.unit,
+      price: c.p.price,
+      availableStock: c.p.stock,
+      suggestedQty: c.suggestedQty,
+      lineTotal: c.lineTotal,
+      deltaPaise: c.deltaPaise,
+      reason: reasonParts.join(" · "),
+    };
+  });
+
+  const ai = getClient();
+  if (ai && candidates.length > 0) {
+    try {
+      const shortlist = candidates.slice(0, 12).map((c) => ({
+        productId: c.p.id,
+        name: c.p.name,
+        nameTe: productTeluguLabel(c.p) || "",
+        unit: c.p.unit,
+        priceRs: Number((c.p.price / 100).toFixed(2)),
+        availableStock: c.p.stock,
+        suggestedQty: c.suggestedQty,
+        deltaRs: Number((c.deltaPaise / 100).toFixed(2)),
+      }));
+      const prompt = [
+        `You are a kirana shop packing substitute assistant for "${params.storeName}".`,
+        `Out of stock item: "${missingName}" (${missingUnit || "pack"}, qty ${desiredQty}).`,
+        `Pick up to 3 best replacement options from Shortlist ONLY, explaining why in <= 55 chars.`,
+        `Shortlist: ${JSON.stringify(shortlist)}`,
+      ].join("\n");
+
+      const interaction = await ai.interactions.create({
+        model: AGENT_MODEL,
+        input: prompt,
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              summary: { type: "string" },
+              picks: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    productId: { type: "integer" },
+                    reason: { type: "string" },
+                  },
+                  required: ["productId", "reason"],
+                },
+              },
+            },
+            required: ["summary", "picks"],
+          },
+        },
+      });
+      const raw = interaction.output_text;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const byId = new Map(candidates.map((c) => [c.p.id, c]));
+        const ranked: SubstituteCandidate[] = [];
+        for (const pick of parsed.picks || []) {
+          const hit = byId.get(Number(pick.productId));
+          if (!hit || ranked.some((x) => x.productId === hit.p.id)) continue;
+          const te = productTeluguLabel(hit.p);
+          ranked.push({
+            productId: hit.p.id,
+            productName: hit.p.name,
+            ...(te ? { nameTe: te } : {}),
+            unit: hit.p.unit,
+            price: hit.p.price,
+            availableStock: hit.p.stock,
+            suggestedQty: hit.suggestedQty,
+            lineTotal: hit.lineTotal,
+            deltaPaise: hit.deltaPaise,
+            reason: String(pick.reason || "Recommended substitute").slice(0, 70),
+          });
+        }
+        if (ranked.length > 0) {
+          return {
+            engine: "Gemini Smart Substitute Agent",
+            summary: String(
+              parsed.summary ||
+                `Top ${ranked.length} in-stock substitute(s) for ${missingName}.`,
+            ).slice(0, 160),
+            substitutes: ranked.slice(0, 4),
+          };
+        }
+      }
+    } catch {
+      // Fall back to deterministic ranking
+    }
+  }
+
+  return {
+    engine: "Smart Category & Price Substitute Engine",
+    summary: deterministicTop.length
+      ? `Found ${deterministicTop.length} closest stocked replacement(s) for ${missingName}.`
+      : `No alternate in-stock items available to replace ${missingName}.`,
+    substitutes: deterministicTop,
+  };
+}
+
+export type QuoteBuilderMatchedLine = {
+  id: number;
+  name: string;
+  nameTe?: string;
+  unit: string;
+  price: number;
+  qty: number;
+  lineTotal: number;
+  sourceLine: string;
+};
+
+export type QuoteBuilderUnmatchedLine = {
+  raw: string;
+  substituteId?: number;
+  substituteName?: string;
+  substitutePrice?: number;
+  reason: string;
+};
+
+export type QuoteBuilderResult = {
+  engine: string;
+  summary: string;
+  lines: QuoteBuilderMatchedLine[];
+  unmatched: QuoteBuilderUnmatchedLine[];
+};
+
+/**
+ * Converts messy Telugu/English shopping list text into a ready-to-send quote basket.
+ */
+export async function runQuoteBuilderAgent(params: {
+  note: string;
+  products: Product[];
+  storeName: string;
+}): Promise<QuoteBuilderResult> {
+  const noteText = String(params.note || "").trim().slice(0, 5000);
+  if (!noteText) {
+    return {
+      engine: "AI List-to-Quote Copilot",
+      summary: "List text is empty.",
+      lines: [],
+      unmatched: [],
+    };
+  }
+
+  const activeProducts = params.products.filter((p) => p.active);
+  const catalog = activeProducts.map((p) => ({
+    id: p.id,
+    name: p.name,
+    nameTe: productTeluguLabel(p) || "",
+    unit: p.unit,
+    looseKg: loose(p),
+    availableStock: p.stock,
+    priceRs: Number((p.price / 100).toFixed(2)),
+    aliases: p.aliases,
+  }));
+
+  const ai = getClient();
+  if (ai) {
+    try {
+      const prompt = [
+        `You are an expert Indian kirana quote builder for "${params.storeName}".`,
+        `Convert this customer shopping list (English, Telugu script, or Roman-Telugu like "pindi", "godhuma", "beeyam pindi", "aavulu", "mentlulu", "jelakara", "bellam", "half kg") into exact available store items.`,
+        `Rules:`,
+        `- Only pick items with availableStock > 0.`,
+        `- If looseKg=true, qty MUST be integer grams (e.g. half kg = 500, 1 kg = 1000, 250g = 250) and <= availableStock.`,
+        `- If looseKg=false, qty MUST be integer packs >= 1 and <= availableStock.`,
+        `- For out-of-stock or ambiguous lines, put them in unmatched and optionally suggest a stocked substituteId.`,
+        `Catalog: ${JSON.stringify(catalog)}`,
+        `Customer list: ${JSON.stringify(noteText)}`,
+      ].join("\n");
+
+      const interaction = await ai.interactions.create({
+        model: AGENT_MODEL,
+        input: prompt,
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              summary: { type: "string" },
+              items: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    id: { type: "integer" },
+                    qty: { type: "integer" },
+                    sourceLine: { type: "string" },
+                  },
+                  required: ["id", "qty", "sourceLine"],
+                },
+              },
+              unmatched: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    raw: { type: "string" },
+                    substituteId: { type: "integer" },
+                    reason: { type: "string" },
+                  },
+                  required: ["raw", "reason"],
+                },
+              },
+            },
+            required: ["summary", "items", "unmatched"],
+          },
+        },
+      });
+      const raw = interaction.output_text;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const merged = new Map<number, { qty: number; sourceLine: string }>();
+        for (const row of parsed.items || []) {
+          const p = activeProducts.find((x) => x.id === Number(row.id));
+          if (!p || p.stock <= 0) continue;
+          const prev = merged.get(p.id)?.qty || 0;
+          const q = Math.min(
+            p.stock,
+            Math.max(loose(p) ? 250 : 1, Math.round(Number(row.qty) || 0)),
+          );
+          if (q > 0) {
+            merged.set(p.id, {
+              qty: Math.min(p.stock, prev + q),
+              sourceLine: String(row.sourceLine || p.name).slice(0, 80),
+            });
+          }
+        }
+        const lines: QuoteBuilderMatchedLine[] = [...merged.entries()].map(
+          ([id, info]) => {
+            const p = activeProducts.find((x) => x.id === id)!;
+            const te = productTeluguLabel(p);
+            return {
+              id: p.id,
+              name: p.name,
+              ...(te ? { nameTe: te } : {}),
+              unit: p.unit,
+              price: p.price,
+              qty: info.qty,
+              lineTotal: cost(p, info.qty),
+              sourceLine: info.sourceLine,
+            };
+          },
+        );
+        const unmatched: QuoteBuilderUnmatchedLine[] = [];
+        for (const u of (parsed.unmatched || []).slice(0, 15)) {
+          const sub = u.substituteId
+            ? activeProducts.find((x) => x.id === Number(u.substituteId) && x.stock > 0)
+            : undefined;
+          unmatched.push({
+            raw: String(u.raw || "").slice(0, 80),
+            ...(sub
+              ? {
+                  substituteId: sub.id,
+                  substituteName: sub.name,
+                  substitutePrice: sub.price,
+                }
+              : {}),
+            reason: String(u.reason || "Check manually").slice(0, 90),
+          });
+        }
+        return {
+          engine: "Gemini List-to-Quote Copilot",
+          summary: String(
+            parsed.summary || `Matched ${lines.length} in-stock item(s) for quote.`,
+          ).slice(0, 180),
+          lines,
+          unmatched,
+        };
+      }
+    } catch {
+      // Fall through cleanly to deterministic bilingual quote builder
+    }
+  }
+
+  // Deterministic bilingual quote builder fallback
+  const rawSegments = noteText
+    .split(/[\n,;]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  const byId = new Map<number, { qty: number; sourceLine: string }>();
+  const unmatched: QuoteBuilderUnmatchedLine[] = [];
+
+  for (const seg of rawSegments) {
+    const low = seg.toLowerCase();
+    const cleaned = low
+      .replace(/\b(?:half|1\/2|ara)\s*(?:kg|kilo|ltr|liter|l)?\b/gi, " ")
+      .replace(/\b\d+(?:\.\d+)?\s*(?:kg|kgs|kilo|g|gm|gms|gram|grams|ml|l|ltr|liter|pkts?|packs?|pcs?|nos?|x)?\b/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    const scored = activeProducts
+      .map((p) => ({ p, score: scoreProductSearch(cleaned || low, p) }))
+      .filter((x) => x.score >= 34)
+      .sort((a, b) => b.score - a.score);
+
+    const topScored = scored[0];
+    const bestInStock =
+      topScored && topScored.p.stock > 0
+        ? topScored.p
+        : topScored && topScored.score < 70
+          ? scored.find((x) => x.p.stock > 0)?.p
+          : undefined;
+    const bestOut = !bestInStock ? topScored?.p : undefined;
+
+    if (bestInStock) {
+      let reqQty = loose(bestInStock) ? 500 : 1;
+      const kgMatch = low.match(/(\d+(?:\.\d+)?)\s*(?:kg|kilo)/i);
+      const gmMatch = low.match(/(\d+)\s*(?:g|gm|gms|gram)/i);
+      const countMatch = low.match(/(?:^|\s)(\d+)\s*(?:pkts?|packs?|pcs?|nos?|bottles?|x)?\b/);
+      if (loose(bestInStock)) {
+        if (/\b(?:half|1\/2|ara)\b/i.test(low)) reqQty = 500;
+        else if (/\b(?:quarter|1\/4|paavu)\b/i.test(low)) reqQty = 250;
+        else if (kgMatch) reqQty = Math.round(Number(kgMatch[1]) * 1000);
+        else if (gmMatch) reqQty = Math.round(Number(gmMatch[1]));
+      } else if (countMatch) {
+        reqQty = Math.max(1, Math.min(50, Math.round(Number(countMatch[1]))));
+      }
+      const capped = Math.min(bestInStock.stock, reqQty);
+      if (capped > 0) {
+        const prev = byId.get(bestInStock.id)?.qty || 0;
+        byId.set(bestInStock.id, {
+          qty: Math.min(bestInStock.stock, prev + capped),
+          sourceLine: seg.slice(0, 80),
+        });
+        continue;
+      }
+    }
+
+    const sub = bestOut
+      ? activeProducts.find((x) => x.cat === bestOut.cat && x.stock > 0)
+      : undefined;
+    unmatched.push({
+      raw: seg.slice(0, 80),
+      ...(sub
+        ? {
+            substituteId: sub.id,
+            substituteName: sub.name,
+            substitutePrice: sub.price,
+          }
+        : {}),
+      reason: bestOut
+        ? `${bestOut.name} is out of stock`
+        : "Not matched automatically — search or add item",
+    });
+  }
+
+  const lines: QuoteBuilderMatchedLine[] = [...byId.entries()].map(
+    ([id, info]) => {
+      const p = activeProducts.find((x) => x.id === id)!;
+      const te = productTeluguLabel(p);
+      return {
+        id: p.id,
+        name: p.name,
+        ...(te ? { nameTe: te } : {}),
+        unit: p.unit,
+        price: p.price,
+        qty: info.qty,
+        lineTotal: cost(p, info.qty),
+        sourceLine: info.sourceLine,
+      };
+    },
+  );
+
+  return {
+    engine: "Deterministic Bilingual Quote Builder",
+    summary: lines.length
+      ? `Matched ${lines.length} in-stock item(s)${unmatched.length ? ` (${unmatched.length} to review)` : ""}.`
+      : "No automatic in-stock matches found — review items manually.",
+    lines,
+    unmatched,
+  };
+}
+
+export type ExpiryClearanceDeal = {
+  productId: number;
+  productName: string;
+  nameTe?: string;
+  unit: string;
+  batchCode?: string;
+  expiryDate?: string;
+  daysLeft?: number;
+  remainingQty?: number;
+  currentPrice: number;
+  costPrice?: number;
+  mrpPrice?: number;
+  proposedPrice: number;
+  discountPct: number;
+  projectedProfitPaise?: number;
+  urgency: "Critical" | "Soon" | "Slow";
+  reason: string;
+};
+
+export type ExpiryClearanceResult = {
+  engine: string;
+  summary: string;
+  deals: ExpiryClearanceDeal[];
+};
+
+/**
+ * Finds batches expiring within 30 days and slow-moving excess stock, recommending
+ * cost-aware clearance markdowns to recover capital before spoilage.
+ */
+export async function runExpiryClearanceAgent(params: {
+  products: Product[];
+  batches: InventoryBatch[];
+  orders: Order[];
+  storeName: string;
+  now?: number;
+}): Promise<ExpiryClearanceResult> {
+  const now = params.now ?? Date.now();
+  const cutoff30d = now - 30 * 86400000;
+  const recentUnitsSold = new Map<number, number>();
+  for (const o of params.orders) {
+    if (o.status === "Cancelled" || o.created < cutoff30d) continue;
+    for (const l of o.lines) {
+      recentUnitsSold.set(l.id, (recentUnitsSold.get(l.id) || 0) + l.qty);
+    }
+  }
+
+  const bestBatchByProduct = new Map<
+    number,
+    { batch: InventoryBatch; daysLeft: number }
+  >();
+  for (const b of params.batches) {
+    if (b.remainingQty <= 0) continue;
+    const ms = Date.parse(b.expiryDate);
+    if (!Number.isFinite(ms)) continue;
+    const daysLeft = Math.ceil((ms - now) / 86400000);
+    if (daysLeft <= 30) {
+      const prev = bestBatchByProduct.get(b.productId);
+      if (!prev || daysLeft < prev.daysLeft) {
+        bestBatchByProduct.set(b.productId, { batch: b, daysLeft });
+      }
+    }
+  }
+
+  const candidates: ExpiryClearanceDeal[] = [];
+  for (const p of params.products) {
+    if (!p.active || p.stock <= 0 || p.price <= 0) continue;
+    const expInfo = bestBatchByProduct.get(p.id);
+    const sold = recentUnitsSold.get(p.id) || 0;
+    const isHighStockSlow =
+      !expInfo &&
+      (loose(p) ? p.stock >= 10000 && sold <= 1000 : p.stock >= 25 && sold <= 1);
+
+    if (!expInfo && !isHighStockSlow) continue;
+
+    const unitCost = expInfo?.batch.costPrice ?? p.costPrice;
+    let urgency: "Critical" | "Soon" | "Slow" = "Slow";
+    let targetCut = 0.1; // 10% default for slow movers
+    if (expInfo) {
+      if (expInfo.daysLeft <= 7) {
+        urgency = "Critical";
+        targetCut = 0.25;
+      } else if (expInfo.daysLeft <= 15) {
+        urgency = "Soon";
+        targetCut = 0.15;
+      } else {
+        urgency = "Soon";
+        targetCut = 0.1;
+      }
+    }
+
+    let rawProposed = Math.round(p.price * (1 - targetCut));
+    // Protect store cash recovery: stay >= costPrice (unless Critical <= 3 days to expire)
+    const allowBelowCost = expInfo && expInfo.daysLeft <= 3;
+    if (unitCost && unitCost > 0 && !allowBelowCost && rawProposed < unitCost) {
+      rawProposed = Math.min(p.price, unitCost);
+    }
+    let proposedPrice = applyPriceRounding(
+      Math.max(100, rawProposed),
+      loose(p) ? "nearest_1" : "nearest_1",
+    );
+    if (p.mrpPrice && proposedPrice > p.mrpPrice) {
+      proposedPrice = p.mrpPrice;
+    }
+    if (proposedPrice >= p.price) {
+      // Cannot meaningfully discount without dipping below cost or rounding equal; step down ₹1 if room
+      if (p.price - 100 >= (unitCost || 0)) proposedPrice = p.price - 100;
+      else continue;
+    }
+    const discountPct = Math.round(((p.price - proposedPrice) / p.price) * 100);
+    if (discountPct < 2) continue;
+
+    const te = productTeluguLabel(p);
+    candidates.push({
+      productId: p.id,
+      productName: p.name,
+      ...(te ? { nameTe: te } : {}),
+      unit: p.unit,
+      ...(expInfo
+        ? {
+            batchCode: expInfo.batch.batchCode,
+            expiryDate: expInfo.batch.expiryDate,
+            daysLeft: expInfo.daysLeft,
+            remainingQty: expInfo.batch.remainingQty,
+          }
+        : {}),
+      currentPrice: p.price,
+      ...(unitCost ? { costPrice: unitCost } : {}),
+      ...(p.mrpPrice ? { mrpPrice: p.mrpPrice } : {}),
+      proposedPrice,
+      discountPct,
+      ...(unitCost ? { projectedProfitPaise: proposedPrice - unitCost } : {}),
+      urgency,
+      reason: expInfo
+        ? expInfo.daysLeft <= 0
+          ? `Batch ${expInfo.batch.batchCode} expires today — urgent ${discountPct}% clearance`
+          : `Batch ${expInfo.batch.batchCode} expires in ${expInfo.daysLeft}d (${discountPct}% off)`
+        : `High stock (${amount(p, p.stock)}) with low 30d demand — ${discountPct}% promo`,
+    });
+  }
+
+  const orderRank = { Critical: 0, Soon: 1, Slow: 2 };
+  candidates.sort(
+    (a, b) =>
+      orderRank[a.urgency] - orderRank[b.urgency] ||
+      (a.daysLeft ?? 999) - (b.daysLeft ?? 999),
+  );
+  const topDeals = candidates.slice(0, 12);
+
+  const ai = getClient();
+  if (ai && topDeals.length > 0) {
+    try {
+      const prompt = [
+        `You are an expiry & inventory clearance advisor for "${params.storeName}".`,
+        `Summarize these ${topDeals.length} clearance opportunities cleanly in 1–2 practical merchant sentences.`,
+        `Deals: ${JSON.stringify(topDeals.map((d) => ({ name: d.productName, urgency: d.urgency, daysLeft: d.daysLeft, discountPct: d.discountPct })))}`,
+      ].join("\n");
+      const interaction = await ai.interactions.create({
+        model: AGENT_MODEL,
+        input: prompt,
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: { summary: { type: "string" } },
+            required: ["summary"],
+          },
+        },
+      });
+      const raw = interaction.output_text;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed.summary) {
+          return {
+            engine: "Gemini Expiry & Clearance Agent",
+            summary: String(parsed.summary).slice(0, 220),
+            deals: topDeals,
+          };
+        }
+      }
+    } catch {
+      // Deterministic summary fallback
+    }
+  }
+
+  const expCount = topDeals.filter((d) => d.urgency !== "Slow").length;
+  const slowCount = topDeals.filter((d) => d.urgency === "Slow").length;
+  return {
+    engine: "Deterministic Expiry & Velocity Clearance Engine",
+    summary: topDeals.length
+      ? `Found ${expCount} expiring batch deal(s) & ${slowCount} slow-moving stock promo(s).`
+      : "No batches expiring within 30 days or slow excess stock detected.",
+    deals: topDeals,
+  };
 }

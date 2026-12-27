@@ -120,9 +120,17 @@ export async function savePushSubscription(
 export async function removePushSubscription(
   db: DbClient,
   endpoint: string,
+  scope?: { role: PushRole; subject: string; storeId: string },
 ): Promise<void> {
   const clean = String(endpoint || "").trim();
   if (!clean) return;
+  if (scope) {
+    await db.query(
+      "delete from push_subscriptions where endpoint=$1 and role=$2 and subject=$3 and store_id=$4",
+      [clean, scope.role, scope.subject, scope.storeId],
+    );
+    return;
+  }
   await db.query("delete from push_subscriptions where endpoint=$1", [clean]);
 }
 

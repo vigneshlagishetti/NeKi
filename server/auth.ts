@@ -51,6 +51,30 @@ const sessionCache = new Map<string, Session>();
 export const legacyHash = (v: string) =>
   createHash("sha256").update("neki:" + v).digest("hex");
 
+function hashOtpCode(code: string): string {
+  const salt = randomBytes(16).toString("hex");
+  const digest = createHmac("sha256", salt)
+    .update(String(code || "").trim())
+    .digest("hex");
+  return `otp$${salt}$${digest}`;
+}
+
+function verifyOtpChallengeHash(code: string, stored: string): boolean {
+  if (!stored) return false;
+  const clean = String(code || "").trim();
+  if (stored.startsWith("otp$")) {
+    const parts = stored.split("$");
+    if (parts.length !== 3) return false;
+    const [, salt, hex] = parts;
+    const actual = createHmac("sha256", salt).update(clean).digest();
+    const expected = Buffer.from(hex, "hex");
+    return actual.length === expected.length && timingSafeEqual(actual, expected);
+  }
+  const actual = Buffer.from(legacyHash(clean), "utf8");
+  const expected = Buffer.from(stored, "utf8");
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
 /**
  * Generates a salted scrypt password hash safe for PostgreSQL storage.
  */
@@ -471,7 +495,7 @@ export async function issueMobileOtp(
     `insert into otp_challenges(id, target, channel, code_hash, tries, expires)
      values($1,$2,'mobile',$3,0,$4)
      on conflict(id) do update set code_hash=excluded.code_hash, tries=0, expires=excluded.expires`,
-    ["mobile:" + phone, phone, legacyHash(code), Date.now() + 300000],
+    ["mobile:" + phone, phone, hashOtpCode(code), Date.now() + 300000],
   );
 
   return bird.enabled ? { mode: "bird" } : { mode: "demo", code };
@@ -492,7 +516,7 @@ export async function verifyMobileOtp(
     row && Number(row.expires) > Date.now() && Number(row.tries) < 5,
     "Invalid or expired verification code",
   );
-  if (row.code_hash !== legacyHash(String(code || "").trim())) {
+  if (!verifyOtpChallengeHash(code, row.code_hash)) {
     await db.query("update otp_challenges set tries=tries+1 where id=$1", [
       challengeId,
     ]);
@@ -679,6 +703,12 @@ export async function loginWithIdentifierPassword(
     row.password_hash && verifyPassword(pw, row.password_hash),
     "Wrong password for this account",
   );
+  if (row.password_hash && !row.password_hash.startsWith("scrypt$")) {
+    await db.query(
+      "update customer_accounts set password_hash=$2, updated_at=$3 where phone=$1",
+      [row.phone, hashPassword(pw), Date.now()],
+    );
+  }
   return { phone: row.phone, name: row.name };
 }
 
@@ -755,6 +785,12 @@ export async function loginWithPhonePin(
       row.password_hash &&
       verifyPassword(pin, row.password_hash));
   check(matched, "Wrong PIN for this mobile number");
+  if (row.pin_hash && !row.pin_hash.startsWith("scrypt$")) {
+    await db.query(
+      "update customer_accounts set pin_hash=$2, updated_at=$3 where phone=$1",
+      [row.phone, hashPassword(pin), Date.now()],
+    );
+  }
   return { phone: row.phone, name: row.name };
 }
 
@@ -1081,6 +1117,12 @@ export async function authenticatePlatformAdmin(
   if (!r || !verifyPassword(String(password || ""), String(r.password_hash || ""))) {
     return undefined;
   }
+  if (!String(r.password_hash || "").startsWith("scrypt$")) {
+    await db.query(
+      "update platform_admins set password_hash=$2 where id=$1",
+      [r.id, hashPassword(String(password || ""))],
+    );
+  }
   return {
     id: r.id,
     username: r.username,
@@ -1241,7 +1283,7 @@ export async function requestPasswordReset(
     await db.query(
       `insert into otp_challenges(id, target, channel, code_hash, tries, expires)
        values($1,$2,'pw_reset:customer',$3,0,$4)`,
-      [resetId, acc.phone, legacyHash(code), now + 600000],
+      [resetId, acc.phone, hashOtpCode(code), now + 600000],
     );
     return {
       resetId,
@@ -1292,7 +1334,7 @@ export async function requestPasswordReset(
     await db.query(
       `insert into otp_challenges(id, target, channel, code_hash, tries, expires)
        values($1,$2,'pw_reset:merchant',$3,0,$4)`,
-      [resetId, `${storeId}:${member.id}`, legacyHash(code), now + 600000],
+      [resetId, `${storeId}:${member.id}`, hashOtpCode(code), now + 600000],
     );
     if (
       bird.enabled &&
@@ -1301,9 +1343,11 @@ export async function requestPasswordReset(
     ) {
       await sendBirdSmsOtp(member.phone, code);
     }
-    console.warn(
-      `[COMPLIANCE-RESET] Merchant reset code for store=${storeId} (${member.name}): ${code}`,
-    );
+    if (demo) {
+      console.warn(
+        `[COMPLIANCE-RESET] Merchant reset code for store=${storeId} (${member.name}): ${code}`,
+      );
+    }
     return {
       resetId,
       method: "otp",
@@ -1349,11 +1393,13 @@ export async function requestPasswordReset(
   await db.query(
     `insert into otp_challenges(id, target, channel, code_hash, tries, expires)
      values($1,$2,'pw_reset:admin',$3,0,$4)`,
-    [resetId, adminRow.id, legacyHash(code), now + 600000],
+    [resetId, adminRow.id, hashOtpCode(code), now + 600000],
   );
-  console.warn(
-    `[ADMIN-RECOVERY] Emergency Platform Admin recovery code for @${adminRow.username}: ${code}`,
-  );
+  if (demo) {
+    console.warn(
+      `[ADMIN-RECOVERY] Emergency Platform Admin recovery code for @${adminRow.username}: ${code}`,
+    );
+  }
   return {
     resetId,
     method: "otp",
@@ -1388,7 +1434,7 @@ async function consumeChallengeCode(
       Number(row.tries) < 5,
     "Invalid or expired reset code. Request a new reset code.",
   );
-  if (row.code_hash !== legacyHash(String(code || "").trim())) {
+  if (!verifyOtpChallengeHash(code, row.code_hash)) {
     await db.query("update otp_challenges set tries=tries+1 where id=$1", [
       resetId,
     ]);

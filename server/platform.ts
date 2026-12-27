@@ -105,12 +105,15 @@ export async function applyPartner(db: DbClient, body: any) {
   const locality = str(body.locality, 60);
   const postalCode = str(body.postalCode, 12);
   const settlementUpi = String(body.settlementUpi || "").trim().slice(0, 60);
-  const openHour = Math.max(0, Math.min(23, Number(body.openHour ?? 7)));
+  const openNum = Number(body.openHour ?? 7);
+  const closeNum = Number(body.closeHour ?? 22);
+  const capNum = Number(body.capacity ?? 8);
+  const openHour = Math.max(0, Math.min(23, Number.isFinite(openNum) ? Math.trunc(openNum) : 7));
   const closeHour = Math.max(
     openHour + 1,
-    Math.min(24, Number(body.closeHour ?? 22)),
+    Math.min(24, Number.isFinite(closeNum) ? Math.trunc(closeNum) : 22),
   );
-  const capacity = Math.max(1, Math.min(100, Number(body.capacity ?? 8)));
+  const capacity = Math.max(1, Math.min(100, Number.isFinite(capNum) ? Math.trunc(capNum) : 8));
   const id = "app_" + token().slice(0, 10);
   await db.query(
     `insert into partner_applications(
@@ -723,6 +726,7 @@ export async function updateSupportTicket(
   body: any,
   actorId: string,
   actorRole: string,
+  storeIdFilter?: string,
 ) {
   const existing = await db.query<{
     store_id: string;
@@ -744,6 +748,7 @@ export async function updateSupportTicket(
   const cur = existing.rows[0];
   const isAdminActor = actorRole === "PlatformAdmin";
   if (!isAdminActor) {
+    check(!storeIdFilter || cur.store_id === storeIdFilter, "Wrong store");
     check(
       cur.status !== "Disputed" && !cur.dispute_reason && !cur.merchant_hidden,
       "Customer disputes are handled exclusively by Admin",

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { PackageX } from "lucide-react";
+import { PackageX, Sparkles } from "lucide-react";
 import {
   amount,
   bill,
@@ -56,13 +56,58 @@ export function StockIssue({
   submit: (lines: Line[], note?: string, replacement?: Line) => void;
   cancel: () => void;
 }) {
-  const { state } = useApp();
+  const { state, notice } = useApp();
   const working = baseLines || order.lines;
   const rest = working.filter((l) => l.id !== item.id);
   const [replace, setReplace] = useState(!rest.length);
   const [choice, setChoice] = useState("");
   const [quantity, setQuantity] = useState("1");
   const [note, setNote] = useState("");
+  const [aiSubsBusy, setAiSubsBusy] = useState(false);
+  const [aiSubs, setAiSubs] = useState<{
+    engine: string;
+    summary: string;
+    substitutes: {
+      productId: number;
+      productName: string;
+      nameTe?: string;
+      unit: string;
+      price: number;
+      suggestedQty: number;
+      lineTotal: number;
+      deltaPaise: number;
+      reason: string;
+    }[];
+  }>();
+
+  async function suggestSubstitutes() {
+    setAiSubsBusy(true);
+    try {
+      const res = await fetch("/api/ai/substitutes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-neki": "merchant" },
+        body: JSON.stringify({
+          store: state.store?.id,
+          missingProductId: item.id,
+          missingName: item.name,
+          missingUnit: item.unit,
+          missingCat: item.cat,
+          desiredQty: item.qty,
+          excludeIds: [
+            ...working.map((l) => l.id),
+            ...order.lines.map((l) => l.id),
+          ],
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Could not rank substitutes");
+      setAiSubs(data);
+    } catch (err: any) {
+      notice(err?.message || "Could not load substitute suggestions", true);
+    } finally {
+      setAiSubsBusy(false);
+    }
+  }
   const available = state.products
     .filter(
       (p) =>
@@ -125,6 +170,55 @@ export function StockIssue({
         )}
         {replace && (
           <>
+            {available.length > 0 && (
+              <div className="stack rate-sim-box card" style={{ padding: "10px 12px" }}>
+                <div className="row between wrap">
+                  <small>
+                    <b>Smart Substitutes</b> · Closest in-stock alternatives
+                  </small>
+                  <button
+                    type="button"
+                    className="outline blue-tint enter-btn"
+                    disabled={aiSubsBusy}
+                    onClick={suggestSubstitutes}
+                  >
+                    <Sparkles size={13} />
+                    <span>{aiSubsBusy ? "Finding..." : "AI Top Picks"}</span>
+                  </button>
+                </div>
+                {aiSubs && (
+                  <div className="stack" style={{ gap: 6 }}>
+                    <small>{aiSubs.summary}</small>
+                    {aiSubs.substitutes.map((sub) => (
+                      <button
+                        key={sub.productId}
+                        type="button"
+                        className={
+                          "ai-sub-chip " +
+                          (choice === String(sub.productId) ? "active" : "")
+                        }
+                        onClick={() => {
+                          setChoice(String(sub.productId));
+                          setQuantity(String(sub.suggestedQty));
+                          if (!note.trim()) {
+                            setNote(`Replaced unavailable item with ${sub.productName}`);
+                          }
+                        }}
+                      >
+                        <div className="row between wrap" style={{ width: "100%" }}>
+                          <span>
+                            <b>{sub.productName}</b>{" "}
+                            {sub.nameTe && <span className="te-pill">{sub.nameTe}</span>}
+                          </span>
+                          <b>{money(sub.lineTotal)}</b>
+                        </div>
+                        <small>{sub.reason}</small>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             {available.length ? (
               <>
                 <label>

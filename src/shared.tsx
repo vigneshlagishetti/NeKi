@@ -19,6 +19,7 @@ import {
   UserCheck,
   Mail,
   ShieldCheck,
+  Sparkles,
   ChevronDown,
   LogOut,
 } from "lucide-react";
@@ -1863,6 +1864,18 @@ export function EditItems({
   const [restockQty, setRestockQty] = useState("10");
   const [addDraft, setAddDraft] = useState<{ name: string; seq: number }>();
   const [skippedUnknowns, setSkippedUnknowns] = useState<string[]>([]);
+  const [aiQuoteBusy, setAiQuoteBusy] = useState(false);
+  const [aiQuoteOut, setAiQuoteOut] = useState<{
+    engine: string;
+    summary: string;
+    unmatched: {
+      raw: string;
+      substituteId?: number;
+      substituteName?: string;
+      substitutePrice?: number;
+      reason: string;
+    }[];
+  }>();
   const topInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
   const inputRefs = useRef<Record<number, HTMLInputElement | null>>({});
   const searchRef = useRef<HTMLInputElement>(null);
@@ -1950,6 +1963,47 @@ export function EditItems({
       setEnteredNote(
         `Applied ${count} available item(s) to quote (held temporarily on Send)`,
       );
+    }
+  }
+
+  async function runAiQuoteBuilder() {
+    if (!note?.trim()) return;
+    setAiQuoteBusy(true);
+    try {
+      const res = await fetch("/api/ai/quote-builder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-neki": "merchant" },
+        body: JSON.stringify({ store: state.store?.id, note }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Quote builder failed");
+      const next = { ...b };
+      let applied = 0;
+      for (const row of data.lines || []) {
+        const prod = products.find((x) => x.id === Number(row.id));
+        if (!prod || isLocked(prod.id)) continue;
+        const cap = available(prod);
+        const q = Math.min(cap, Math.max(0, Number(row.qty) || 0));
+        if (q > 0) {
+          next[prod.id] = q;
+          applied++;
+        }
+      }
+      B(next);
+      setAiQuoteOut({
+        engine: data.engine,
+        summary: data.summary,
+        unmatched: Array.isArray(data.unmatched) ? data.unmatched : [],
+      });
+      setEnteredNote(
+        applied > 0
+          ? `${data.engine}: matched ${applied} available item(s) into quote`
+          : data.summary || "No available matches found",
+      );
+    } catch (err: any) {
+      notice(err?.message || "Could not run AI quote builder", true);
+    } finally {
+      setAiQuoteBusy(false);
     }
   }
 
@@ -2238,17 +2292,61 @@ export function EditItems({
         <aside className="list-availability quote-note">
           <div className="row between wrap">
             <b>From customer's list</b>
-            {merchant && (matchableNoteItems?.length ?? 0) > 0 && (
-              <button
-                type="button"
-                className="outline enter-btn"
-                onClick={applyAllAvailable}
-              >
-                Add {matchableNoteItems!.length} matched item
-                {matchableNoteItems!.length === 1 ? "" : "s"}
-              </button>
-            )}
+            <div className="row wrap" style={{ gap: 6 }}>
+              {merchant && note?.trim() && (
+                <button
+                  type="button"
+                  className="outline blue-tint enter-btn"
+                  disabled={aiQuoteBusy}
+                  onClick={runAiQuoteBuilder}
+                >
+                  <Sparkles size={13} />
+                  <span>{aiQuoteBusy ? "Building..." : "AI Auto-Fill Quote"}</span>
+                </button>
+              )}
+              {merchant && (matchableNoteItems?.length ?? 0) > 0 && (
+                <button
+                  type="button"
+                  className="outline enter-btn"
+                  onClick={applyAllAvailable}
+                >
+                  Add {matchableNoteItems!.length} matched item
+                  {matchableNoteItems!.length === 1 ? "" : "s"}
+                </button>
+              )}
+            </div>
           </div>
+          {aiQuoteOut && (
+            <div className="stack" style={{ gap: 5, marginTop: 4 }}>
+              <small>
+                <b>{aiQuoteOut.engine}:</b> {aiQuoteOut.summary}
+              </small>
+              {aiQuoteOut.unmatched.map((u, idx) => (
+                <div className="row between wrap availability-row needs-check" key={"ai-unm-" + idx}>
+                  <small>
+                    <b>{u.raw}</b> · {u.reason}
+                  </small>
+                  {u.substituteId !== undefined && u.substituteName && (
+                    <button
+                      type="button"
+                      className="outline blue-tint enter-btn"
+                      onClick={() => {
+                        const subProd = products.find((x) => x.id === u.substituteId);
+                        if (subProd) {
+                          enterItem(
+                            subProd,
+                            loose(subProd) ? Math.min(available(subProd), 500) : 1,
+                          );
+                        }
+                      }}
+                    >
+                      Use {u.substituteName}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
           {note &&
             (note.length > 70 || note.includes("\n") ? (
               <details className="original-list-text">

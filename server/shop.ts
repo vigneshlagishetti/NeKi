@@ -54,11 +54,12 @@ export function check(value: unknown, msg = "Invalid request"): asserts value {
   if (!value) throw new BadRequestException(msg);
 }
 export function str(v: unknown, max = 90) {
-  check(
-    typeof v === "string" && v.trim() && v.length <= max,
-    "Check the required text fields",
-  );
-  return v.trim();
+  check(typeof v === "string", "Check the required text fields");
+  const clean = v
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .trim();
+  check(clean && clean.length <= max, "Check the required text fields");
+  return clean;
 }
 function int(v: number, min = 0, max = 10000000) {
   check(

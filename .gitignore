@@ -4,6 +4,7 @@ local-backups/
 dist/
 build/
 public/ocr/
+nearbykiranam/
 .env
 *.log
 *.tsbuildinfo

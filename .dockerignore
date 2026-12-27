@@ -3,6 +3,8 @@ data
 local-backups
 dist
 build
+nearbykiranam
 .env
 .git
 tests
+*.log

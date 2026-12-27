@@ -6,6 +6,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
+import { get as httpGet } from "node:http";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { canStaffPerform } from "../build/server/shop.js";
@@ -324,6 +325,44 @@ test("F1-F3 multi-store onboarding, isolation, RBAC, discovery, batches, ledger 
       subject: "Receipt check",
       message: "Need GST copy",
     });
+    // Cross-store ticket IDOR blocked: staffA (Pooja) cannot update Store B's ticket
+    await staffA.call({ op: "update_ticket", id: ticketId, status: "Resolved" }, true);
+    // Packer least-privilege: sensitive financial fields and members stripped
+    const packerState = await packer.state("PK1002");
+    assert.equal(packerState.ledger.length, 0);
+    assert.equal(packerState.statement, undefined);
+    assert.equal(packerState.products[0].costPrice, undefined);
+    // Security headers & strict cross-origin / Host checks
+    const docRes = await fetch(url + "/merchant/");
+    assert.equal(docRes.headers.get("x-powered-by"), null);
+    assert.equal(docRes.headers.get("x-frame-options"), "DENY");
+    assert.match(docRes.headers.get("content-security-policy") || "", /default-src 'self'/);
+    const foreignPost = await fetch(url + "/api/action", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-neki": "customer",
+        origin: "https://evil.example",
+      },
+      body: JSON.stringify({ op: "logout" }),
+    });
+    assert.equal(foreignPost.status, 403);
+    const spoofStatus = await new Promise((resolve, reject) => {
+      const req = httpGet(
+        {
+          hostname: "127.0.0.1",
+          port: 3197,
+          path: "/api/health",
+          headers: { Host: "evil.example" },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        },
+      );
+      req.on("error", reject);
+    });
+    assert.equal(spoofStatus, 403);
     await admin.call({
       op: "inspect_store",
       storeId: approved.storeId,

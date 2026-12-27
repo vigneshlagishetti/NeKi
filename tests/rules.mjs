@@ -10,6 +10,7 @@ import {
   held,
   quoted,
   seedSettings,
+  str,
   view,
   slots,
 } from "../build/server/shop.js";
@@ -49,10 +50,13 @@ import {
 } from "../build/server/payments.js";
 import {
   runCatalogIndexAgent,
+  runExpiryClearanceAgent,
   runMerchantRestockAgent,
   runPricingCopilotAgent,
+  runQuoteBuilderAgent,
   runShopAssistantAgent,
   runSmartSearchAgent,
+  runSubstitutionAgent,
   runSupportTriageAgent,
 } from "../build/server/agents.js";
 import {
@@ -80,7 +84,9 @@ import {
 import {
   addInventoryBatch,
   consumeBatchesFifo,
+  createSupportTicket,
   resolveComplianceAlert,
+  updateSupportTicket,
   writeCompliance,
 } from "../build/server/platform.js";
 import {
@@ -2116,4 +2122,126 @@ test("bilingual Telugu-English search, phonetic typos, AI catalog indexing, and 
     storeName: "Pooja Kiranam",
   });
   assert.ok(searchRes.productIds.includes(21)); // Fenugreek seeds
+});
+
+test("security hardening: input sanitization, scoped push unsubscribe, and cross-store ticket IDOR guard", async () => {
+  assert.equal(str("  Rice\u0000\u0007 Flour  ", 40), "Rice Flour");
+  assert.throws(() => str("\u0000\u0001\t  ", 20));
+
+  const dir = await mkdtemp(join(tmpdir(), "neki-sec-"));
+  const db = await initDatabase(dir);
+  try {
+    await initPush(db);
+    await savePushSubscription(db, {
+      role: "customer",
+      subject: "9000000099",
+      storeId: "platform",
+      subscription: {
+        endpoint: "https://push.example/ep-user1",
+        keys: { p256dh: "p256dh-key-123456", auth: "auth-key-123456" },
+      },
+    });
+    // Another user cannot unsubscribe ep-user1
+    await removePushSubscription(db, "https://push.example/ep-user1", {
+      role: "customer",
+      subject: "9000000088",
+      storeId: "platform",
+    });
+    assert.equal(await hasPushSubscription(db, "customer", "9000000099"), true);
+    // Owner can unsubscribe cleanly
+    await removePushSubscription(db, "https://push.example/ep-user1", {
+      role: "customer",
+      subject: "9000000099",
+      storeId: "platform",
+    });
+    assert.equal(await hasPushSubscription(db, "customer", "9000000099"), false);
+
+    // Cross-store ticket IDOR check
+    const tkt = await createSupportTicket(
+      db,
+      "pooja",
+      "9000000011",
+      { subject: "Damaged pack", message: "Sealed torn" },
+      "Customer",
+    );
+    await assert.rejects(
+      () =>
+        updateSupportTicket(
+          db,
+          tkt.id,
+          { status: "Resolved" },
+          "mem_other",
+          "Owner",
+          "other_store",
+        ),
+      /Wrong store/,
+    );
+  } finally {
+    await db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Agents 1-3: Smart Substitution, List-to-Quote Copilot, and Expiry Clearance", async () => {
+  const products = stockSeed();
+  // Mark Atta (id 1) out of stock; Rice flour / Maida (same Flour category) should rank top substitutes
+  const origAtta = products.find((p) => p.id === 1);
+  origAtta.stock = 0;
+
+  const subRes = await runSubstitutionAgent({
+    missingProductId: origAtta.id,
+    missingName: origAtta.name,
+    missingUnit: origAtta.unit,
+    missingCat: origAtta.cat,
+    desiredQty: 1,
+    products,
+    storeName: "Pooja Kiranam",
+  });
+  assert.ok(subRes.substitutes.length >= 2);
+  assert.equal(
+    products.find((p) => p.id === subRes.substitutes[0].productId)?.cat,
+    origAtta.cat,
+  );
+
+  // List-to-Quote matches messy bilingual lines + offers swap for out-of-stock Atta
+  const qbRes = await runQuoteBuilderAgent({
+    note: "godhuma pindi 1\nhalf kg bellam\nmentlulu 250g\nunicorn powder 1",
+    products,
+    storeName: "Pooja Kiranam",
+  });
+  assert.ok(qbRes.lines.some((l) => l.name === "Jaggery" && l.qty === 500));
+  assert.ok(qbRes.lines.some((l) => l.name === "Fenugreek seeds"));
+  const attaMissing = qbRes.unmatched.find((u) => /godhuma/i.test(u.raw));
+  assert.ok(attaMissing);
+  assert.ok(attaMissing.substituteId !== undefined);
+
+  // Expiry & Slow-Mover Clearance respects cost floor & MRP ceiling
+  const now = Date.now();
+  const expOil = products[2];
+  expOil.costPrice = 12000; // ₹120 cost, ₹145 sell
+  const clearance = await runExpiryClearanceAgent({
+    products,
+    batches: [
+      {
+        id: "bat_exp_1",
+        storeId: "pooja",
+        productId: expOil.id,
+        batchCode: "EXP-5D",
+        supplier: "Depot",
+        costPrice: 12000,
+        qty: 10,
+        remainingQty: 10,
+        expiryDate: new Date(now + 5 * 86400000).toISOString().slice(0, 10),
+        createdAt: now - 10 * 86400000,
+      },
+    ],
+    orders: [],
+    storeName: "Pooja Kiranam",
+    now,
+  });
+  const oilDeal = clearance.deals.find((d) => d.productId === expOil.id);
+  assert.ok(oilDeal);
+  assert.equal(oilDeal.urgency, "Critical");
+  assert.ok(oilDeal.proposedPrice < expOil.price);
+  assert.ok(oilDeal.proposedPrice >= expOil.costPrice);
 });

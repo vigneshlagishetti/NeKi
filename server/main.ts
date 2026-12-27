@@ -2,15 +2,19 @@ import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import { NestExpressApplication } from "@nestjs/platform-express";
 import {
+  ArgumentsHost,
+  BadRequestException,
+  Body,
+  Catch,
   Controller,
+  ExceptionFilter,
   Get,
+  HttpException,
+  Module,
+  Param,
   Post,
   Req,
   Res,
-  Module,
-  Body,
-  Param,
-  BadRequestException,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { resolve } from "node:path";
@@ -47,10 +51,13 @@ import {
 } from "./payments";
 import {
   runCatalogIndexAgent,
+  runExpiryClearanceAgent,
   runMerchantRestockAgent,
   runPricingCopilotAgent,
+  runQuoteBuilderAgent,
   runShopAssistantAgent,
   runSmartSearchAgent,
+  runSubstitutionAgent,
   runSupportTriageAgent,
 } from "./agents";
 import {
@@ -96,6 +103,7 @@ import {
   backfillPasses,
   canStaffPerform,
   command,
+  held,
   LedgerDraft,
   view,
   check,
@@ -172,10 +180,47 @@ async function lockStoreForUpdate(
 }
 
 function limit(key: string, max: number) {
-  const times = (attempts.get(key) || []).filter((x) => Date.now() - x < 60000);
+  const now = Date.now();
+  if (attempts.size > 5000) {
+    for (const [k, list] of attempts) {
+      const fresh = list.filter((x) => now - x < 60000);
+      if (fresh.length) attempts.set(k, fresh);
+      else attempts.delete(k);
+    }
+  }
+  const times = (attempts.get(key) || []).filter((x) => now - x < 60000);
   check(times.length < max, "Too many attempts. Wait one minute.");
-  times.push(Date.now());
+  times.push(now);
   attempts.set(key, times);
+}
+
+function csvCell(v: unknown): string {
+  let s = String(v ?? "").replace(/[\r\n]+/g, " ");
+  if (/^[=+\-@\t]/.test(s)) s = "'" + s;
+  if (/[",]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+@Catch()
+class SafeApiExceptionFilter implements ExceptionFilter {
+  catch(exception: unknown, host: ArgumentsHost) {
+    const ctx = host.switchToHttp();
+    const res = ctx.getResponse<Response>();
+    if (exception instanceof HttpException) {
+      const status = exception.getStatus();
+      const body = exception.getResponse();
+      if (typeof body === "string") {
+        return res.status(status).json({ statusCode: status, message: body });
+      }
+      return res.status(status).json(body);
+    }
+    const label =
+      exception instanceof Error ? exception.name : "UnhandledError";
+    console.error(`[API-ERROR] ${label}`);
+    return res
+      .status(500)
+      .json({ statusCode: 500, message: "Internal server error" });
+  }
 }
 
 function cookieValue(req: Request, name: string) {
@@ -196,6 +241,7 @@ function setSessionCookie(
   const isHttps =
     req.secure || req.headers["x-forwarded-proto"] === "https";
   res.cookie(name, sessionId, {
+    path: "/",
     httpOnly: true,
     sameSite: "lax",
     secure: isHttps,
@@ -410,7 +456,8 @@ class Api {
     };
   }
 
-  @Post("apply") async apply(@Body() body: any) {
+  @Post("apply") async apply(@Req() req: Request, @Body() body: any) {
+    limit((req.ip || "local") + ":apply", 5);
     const appRes = await applyPartner(db, body);
     void dispatchPushEvents(db, [
       {
@@ -431,6 +478,7 @@ class Api {
     @Req() req: Request,
     @Body() body: any,
   ) {
+    limit((req.ip || "local") + ":rzp_order", 20);
     const id = await identity(req);
     check(id.mode === "customer" && id.user, "Sign in to pay online");
     const amountPaise = Number(body?.amountPaise);
@@ -439,7 +487,14 @@ class Api {
       () => undefined,
     );
     const notes: Record<string, string> = {};
-    if (body?.orderId) notes.neki_order_id = str(body.orderId, 40);
+    if (body?.orderId) {
+      const ordId = str(body.orderId, 40);
+      if (target) {
+        const existing = target.doc.orders.find((o) => o.id === ordId);
+        check(!existing || existing.user?.phone === id.user.phone, "Order ownership mismatch");
+      }
+      notes.neki_order_id = ordId;
+    }
     if (target) {
       notes.store_id = target.id;
       notes.store_code = target.code;
@@ -735,6 +790,81 @@ class Api {
     });
   }
 
+  @Post("ai/substitutes") async aiSubstitutes(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    limit((req.ip || "local") + "ai", 40);
+    const id = await identity(req);
+    check(id.staff && id.storeId && id.staffRole, "Staff login required");
+    check(
+      canStaffPerform(id.staffRole!, "propose"),
+      "Packer, Manager, or Owner role required",
+    );
+    const store = await resolveTargetStore(req, body?.store, undefined, id.storeId);
+    const availableCatalog = store.doc.products.map((p) => ({
+      ...p,
+      stock: Math.max(0, p.stock - held(store.doc, p.id)),
+    }));
+    return runSubstitutionAgent({
+      missingProductId: Number(body?.missingProductId ?? -1),
+      missingName: typeof body?.missingName === "string" ? body.missingName : undefined,
+      missingUnit: typeof body?.missingUnit === "string" ? body.missingUnit : undefined,
+      missingCat:
+        body?.missingCat !== undefined ? Number(body.missingCat) : undefined,
+      desiredQty: Number(body?.desiredQty ?? 1),
+      products: availableCatalog,
+      excludeIds: Array.isArray(body?.excludeIds)
+        ? body.excludeIds.map(Number)
+        : [],
+      storeName: store.name,
+    });
+  }
+
+  @Post("ai/quote-builder") async aiQuoteBuilder(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    limit((req.ip || "local") + "ai", 30);
+    const id = await identity(req);
+    check(id.staff && id.storeId && id.staffRole, "Staff login required");
+    check(
+      canStaffPerform(id.staffRole!, "quote"),
+      "Packer, Manager, or Owner role required",
+    );
+    const store = await resolveTargetStore(req, body?.store, undefined, id.storeId);
+    const availableCatalog = store.doc.products.map((p) => ({
+      ...p,
+      stock: Math.max(0, p.stock - held(store.doc, p.id)),
+    }));
+    return runQuoteBuilderAgent({
+      note: typeof body?.note === "string" ? body.note : "",
+      products: availableCatalog,
+      storeName: store.name,
+    });
+  }
+
+  @Post("ai/expiry-clearance") async aiExpiryClearance(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    limit((req.ip || "local") + "ai", 20);
+    const id = await identity(req);
+    check(id.staff && id.storeId && id.staffRole, "Staff login required");
+    check(
+      id.staffRole === "Owner" || id.staffRole === "Manager",
+      "Owner or Manager role required",
+    );
+    const store = await resolveTargetStore(req, body?.store, undefined, id.storeId);
+    const batches = await listBatches(db, store.id);
+    return runExpiryClearanceAgent({
+      products: store.doc.products,
+      batches,
+      orders: store.doc.orders,
+      storeName: store.name,
+    });
+  }
+
   @Post("scan-list") async scanList(@Req() req: Request, @Body() body: any) {
     limit((req.ip || "local") + "scan-list", 30);
     check(typeof body?.image === "string" && body.image.length < 4500000);
@@ -749,6 +879,7 @@ class Api {
     @Req() req: Request,
     @Body() body: any,
   ) {
+    limit((req.ip || "local") + ":scan_product", 25);
     const id = await identity(req);
     check(id.staff && id.storeId, "Staff login required");
     check(
@@ -873,13 +1004,17 @@ class Api {
           defaultPassword: defaultStaffPassword === "neki-demo",
         };
       }
+      const canViewSensitive =
+        id.staffRole === "Owner" || id.staffRole === "Manager";
       const [members, batches, ledger, subscription, tickets, pushSubscribed] =
         await Promise.all([
-          listMembers(db, store.id),
-          listBatches(db, store.id),
-          listLedger(db, store.id),
-          getSubscription(db, store.id),
-          listSupportTickets(db, { storeId: store.id, forMerchant: true }),
+          canViewSensitive ? listMembers(db, store.id) : Promise.resolve([]),
+          canViewSensitive ? listBatches(db, store.id) : Promise.resolve([]),
+          canViewSensitive ? listLedger(db, store.id) : Promise.resolve([]),
+          canViewSensitive ? getSubscription(db, store.id) : Promise.resolve(undefined),
+          canViewSensitive
+            ? listSupportTickets(db, { storeId: store.id, forMerchant: true })
+            : Promise.resolve([]),
           hasPushSubscription(
             db,
             "merchant",
@@ -887,8 +1022,20 @@ class Api {
             store.id,
           ),
         ]);
+      const scopedBase = canViewSensitive
+        ? base
+        : {
+            ...base,
+            products: base.products.map((p) => ({
+              ...p,
+              costPrice: undefined,
+              mrpHistory: undefined,
+              pricingRule: undefined,
+              priceHistory: undefined,
+            })),
+          };
       return {
-        ...base,
+        ...scopedBase,
         store: summary,
         staffRole: id.staffRole,
         staffName: id.staffName,
@@ -900,7 +1047,7 @@ class Api {
         members,
         batches,
         ledger,
-        statement: computeStatement(ledger),
+        statement: canViewSensitive ? computeStatement(ledger) : undefined,
         subscription,
         tickets,
         tag,
@@ -965,13 +1112,30 @@ class Api {
       "store_code,order_id,status,method,total_inr,paid_inr,created_iso",
       ...store.doc.orders.map(
         (o) =>
-          `${store.code},${o.id},${o.status},${o.method},${(o.total / 100).toFixed(2)},${(o.paid / 100).toFixed(2)},${new Date(o.created).toISOString()}`,
+          [
+            csvCell(store.code),
+            csvCell(o.id),
+            csvCell(o.status),
+            csvCell(o.method),
+            csvCell((o.total / 100).toFixed(2)),
+            csvCell((o.paid / 100).toFixed(2)),
+            csvCell(new Date(o.created).toISOString()),
+          ].join(","),
       ),
       "",
       "ledger_id,order_id,kind,method,amount_inr,status,provider_ref,created_iso",
       ...ledger.map(
         (l) =>
-          `${l.id},${l.orderId},${l.kind},${l.method},${(l.amount / 100).toFixed(2)},${l.status},${l.providerRef},${new Date(l.createdAt).toISOString()}`,
+          [
+            csvCell(l.id),
+            csvCell(l.orderId),
+            csvCell(l.kind),
+            csvCell(l.method),
+            csvCell((l.amount / 100).toFixed(2)),
+            csvCell(l.status),
+            csvCell(l.providerRef),
+            csvCell(new Date(l.createdAt).toISOString()),
+          ].join(","),
       ),
     ].join("\n");
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
@@ -989,7 +1153,9 @@ class Api {
   ) {
     const productId = Number(productIdRaw);
     check(Number.isSafeInteger(productId) && productId >= 0);
-    const cdnUrl = getPublicProductPhotoUrl(storeId, String(productId));
+    const store = await findStore(db, storeId);
+    check(store && store.doc.products.some((p) => p.id === productId), "Photo not found");
+    const cdnUrl = getPublicProductPhotoUrl(store.id, String(productId));
     if (cdnUrl) {
       res.setHeader(
         "Cache-Control",
@@ -997,7 +1163,7 @@ class Api {
       );
       return res.redirect(302, cdnUrl);
     }
-    const image = await getMedia(db, "product", storeId, String(productId));
+    const image = await getMedia(db, "product", store.id, String(productId));
     check(image);
     res.setHeader(
       "Cache-Control",
@@ -1011,7 +1177,8 @@ class Api {
     @Res() res: Response,
   ) {
     const target = await findStore(db, storeIdRaw);
-    const storeId = target ? target.id : storeIdRaw;
+    check(target, "Store not found");
+    const storeId = target.id;
     const image = await getMedia(db, "payment_qr", storeId, "scanner");
     check(image);
     res.setHeader(
@@ -1066,6 +1233,8 @@ class Api {
     @Res({ passthrough: true }) res: Response,
     @Body() a: any,
   ) {
+    const ip = req.ip || "local";
+    limit(ip + ":act_all", 120);
     const id = await identity(req, undefined, a?.op !== "logout" && a?.op !== "logout_all");
     check(
       a &&
@@ -1074,11 +1243,10 @@ class Api {
           String(req.headers["x-neki"] || "customer"),
         ),
     );
-    const ip = req.ip || "local";
 
     if (a.op === "logout") {
       await deleteSession(db, id.key);
-      res.clearCookie(id.cookie);
+      res.clearCookie(id.cookie, { path: "/" });
       return {};
     }
 
@@ -1115,7 +1283,11 @@ class Api {
         return { ok: true, id: saved.id };
       }
       if (a.op === "push_unsubscribe") {
-        await removePushSubscription(db, String(a.endpoint || ""));
+        await removePushSubscription(db, String(a.endpoint || ""), {
+          role: pushRole!,
+          subject,
+          storeId,
+        });
         revision++;
         return { ok: true };
       }
@@ -2412,6 +2584,7 @@ class Api {
           a,
           id.memberId!,
           id.staffRole!,
+          targetStore.id,
         );
         if (resData?.escalated) {
         void dispatchPushEvents(db, [
@@ -2486,12 +2659,17 @@ class Api {
           id.staffRole === "Owner" || id.staffRole === "Manager",
           "Owner or Manager role required",
         );
+        const excAmount = Number(a.amount ?? 100);
+        check(
+          Number.isSafeInteger(excAmount) && excAmount >= 100 && excAmount <= 10000000,
+          "Invalid amount",
+        );
         await recordLedger(db, {
           storeId: targetStore.id,
           orderId: str(a.orderId || "MANUAL", 30),
           kind: a.kind === "Refund" ? "Refund" : "Capture",
           method: str(a.method || "Demo prepaid", 30),
-          amount: Math.max(100, Number(a.amount || 100)),
+          amount: excAmount,
           status: a.status === "Pending" ? "Pending" : "Failed",
           providerRef: "exc_" + token().slice(0, 8),
         });
@@ -2994,10 +3172,32 @@ async function openDatabase() {
 
 async function main() {
   let ready = false;
+  if (process.env.NODE_ENV === "production") {
+    if (
+      !process.env.NEKI_ADMIN_PASSWORD ||
+      process.env.NEKI_ADMIN_PASSWORD === "neki-admin" ||
+      process.env.NEKI_ADMIN_PASSWORD.length < 8
+    ) {
+      console.warn(
+        "[SECURITY-WARN] NEKI_ADMIN_PASSWORD is missing, weak (<8 chars), or set to default in production.",
+      );
+    }
+    if (
+      !process.env.NEKI_STAFF_PASSWORD ||
+      process.env.NEKI_STAFF_PASSWORD === "neki-demo" ||
+      process.env.NEKI_STAFF_PASSWORD.length < 8
+    ) {
+      console.warn(
+        "[SECURITY-WARN] NEKI_STAFF_PASSWORD is missing, weak (<8 chars), or set to default in production.",
+      );
+    }
+  }
   const app = await NestFactory.create<NestExpressApplication>(App, {
     logger: ["error"],
     bodyParser: false,
   });
+  app.disable("x-powered-by");
+  app.useGlobalFilters(new SafeApiExceptionFilter());
   app.set("trust proxy", 1);
   (app as any).useBodyParser("json", {
     limit: "5mb",
@@ -3008,29 +3208,63 @@ async function main() {
   app.use((req: Request, res: Response, next: () => void) => {
     if (!ready)
       return res.status(503).send("NeKi is starting. Please retry shortly.");
+    const isHttps =
+      req.secure ||
+      req.headers["x-forwarded-proto"] === "https" ||
+      (process.env.PUBLIC_ORIGIN || "").trim().startsWith("https://");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("X-Permitted-Cross-Domain-Policies", "none");
     res.setHeader(
       "Permissions-Policy",
       "geolocation=(self), camera=(self), microphone=()",
     );
+    if (isHttps) {
+      res.setHeader(
+        "Strict-Transport-Security",
+        "max-age=31536000; includeSubDomains",
+      );
+    }
+    const publicHost = (process.env.PUBLIC_ORIGIN || "").trim()
+      ? new URL(process.env.PUBLIC_ORIGIN!.trim()).hostname.toLowerCase()
+      : "";
     if (req.path.startsWith("/api/")) {
       res.setHeader("Cache-Control", "no-store");
-      const publicHost = (process.env.PUBLIC_ORIGIN || "").trim()
-        ? new URL(process.env.PUBLIC_ORIGIN!.trim()).hostname
-        : "";
-      const reqHost = req.hostname || "";
-      const isLocal = /^(localhost|127\.0\.0\.1)$/.test(reqHost);
+      const reqHost = (req.hostname || "").toLowerCase();
+      const rawHost = String(req.headers.host || "")
+        .split(":")[0]
+        .toLowerCase();
+      const isAllowedHostname = (h: string) =>
+        /^(localhost|127\.0\.0\.1|\[::1\]|::1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)$/.test(
+          h,
+        ) ||
+        (publicHost
+          ? h === publicHost
+          : /\.(onrender\.com|koyeb\.app|fly\.dev)$/.test(h));
       const isHostAllowed =
-        isLocal ||
-        (publicHost && reqHost === publicHost) ||
-        Boolean(req.headers.host && req.headers.host.startsWith(reqHost));
-      if (
-        !isHostAllowed ||
-        (req.method === "POST" && req.headers["sec-fetch-site"] === "cross-site")
-      )
-        return res.sendStatus(403);
+        isAllowedHostname(reqHost) && (!rawHost || isAllowedHostname(rawHost));
+      if (!isHostAllowed) return res.sendStatus(403);
+
+      const isWebhook = req.path === "/api/payments/razorpay/webhook";
+      if (req.method !== "GET" && req.method !== "HEAD" && !isWebhook) {
+        if (req.headers["sec-fetch-site"] === "cross-site") {
+          return res.sendStatus(403);
+        }
+        const originHdr = String(req.headers.origin || "").trim();
+        if (originHdr) {
+          try {
+            const originHost = new URL(originHdr).hostname.toLowerCase();
+            const allowedOrigin =
+              originHost === reqHost ||
+              originHost === rawHost ||
+              (publicHost && originHost === publicHost);
+            if (!allowedOrigin) return res.sendStatus(403);
+          } catch {
+            return res.sendStatus(403);
+          }
+        }
+      }
     }
     if (
       req.method === "GET" &&
@@ -3101,6 +3335,10 @@ async function main() {
       cleanPath === "/auth/callback"
     ) {
       res.setHeader("Cache-Control", "no-store");
+      res.setHeader(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self' https://checkout.razorpay.com 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' blob: https://api.razorpay.com https://lumberjack.razorpay.com https://*.supabase.co; frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+      );
       if (cleanPath === "/merchant" || cleanPath === "/admin") {
         let html = readFileSync(resolve("dist/index.html"), "utf8");
         if (cleanPath === "/merchant") {
