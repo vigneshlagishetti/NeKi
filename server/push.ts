@@ -465,8 +465,8 @@ export function buildStorePushEvents(params: {
       break;
     }
     case "mark_unavailable":
-      // Do not send separate mid-packing out-of-stock pushes;
-      // customer receives one final summary when all packing finishes ("ready").
+    case "restore_unavailable":
+      // Strict rule: never notify customer about out-of-stock or restore changes.
       break;
     case "propose":
       if (actorIsStaff) {
@@ -532,7 +532,7 @@ export function buildStorePushEvents(params: {
         subject: order.user.phone,
         payload: {
           title: `Order Ready for Pickup! · #${order.id}`,
-          body: `Show PIN ${order.pin} or QR pass at ${storeName} (${rupee(order.total)}${order.outOfStock?.length ? ` · ${order.outOfStock.length} out of stock` : ""}${order.paid > order.total ? ` · ${rupee(order.paid - order.total)} refund after pickup` : ""}).`,
+          body: `Show PIN ${order.pin} or QR pass at ${storeName} (${rupee(order.total)}${order.paid > order.total ? ` · ${rupee(order.paid - order.total)} refund after pickup` : ""}).`,
           url: orderLink(order.id),
           tag: `order-${order.id}`,
           requireInteraction: true,
@@ -545,7 +545,7 @@ export function buildStorePushEvents(params: {
         subject: order.user.phone,
         payload: {
           title: `Order Delivered / Picked Up · #${order.id}`,
-          body: `Order #${order.id} (${rupee(order.total)}) completed via ${order.method}${order.refundDue ? ` · Out-of-stock refund ${rupee(order.refundDue)} initiated` : ""}. Thank you!`,
+          body: `Order #${order.id} (${rupee(order.total)}) completed via ${order.method}${order.refundDue ? ` · Refund ${rupee(order.refundDue)} initiated` : ""}. Thank you!`,
           url: orderLink(order.id, "All"),
           tag: `order-${order.id}`,
         },

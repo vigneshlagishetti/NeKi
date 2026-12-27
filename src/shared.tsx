@@ -2375,6 +2375,7 @@ export function EditItems({
               <Photo p={p} />
               <span className="grow">
                 <b>{p.name}</b> · {money(p.price)} / {p.unit}
+                {p.mrpPrice && <small>MRP {money(p.mrpPrice)}</small>}
                 {isSelected && (
                   <span className="inv-badge ok">
                     ✓ {amount(p, b[p.id])}

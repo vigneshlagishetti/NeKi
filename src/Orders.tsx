@@ -1298,14 +1298,35 @@ export function Ticket({
               <small className="dropped-title">
                 Out of stock ({o.outOfStock!.length} · not packed &amp; not billed)
               </small>
-              {o.outOfStock!.map((l) => (
-                <div className="row between dropped-row" key={"oos-" + l.id}>
-                  <span>
-                    {l.name} ({amount(l, l.qty)})
-                  </span>
-                  <del>{money(cost(l, l.qty))}</del>
-                </div>
-              ))}
+              {o.outOfStock!.map((l) => {
+                const invProd = state.products.find((p) => p.id === l.id);
+                return (
+                  <div className="row between wrap dropped-row" key={"oos-" + l.id}>
+                    <span>
+                      {l.name} ({amount(l, l.qty)})
+                      {merchant && packing && invProd && invProd.stock > 0 && (
+                        <small> · {amount(invProd, invProd.stock)} now in stock</small>
+                      )}
+                    </span>
+                    <div className="row" style={{ gap: 6 }}>
+                      <del>{money(cost(l, l.qty))}</del>
+                      {merchant && packing && (
+                        <button
+                          type="button"
+                          className="outline dropped-restore-btn"
+                          onClick={() =>
+                            send("restore_unavailable", { product: l.id }, () =>
+                              notice(`${l.name} restored to order`),
+                            )
+                          }
+                        >
+                          Got stock · Restore
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
           <div className="row between total-strip">

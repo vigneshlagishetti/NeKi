@@ -1685,7 +1685,39 @@ test("out-of-stock drop skips customer approval, syncs inventory, and refunds on
   // Store catalog auto-marks p0 stock = 0
   assert.equal(s.products.find((p) => p.id === p0.id).stock, 0);
 
-  // Pack remaining item & mark Ready -> now customer sees final outOfStock & packed total, still no refund yet
+  // If merchant gets stock back during packing, restore_unavailable brings item back cleanly with 0 customer notifications
+  command(
+    s,
+    { op: "restore_unavailable", id: oid, product: p0.id, version: order.version },
+    true,
+  );
+  assert.equal(order.lines.length, 2);
+  assert.equal(order.outOfStock, undefined);
+  assert.equal(order.total, initialTotal);
+  assert.ok(s.products.find((p) => p.id === p0.id).stock >= 2);
+  assert.equal(
+    buildStorePushEvents({
+      op: "restore_unavailable",
+      actorIsStaff: true,
+      storeId: "pooja",
+      storeCode: "PK1001",
+      storeName: "Pooja Kiranam",
+      doc: s,
+      actionPayload: { id: oid },
+      result: {},
+    }).length,
+    0,
+  );
+  // Mark p0 out of stock again before ready
+  command(
+    s,
+    { op: "mark_unavailable", id: oid, product: p0.id, version: order.version },
+    true,
+  );
+  assert.equal(s.products.find((p) => p.id === p0.id).stock, 0);
+
+  // Pack remaining item & mark Ready -> now customer sees final outOfStock & packed total in card,
+  // while Ready push notification stays clean without out-of-stock alerts
   command(s, { op: "pack", id: oid, product: p1.id, version: order.version }, true);
   command(s, { op: "ready", id: oid, version: order.version }, true);
   assert.equal(order.status, "Ready");
@@ -1703,7 +1735,7 @@ test("out-of-stock drop skips customer approval, syncs inventory, and refunds on
     actionPayload: { id: oid },
     result: {},
   });
-  assert.match(readyEv[0].payload.body, /1 out of stock/);
+  assert.doesNotMatch(readyEv[0].payload.body, /out of stock/i);
 
   // Complete pickup -> consolidated out-of-stock excess refund is issued now!
   command(

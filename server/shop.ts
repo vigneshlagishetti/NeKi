@@ -122,6 +122,7 @@ export function view(s: Shop, staff: boolean, user?: User) {
       .filter((p) => staff || p.active)
       .map((p) => ({
         ...p,
+        ...(staff ? {} : { costPrice: undefined, mrpHistory: undefined }),
         stock: Math.max(0, p.stock - (staff ? 0 : held(s, p.id))),
         reserved: staff ? held(s, p.id) : 0,
         quoted: staff ? quoted(s, p.id) : 0,
@@ -239,6 +240,7 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "accept",
     "pack",
     "mark_unavailable",
+    "restore_unavailable",
     "propose",
     "resolve",
     "ready",
@@ -261,6 +263,7 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "accept",
     "pack",
     "mark_unavailable",
+    "restore_unavailable",
     "propose",
     "resolve",
     "ready",
@@ -280,6 +283,7 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "accept",
     "pack",
     "mark_unavailable",
+    "restore_unavailable",
     "propose",
     "resolve",
     "ready",
@@ -431,6 +435,23 @@ export function command(
         b.lowStockThreshold !== undefined && b.lowStockThreshold !== ""
           ? int(Number(b.lowStockThreshold), 0, 100000)
           : prev?.lowStockThreshold;
+      const mrpPrice =
+        b.mrpPrice !== undefined && b.mrpPrice !== ""
+          ? int(Math.round(Number(b.mrpPrice)), 1, 1000000)
+          : undefined;
+      const sellingPrice = int(b.price, unit === "kg" ? 500 : 1, 1000000);
+      check(
+        mrpPrice === undefined || sellingPrice <= mrpPrice,
+        "Selling price cannot be higher than MRP",
+      );
+      const mrpHistory = [...(prev?.mrpHistory || [])];
+      if (prev?.mrpPrice && prev.mrpPrice !== mrpPrice) {
+        mrpHistory.unshift({
+          price: prev.mrpPrice,
+          active: false,
+          changedAt: Date.now(),
+        });
+      }
       const photo = a.removePhoto
         ? undefined
         : typeof a.photoVersion === "number"
@@ -441,12 +462,14 @@ export function command(
         unit,
         name: str(b.name),
         aliases: String(b.aliases || "").slice(0, 150),
-        price: int(b.price, unit === "kg" ? 500 : 1, 1000000),
+        price: sellingPrice,
         stock,
         active: !!b.active,
         cat: int(b.cat, 0, cats.length - 1),
         ...(barcode ? { barcode } : {}),
         ...(costPrice !== undefined ? { costPrice } : {}),
+        ...(mrpPrice !== undefined ? { mrpPrice } : {}),
+        ...(mrpHistory.length ? { mrpHistory: mrpHistory.slice(0, 20) } : {}),
         ...(lowStockThreshold !== undefined ? { lowStockThreshold } : {}),
         ...(photo ? { photo } : {}),
       };
@@ -725,6 +748,25 @@ export function command(
       const prod = s.products.find((p) => p.id === missingLine.id);
       if (prod) prod.stock = 0;
       event = `${missingLine.name} marked out of stock · Packed bill ${money(o.total)}`;
+      break;
+    }
+    case "restore_unavailable": {
+      check(staff && packing, "Order cannot be edited now");
+      const dropped = o.outOfStock?.find((x) => x.id === Number(a.product));
+      check(dropped, "Item is not marked out of stock");
+      o.outOfStock = o.outOfStock!.filter((x) => x.id !== dropped.id);
+      if (!o.outOfStock.length) delete o.outOfStock;
+      const existingLine = o.lines.find((x) => x.id === dropped.id);
+      if (existingLine) existingLine.qty += dropped.qty;
+      else o.lines.push({ ...dropped, packed: false });
+      o.preDeducted = reconcilePreDeducted(s, o.preDeducted, o.lines);
+      o.total = bill(o.lines);
+      const prod = s.products.find((p) => p.id === dropped.id);
+      if (prod) {
+        const needed = held(s, prod.id);
+        if (prod.stock < needed) prod.stock = needed;
+      }
+      event = `${dropped.name} restored to order · Bill ${money(o.total)}`;
       break;
     }
     case "propose": {

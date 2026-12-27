@@ -4439,3 +4439,10 @@ body:has(.shop-dock):not(:has(dialog[open])) #notice {
   color: #b45309;
   font-weight: 700;
 }
+
+.dropped-restore-btn {
+  padding: 4px 9px;
+  font-size: 11.5px;
+  border-color: #0e6b4a;
+  color: #0e6b4a;
+}

@@ -425,6 +425,7 @@ export default function Shop() {
         </button>
         <div className="row between">
           <b>{money(p.price)}</b>
+          {p.mrpPrice && <small>MRP {money(p.mrpPrice)}</small>}
           {b[p.id] ? (
             <Step p={p} q={b[p.id]} set={(x) => change(p.id, x)} />
           ) : p.stock ? (
@@ -1181,6 +1182,7 @@ export default function Shop() {
               <span>
                 {money(p.price)} / {p.unit} · {amount(p, p.stock)} available
               </span>
+              {p.mrpPrice && <small>MRP {money(p.mrpPrice)} / {p.unit}</small>}
               {loose(p) && (
                 <div className="row">
                   {["g", "₹"].map((x) => (

@@ -49,6 +49,13 @@ This builds the site and starts a loopback-only API serving the compiled web ass
 - Older photo requests have a merchant rescan action. The saved OCR text becomes the stock-check input, any earlier customer note stays separately visible, and an older quote is cleared so its products cannot be mistaken for the contents of the photo.
 - `npm run typecheck` and `npm run build` passed. A mobile Chrome smoke check scanned a generated list photo and matched milk, basmati rice and sunflower oil to current stock; OCR assets returned 200 with no browser errors. An isolated API smoke check confirmed an older photo request saves extracted text and advances its revision. The full automated test suite was not rerun.
 
+## Latest inventory pricing update (2026-12-27)
+
+- Inventory product editing now has buying/cost price, selling price and optional MRP. It shows current markup, gross margin and per-unit profit; changing buying cost previews a selling price that keeps the saved markup.
+- Changing MRP archives the previous value as inactive in the merchant product editor (up to 20 entries). The current MRP is shown to customers; buying cost and inactive MRP history are omitted from customer product snapshots. The server rejects selling prices above a current MRP.
+- The Owner/Manager restock planner is available under Inventory. Order packing shows “Got stock · Restore” for an unavailable item when it becomes available again; existing role permissions and order checks govern that action.
+- `npm.cmd run typecheck` passed. Browser and full suite checks were not rerun for this update.
+
 ## Next work before any live pilot
 
 Keep this demo on localhost with synthetic data. Its visible verification code, local password and simulated payments are unsuitable for real customers. A family pass link only points at the local machine. The API rejects production mode.

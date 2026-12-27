@@ -180,6 +180,7 @@ export function useOrderUpdates(reading: boolean) {
       const latestChange = feed.find(
         (event) =>
           !last.keys.has(event.key) &&
+          !/marked out of stock|restored to order/i.test(event.message) &&
           (!staff ||
             /^(Order placed|Order cancelled|Extra items|The shop knows|Changes approved|Change request declined|UPI ref|Switched to Cash|Refund UPI ID shared)/.test(
               event.message,

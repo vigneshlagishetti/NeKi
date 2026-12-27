@@ -44,6 +44,9 @@ import {
   loose,
   terminal,
   time,
+  priceMarkupPercent,
+  grossMarginPercent,
+  suggestedSellingPrice,
 } from "./model";
 
 function InventoryEntry() {
@@ -1659,6 +1662,8 @@ export default function Merchant() {
     [product, B] = useState<Product & { reserved?: number }>(),
     [modalUnit, setModalUnit] = useState("1 pack"),
     [modalStock, setModalStock] = useState(0),
+    [priceDraft, setPriceDraft] = useState(0),
+    [costDraft, setCostDraft] = useState(0),
     [editPhoto, setEditPhoto] = useState(""),
     [removePhoto, setRemovePhoto] = useState(false),
     [qrPhoto, setQrPhoto] = useState(""),
@@ -1693,6 +1698,8 @@ export default function Merchant() {
     setRemovePhoto(false);
     setModalUnit(p.unit);
     setModalStock(p.stock);
+    setPriceDraft(p.price / 100);
+    setCostDraft((p.costPrice || 0) / 100);
     B(p);
   }
   const orders = s.orders.filter((o) =>
@@ -2175,6 +2182,7 @@ export default function Merchant() {
                 </button>
               </div>
               <InventoryEntry />
+              <MerchantRestockPlanner />
               <div className="inv-toolbar">
                 <div className="inv-filter-pills">
                   <button
@@ -2259,9 +2267,15 @@ export default function Merchant() {
                         <b>{p.name}</b>
                         <small>
                           {money(p.price)} / {p.unit}
+                          {p.mrpPrice ? " · MRP " + money(p.mrpPrice) : ""}
                           {!p.active ? " · Hidden" : ""}
                           {p.barcode ? " · #" + p.barcode : ""}
                         </small>
+                        {p.costPrice !== undefined && (
+                          <small>
+                            Buy {money(p.costPrice)} · Profit {money(p.price - p.costPrice)} · Markup {priceMarkupPercent(p.costPrice, p.price)?.toFixed(1)}%
+                          </small>
+                        )}
                       </div>
                       <small>
                         {loose(p) ? amount(p, p.stock) + " · " : ""}
@@ -2348,6 +2362,9 @@ export default function Merchant() {
                         costPrice: f.get("costPrice")
                           ? Math.round(Number(f.get("costPrice")) * 100)
                           : undefined,
+                        mrpPrice: f.get("mrpPrice")
+                          ? Math.round(Number(f.get("mrpPrice")) * 100)
+                          : undefined,
                         stock: Number(f.get("stock")),
                         cat: Number(f.get("cat")),
                       },
@@ -2421,6 +2438,7 @@ export default function Merchant() {
                     min=".01"
                     step=".01"
                     defaultValue={product.price / 100}
+                    onChange={(e) => setPriceDraft(Number(e.target.value) || 0)}
                   />
                 </label>
                 {modalUnit.trim() === "kg" && (
@@ -2442,6 +2460,7 @@ export default function Merchant() {
                     type="number"
                     min="0"
                     value={modalStock}
+                    onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) =>
                       setModalStock(Math.max(0, Number(e.target.value) || 0))
                     }
@@ -2463,8 +2482,28 @@ export default function Merchant() {
                         ? product.costPrice / 100
                         : ""
                     }
+                    onChange={(e) => setCostDraft(Number(e.target.value) || 0)}
                   />
                 </label>
+                {costDraft > 0 && (
+                  <div className="card stack" aria-live="polite">
+                    <b>Price and profit guide</b>
+                    <small>Markup: {priceMarkupPercent(costDraft * 100, priceDraft * 100)?.toFixed(1)}% · Gross margin: {grossMarginPercent(costDraft * 100, priceDraft * 100)?.toFixed(1)}%</small>
+                    <small>Estimated profit: {money(Math.round((priceDraft - costDraft) * 100))} per {product.unit}.</small>
+                    {product.costPrice && product.price && <small>Keeping the saved {priceMarkupPercent(product.costPrice, product.price)?.toFixed(1)}% markup, a buying cost of {money(Math.round(costDraft * 100))} suggests selling at {money(suggestedSellingPrice(product.costPrice, product.price, Math.round(costDraft * 100)) || 0)}.</small>}
+                  </div>
+                )}
+                <label>
+                  MRP in INR (optional)
+                  <input name="mrpPrice" type="number" min=".01" step=".01" defaultValue={product.mrpPrice ? product.mrpPrice / 100 : ""} />
+                </label>
+                <small>Selling price cannot be higher than MRP. Previous MRP values remain in the merchant history.</small>
+                {(product.mrpHistory || []).length > 0 && (
+                  <details className="original-list-text">
+                    <summary>Previous MRP values (inactive)</summary>
+                    {(product.mrpHistory || []).map((entry, index) => <small key={entry.changedAt + "-" + index}>{money(entry.price)} · inactive since {new Date(entry.changedAt).toLocaleDateString("en-IN")}</small>)}
+                  </details>
+                )}
                 <label>
                   <input
                     type="checkbox"
@@ -2685,7 +2724,6 @@ export default function Merchant() {
           )}
           {page === "Reports" && (
             <div className="stack">
-              {canManageCatalog && <MerchantRestockPlanner />}
               <div className="card stack">
                 <h2>Today's sales</h2>
                 <strong>Collected {sum()}</strong>

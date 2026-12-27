@@ -20,6 +20,8 @@ export type Product = {
   active: boolean;
   barcode?: string;
   costPrice?: number;
+  mrpPrice?: number;
+  mrpHistory?: { price: number; active: false; changedAt: number }[];
   lowStockThreshold?: number;
   photo?: number;
 };
@@ -257,6 +259,18 @@ export const bill = (ls: Line[]) => ls.reduce((a, l) => a + cost(l, l.qty), 0);
 export const money = (p: number) =>
   "₹" +
   (p / 100).toLocaleString("en-IN", { minimumFractionDigits: p % 100 ? 2 : 0 });
+export const priceMarkupPercent = (costPrice: number, sellingPrice: number) =>
+  costPrice > 0 ? ((sellingPrice - costPrice) / costPrice) * 100 : undefined;
+export const grossMarginPercent = (costPrice: number, sellingPrice: number) =>
+  sellingPrice > 0 ? ((sellingPrice - costPrice) / sellingPrice) * 100 : undefined;
+export const suggestedSellingPrice = (
+  currentCost: number,
+  currentSelling: number,
+  nextCost: number,
+) =>
+  currentCost > 0 && nextCost >= 0
+    ? Math.round(nextCost * (currentSelling / currentCost))
+    : undefined;
 export const amount = (p: Product, q: number) => {
   if (!loose(p)) return q + " × " + p.unit;
   const kg = Math.floor(q / 1000);

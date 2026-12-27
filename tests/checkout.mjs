@@ -470,7 +470,14 @@ test("Phone shopper and desktop merchant handle pickup, cancellations and missin
       .filter({ hasText: "Fresh toned milk" });
     const sugar = m.locator(".ticket .item").filter({ hasText: "White sugar" });
     // Direct Out of stock on a multi-item order drops immediately with NO customer approval
-    // and stays hidden from customer until all packing finishes ("Mark ready")
+    // and can be restored from Queue if stock arrives, with strictly ZERO customer notifications
+    await milk.getByRole("button", { name: "Out of stock" }).click();
+    await m
+      .locator(".dropped-items")
+      .getByText("Fresh toned milk (1 × 500 ml)")
+      .waitFor();
+    await click(m, "Got stock · Restore");
+    await milk.getByRole("button", { name: "Pack", exact: true }).waitFor();
     await milk.getByRole("button", { name: "Out of stock" }).click();
     await m
       .locator(".dropped-items")
@@ -479,12 +486,14 @@ test("Phone shopper and desktop merchant handle pickup, cancellations and missin
     assert.equal(await m.getByRole("dialog").count(), 0);
     assert.equal(await a.locator(".review-change").count(), 0);
     await sugar.getByRole("button", { name: "Pack", exact: true }).click();
-    await a.reload();
-    await click(a, "Orders");
-    await click(a, "Active");
-    // Customer does not get out-of-stock message mid-packing
+    // Customer does not get out-of-stock message or live toast mid-packing
+    await a.waitForTimeout(1200);
     assert.equal(await a.locator(".dropped-items").count(), 0);
-    // Once merchant marks Ready, customer sees final packed items, out-of-stock note, and final bill
+    assert.equal(
+      await a.locator(".live-update").filter({ hasText: /out of stock/i }).count(),
+      0,
+    );
+    // Once merchant marks Ready, customer sees final packed items and out-of-stock summary in order card
     await click(m, "Mark ready");
     await a
       .locator(".dropped-items")
