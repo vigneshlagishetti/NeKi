@@ -469,50 +469,25 @@ test("Phone shopper and desktop merchant handle pickup, cancellations and missin
       .locator(".ticket .item")
       .filter({ hasText: "Fresh toned milk" });
     const sugar = m.locator(".ticket .item").filter({ hasText: "White sugar" });
+    // Direct Out of stock on a multi-item order drops immediately with NO customer approval
     await milk.getByRole("button", { name: "Out of stock" }).click();
-    await click(m, "Replace item");
-    await m.getByLabel("Replacement", { exact: true }).selectOption("15");
     await m
-      .getByLabel("Note to shopper", { exact: false })
-      .fill("Only Aashirvaad available today");
-    if (process.env.NEKI_PREVIEW)
-      await m.screenshot({ path: join(tmpdir(), "nekiStock.png") });
-    await click(m, "Send for customer approval");
-    await a
-      .locator(".review-change")
-      .getByText("Fresh toned milk is out of stock")
+      .locator(".dropped-items")
+      .getByText("Fresh toned milk (1 × 500 ml)")
       .waitFor();
+    assert.equal(await m.getByRole("dialog").count(), 0);
+    assert.equal(await a.locator(".review-change").count(), 0);
     await a
-      .locator(".review-change")
-      .getByText("Only Aashirvaad available today")
+      .locator(".dropped-items")
+      .getByText("Fresh toned milk (1 × 500 ml)")
       .waitFor();
-    await a.locator(".review-change").getByText("₹16 more at pickup").waitFor();
     await sugar.getByRole("button", { name: "Pack", exact: true }).click();
-    await a.getByText("1 of 2 items packed").waitFor();
-    assert.equal(await milk.getByRole("button").count(), 0);
-    await a.reload();
-    await a
-      .locator(".order-bubble")
-      .getByText("Only Aashirvaad available today")
-      .waitFor();
-    await a
-      .locator(".order-bubble")
-      .filter({ hasText: "Out of stock" })
-      .click();
-    if (process.env.NEKI_PREVIEW)
-      await a.screenshot({ path: join(tmpdir(), "nekiReview.png") });
-    await click(a, "Decline");
-    await milk.getByRole("button", { name: "Out of stock" }).click();
-    await click(m, "Mark out of stock & continue packing");
-    await m.getByText(/Draft stock issues \(1\)/).waitFor();
-    await milk.getByText("Out of stock (draft)").waitFor();
-    await click(m, "Send all for approval");
-    await a.locator(".review-change").getByText("₹32 less at pickup").waitFor();
-    await click(a, "Approve changes");
     await m.getByRole("button", { name: "Mark ready" }).waitFor();
+    await a.getByText("1 of 1 items packed").waitFor();
     assert.equal(await milk.count(), 0);
     await click(a, "Active");
     await click(m, "Unpack White sugar");
+    // On the last remaining item, Out of stock lets merchant cancel (or offer replacement)
     await click(m, "Out of stock");
     await m
       .getByRole("dialog")

@@ -1667,6 +1667,7 @@ export default function Merchant() {
     [showBatch, setShowBatch] = useState(false),
     [showScan, setShowScan] = useState(false),
     [filter, F] = useState("Active"),
+    [invFilter, setInvFilter] = useState<"All" | "InStock" | "OutStock">("All"),
     [deepTicketFilter, setDeepTicketFilter] = useState("All");
 
   useNotificationDeepLink((url) => {
@@ -2174,6 +2175,56 @@ export default function Merchant() {
                 </button>
               </div>
               <InventoryEntry />
+              <div className="inv-toolbar">
+                <div className="inv-filter-pills">
+                  <button
+                    type="button"
+                    className={"pill-btn" + (invFilter === "All" ? " active" : "")}
+                    onClick={() => setInvFilter("All")}
+                  >
+                    All ({s.products.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={"pill-btn" + (invFilter === "InStock" ? " active" : "")}
+                    onClick={() => setInvFilter("InStock")}
+                  >
+                    In Stock ({s.products.filter((p) => p.stock > 0).length})
+                  </button>
+                  <button
+                    type="button"
+                    className={"pill-btn" + (invFilter === "OutStock" ? " active" : "")}
+                    onClick={() => setInvFilter("OutStock")}
+                  >
+                    Out of Stock ({s.products.filter((p) => p.stock === 0).length})
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className={settings.simpleInventory ? "primary inv-mode-btn" : "outline inv-mode-btn"}
+                  onClick={() =>
+                    act(
+                      {
+                        op: "settings",
+                        settings: {
+                          ...settings,
+                          simpleInventory: !settings.simpleInventory,
+                        },
+                      },
+                      () =>
+                        notice(
+                          !settings.simpleInventory
+                            ? "Simple Availability ON · Stock numbers stay unchanged"
+                            : "Standard Stock Counting restored",
+                        ),
+                    )
+                  }
+                >
+                  {settings.simpleInventory
+                    ? "Simple Mode: ON (No counting)"
+                    : "Simple Availability (No counting)"}
+                </button>
+              </div>
               {lowStockItems.length > 0 && (
                 <small className="workflow-help">
                   Out / low stock: {lowStockItems.map((p) => p.name).join(", ")}
@@ -2205,10 +2256,13 @@ export default function Merchant() {
                 />
               )}
               {s.products
-                .filter((p) =>
-                  (p.name + " " + p.aliases + " " + (p.barcode || ""))
-                    .toLowerCase()
-                    .includes(q.toLowerCase()),
+                .filter(
+                  (p) =>
+                    (invFilter === "All" ||
+                      (invFilter === "InStock" ? p.stock > 0 : p.stock === 0)) &&
+                    (p.name + " " + p.aliases + " " + (p.barcode || ""))
+                      .toLowerCase()
+                      .includes(q.toLowerCase()),
                 )
                 .map((p) => {
                   const low =
@@ -2260,12 +2314,46 @@ export default function Merchant() {
                           </>
                         ) : null}
                       </small>
-                      <button
-                        className="outline"
-                        onClick={() => openProductModal(p)}
-                      >
-                        Edit
-                      </button>
+                      <div className="row inv-row-actions">
+                        <button
+                          type="button"
+                          className={
+                            p.stock === 0
+                              ? "primary inv-quick-btn"
+                              : "outline inv-quick-btn"
+                          }
+                          onClick={() =>
+                            act(
+                              {
+                                op: "product",
+                                product: {
+                                  ...p,
+                                  stock:
+                                    p.stock === 0
+                                      ? loose(p)
+                                        ? 50000
+                                        : 100
+                                      : 0,
+                                },
+                              },
+                              () =>
+                                notice(
+                                  p.stock === 0
+                                    ? p.name + " marked In Stock"
+                                    : p.name + " marked Out of Stock",
+                                ),
+                            )
+                          }
+                        >
+                          {p.stock === 0 ? "Restock ✓" : "No stock"}
+                        </button>
+                        <button
+                          className="outline"
+                          onClick={() => openProductModal(p)}
+                        >
+                          Edit
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -2484,6 +2572,7 @@ export default function Merchant() {
                         close: Number(f.get("close")),
                         capacity: Number(f.get("capacity")),
                         paused: f.has("paused"),
+                        simpleInventory: f.has("simpleInventory"),
                       },
                     },
                     () => {
@@ -2604,6 +2693,14 @@ export default function Merchant() {
                     min="1"
                     defaultValue={settings.capacity}
                   />
+                </label>
+                <label>
+                  <input
+                    name="simpleInventory"
+                    type="checkbox"
+                    defaultChecked={Boolean(settings.simpleInventory)}
+                  />{" "}
+                  Simple availability mode (use In Stock / Out of Stock toggles without counting reductions)
                 </label>
                 <label>
                   <input

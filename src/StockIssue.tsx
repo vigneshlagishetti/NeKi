@@ -209,8 +209,9 @@ export function StockIssue({
         </label>
         {lines.length > 0 && <PriceChange order={order} lines={lines} />}
         <small>
-          Only this order will change, after the customer approves. Update
-          Inventory separately if the shelf is empty.
+          {rest.length === 0
+            ? "Offering a replacement asks the customer to approve, or cancel the order cleanly."
+            : "Only this order will change, after the customer approves."}
         </small>
         {stage && rest.length > 0 && (
           <button

@@ -1591,3 +1591,189 @@ test("Web Push VAPID key persistence, subscriptions, and order lifecycle notific
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("out-of-stock drop skips customer approval, syncs inventory, and refunds online excess ONLY on pickup completion", () => {
+  const s = {
+    products: stockSeed(),
+    orders: [],
+    requests: [],
+    settings: { ...seedSettings },
+  };
+  const p0 = s.products[0];
+  const p1 = s.products[1];
+  const customer = { name: "Sita", phone: "9000000011" };
+  const slot = slots(s)[2];
+  const initialTotal = p0.price * 2 + p1.price;
+  const packedTotal = p1.price;
+  const excessRefund = p0.price * 2;
+
+  // Online UPI prepaid order (2 items)
+  const placed = command(
+    s,
+    {
+      op: "checkout",
+      defaultCustomerUpi: "sita@okaxis",
+      lines: [
+        { id: p0.id, qty: 2, price: p0.price },
+        { id: p1.id, qty: 1, price: p1.price },
+      ],
+      total: initialTotal,
+      slot,
+      bag: "Bring my own bag",
+      method: "UPI",
+    },
+    false,
+    customer,
+  );
+  const oid = placed.id;
+  const order = s.orders.find((o) => o.id === oid);
+  assert.equal(order.total, initialTotal);
+
+  // Customer pays full total upfront via UPI and merchant confirms
+  command(
+    s,
+    {
+      op: "submit_upi",
+      id: oid,
+      utr: "123456789012",
+      customerUpi: "sita@okaxis",
+      version: order.version,
+    },
+    false,
+    customer,
+  );
+  command(s, { op: "confirm_upi", id: oid, version: order.version }, true);
+  assert.equal(order.paid, initialTotal);
+
+  // Accept order
+  command(s, { op: "accept", id: oid, version: order.version }, true);
+  assert.equal(order.status, "Accepted");
+
+  // Merchant drops p0 as unavailable during packing (no approval gate!)
+  command(
+    s,
+    { op: "mark_unavailable", id: oid, product: p0.id, version: order.version },
+    true,
+  );
+  assert.equal(order.proposal, undefined);
+  assert.equal(order.stockProposals, undefined);
+  assert.equal(order.lines.length, 1);
+  assert.equal(order.outOfStock.length, 1);
+  assert.equal(order.outOfStock[0].id, p0.id);
+  assert.equal(order.total, packedTotal);
+  // Payment remains full amount and NO refund is triggered before pickup is completed
+  assert.equal(order.paid, initialTotal);
+  assert.equal(order.refundDue || 0, 0);
+  // Store catalog auto-marks p0 stock = 0
+  assert.equal(s.products.find((p) => p.id === p0.id).stock, 0);
+
+  // Pack remaining item & mark Ready -> still no refund yet
+  command(s, { op: "pack", id: oid, product: p1.id, version: order.version }, true);
+  command(s, { op: "ready", id: oid, version: order.version }, true);
+  assert.equal(order.status, "Ready");
+  assert.equal(order.refundDue || 0, 0);
+
+  // Complete pickup -> consolidated out-of-stock excess refund is issued now!
+  command(
+    s,
+    {
+      op: "collect",
+      id: oid,
+      proof: order.pass,
+      version: order.version,
+      defaultCustomerUpi: "sita@okaxis",
+    },
+    true,
+  );
+  assert.equal(order.status, "Collected");
+  assert.equal(order.refundDue, excessRefund);
+  assert.equal(order.refundStatus, "Pending");
+  assert.equal(order.customerUpi, "sita@okaxis");
+  assert.equal(order.paid, packedTotal);
+
+  // Pre-pickup cancellation on another paid order still refunds full paid amount
+  s.products.find((p) => p.id === p0.id).stock = 5;
+  const fullCancelRes = command(
+    s,
+    {
+      op: "checkout",
+      lines: [
+        { id: p0.id, qty: 1, price: p0.price },
+        { id: p1.id, qty: 1, price: p1.price },
+      ],
+      total: p0.price + p1.price,
+      slot,
+      bag: "Bring my own bag",
+      method: "Demo prepaid",
+    },
+    false,
+    { name: "Gita", phone: "9000000012" },
+  );
+  const fo = s.orders.find((o) => o.id === fullCancelRes.id);
+  command(s, { op: "accept", id: fo.id, version: fo.version }, true);
+  command(
+    s,
+    { op: "mark_unavailable", id: fo.id, product: p0.id, version: fo.version },
+    true,
+  );
+  command(
+    s,
+    {
+      op: "cancel",
+      id: fo.id,
+      reason: "Customer changed mind",
+      version: fo.version,
+    },
+    true,
+  );
+  assert.equal(fo.refundDue, p0.price + p1.price);
+
+  // Offline Counter order: dropped item reduces bill so customer pays only packed total
+  s.products.find((p) => p.id === p0.id).stock = 5;
+  const offRes = command(
+    s,
+    {
+      op: "checkout",
+      lines: [
+        { id: p0.id, qty: 1, price: p0.price },
+        { id: p1.id, qty: 1, price: p1.price },
+      ],
+      total: p0.price + p1.price,
+      slot,
+      bag: "Bring my own bag",
+      method: "Counter",
+    },
+    false,
+    { name: "Ravi", phone: "9000000013" },
+  );
+  const offOrder = s.orders.find((o) => o.id === offRes.id);
+  command(s, { op: "accept", id: offOrder.id, version: offOrder.version }, true);
+  command(
+    s,
+    { op: "mark_unavailable", id: offOrder.id, product: p0.id, version: offOrder.version },
+    true,
+  );
+  command(
+    s,
+    { op: "pack", id: offOrder.id, product: p1.id, version: offOrder.version },
+    true,
+  );
+  command(s, { op: "ready", id: offOrder.id, version: offOrder.version }, true);
+  assert.equal(offOrder.total, packedTotal);
+
+  // Simple Inventory Mode preserves catalog stock on collect
+  command(
+    s,
+    { op: "settings", settings: { ...s.settings, simpleInventory: true } },
+    true,
+  );
+  const p1BeforeCollect = s.products.find((p) => p.id === p1.id).stock;
+  command(
+    s,
+    { op: "collect", id: offOrder.id, proof: offOrder.pass, receipt: "Cash", version: offOrder.version },
+    true,
+  );
+  assert.equal(offOrder.paid, packedTotal);
+  assert.equal(offOrder.refundDue || 0, 0);
+  assert.equal(s.products.find((p) => p.id === p1.id).stock, p1BeforeCollect);
+});

@@ -2622,7 +2622,7 @@ class Api {
     }
 
     let defaultCustomerUpi: string | undefined;
-    if (a.op === "cancel" || a.op === "missed") {
+    if (a.op === "cancel" || a.op === "missed" || a.op === "collect") {
       const targetOrd = targetStore.doc.orders.find((o) => o.id === a.id);
       if (targetOrd?.user?.phone) {
         const prof = await getCustomerProfile(db, targetOrd.user.phone);

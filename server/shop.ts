@@ -122,7 +122,7 @@ export function view(s: Shop, staff: boolean, user?: User) {
       .filter((p) => staff || p.active)
       .map((p) => ({
         ...p,
-        stock: p.stock - (staff ? 0 : held(s, p.id)),
+        stock: Math.max(0, p.stock - (staff ? 0 : held(s, p.id))),
         reserved: staff ? held(s, p.id) : 0,
         quoted: staff ? quoted(s, p.id) : 0,
       })),
@@ -220,6 +220,7 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "dismiss",
     "accept",
     "pack",
+    "mark_unavailable",
     "propose",
     "resolve",
     "ready",
@@ -241,6 +242,7 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "dismiss",
     "accept",
     "pack",
+    "mark_unavailable",
     "propose",
     "resolve",
     "ready",
@@ -259,6 +261,7 @@ const ROLE_OPS: Record<StaffRole, Set<string>> = {
     "dismiss",
     "accept",
     "pack",
+    "mark_unavailable",
     "propose",
     "resolve",
     "ready",
@@ -309,6 +312,10 @@ export function command(
           : typeof a.paymentQrVersion === "number"
             ? a.paymentQrVersion
             : s.settings.paymentQrVersion,
+        simpleInventory:
+          typeof b.simpleInventory === "boolean"
+            ? b.simpleInventory
+            : s.settings.simpleInventory,
         lat:
           typeof b.lat === "number" && Number.isFinite(b.lat)
             ? b.lat
@@ -688,6 +695,20 @@ export function command(
         " packed";
       break;
     }
+    case "mark_unavailable": {
+      check(staff && packing, "Order cannot be edited now");
+      check(o.lines.length > 1, "Cancel order when all items are out of stock");
+      const missingLine = o.lines.find((x) => x.id === Number(a.product));
+      check(missingLine && !missingLine.packed, "Choose an unpacked item");
+      o.lines = o.lines.filter((x) => x.id !== missingLine.id);
+      o.outOfStock = [...(o.outOfStock || []), { ...missingLine, packed: false }];
+      o.preDeducted = reconcilePreDeducted(s, o.preDeducted, o.lines);
+      o.total = bill(o.lines);
+      const prod = s.products.find((p) => p.id === missingLine.id);
+      if (prod) prod.stock = 0;
+      event = `${missingLine.name} marked out of stock · Packed bill ${money(o.total)}`;
+      break;
+    }
     case "propose": {
       if (Array.isArray(a.stockIssues) && a.stockIssues.length > 0) {
         check(staff && packing && !o.proposal);
@@ -1036,29 +1057,62 @@ export function command(
       );
       // Preview is read-only. Collection checks the proof again inside its transaction.
       if (op === "verify") return {};
-      if (o.paid !== o.total) {
+      if (o.paid < o.total) {
+        const remaining = o.total - o.paid;
         check(["Cash", "UPI"].includes(a.receipt), "Confirm the payment first");
-        o.method = a.receipt;
+        o.method = o.paid === 0 ? a.receipt : o.method;
         o.paid = o.total;
         hooks?.onLedger?.({
           orderId: o.id,
           kind: "Counter",
           method: o.method,
-          amount: o.paid,
+          amount: remaining,
           status: "Captured",
           providerRef: "ctr_" + o.id + "_" + token().slice(0, 6),
         });
+      } else if (o.paid > o.total) {
+        const refundAmt = o.paid - o.total;
+        if (
+          o.method === "UPI" &&
+          !o.customerUpi &&
+          typeof a.defaultCustomerUpi === "string" &&
+          /^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$/.test(a.defaultCustomerUpi)
+        ) {
+          o.customerUpi = a.defaultCustomerUpi;
+        }
+        o.refundDue = (o.refundDue || 0) + refundAmt;
+        o.refundStatus = o.method === "UPI" ? "Pending" : "Refunded";
+        o.paid = o.total;
+        hooks?.onLedger?.({
+          orderId: o.id,
+          kind: "Refund",
+          method: o.method,
+          amount: refundAmt,
+          status: o.method === "UPI" ? "Pending" : "Refunded",
+          providerRef:
+            o.paymentId || "ref_" + o.id + "_" + token().slice(0, 6),
+        });
       }
-      for (const l of o.lines) {
-        const p = s.products[l.id];
-        const pre = o.preDeducted?.find((x) => x.id === l.id)?.qty || 0;
-        const need = Math.max(0, l.qty - pre);
-        check(p.stock >= need);
-        p.stock -= need;
+      if (!s.settings.simpleInventory) {
+        for (const l of o.lines) {
+          const p = s.products[l.id];
+          const pre = o.preDeducted?.find((x) => x.id === l.id)?.qty || 0;
+          const need = Math.max(0, l.qty - pre);
+          p.stock = Math.max(0, p.stock - need);
+        }
       }
       delete o.preDeducted;
       o.status = "Collected";
-      event = "Order collected · " + money(o.paid) + " paid via " + o.method;
+      event =
+        "Order collected · " +
+        money(o.paid) +
+        " paid via " +
+        o.method +
+        (o.refundDue
+          ? o.method === "UPI"
+            ? " · Out-of-stock UPI refund " + money(o.refundDue) + " pending"
+            : " · Out-of-stock refund " + money(o.refundDue) + " sent"
+          : "");
       break;
     default:
       check(false, "Unknown action");

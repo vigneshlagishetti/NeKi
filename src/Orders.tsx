@@ -522,6 +522,105 @@ function CancelOrder({
     </Pop>
   );
 }
+function RefundActions({
+  o,
+  merchant,
+  refundUpi,
+  setRefundUpi,
+  send,
+  act,
+  notice,
+}: {
+  o: Order;
+  merchant: boolean;
+  refundUpi: string;
+  setRefundUpi: (v: string) => void;
+  send: (op: string, data?: object, after?: () => void) => void;
+  act: (action: Record<string, unknown>, after?: () => void) => void;
+  notice: (text: string) => void;
+}) {
+  if (!o.refundDue) return null;
+  if (o.method === "Razorpay" && o.refundStatus === "Pending" && merchant) {
+    return (
+      <div className="stack">
+        <button
+          type="button"
+          className="primary"
+          onClick={() =>
+            act({ op: "retry_razorpay_refund", id: o.id }, () =>
+              notice("Razorpay auto-refund processed · #" + o.id),
+            )
+          }
+        >
+          Retry Razorpay Auto-Refund ({money(o.refundDue)})
+        </button>
+      </div>
+    );
+  }
+  if (o.method === "Razorpay" || o.refundStatus !== "Pending") return null;
+  return (
+    <div className="stack">
+      {merchant ? (
+        <>
+          {o.customerUpi && (
+            <>
+              <small>
+                Send refund to customer UPI: <b>{o.customerUpi}</b>
+              </small>
+              <a
+                className="outline upi-app-btn"
+                href={`upi://pay?${new URLSearchParams({
+                  pa: o.customerUpi,
+                  pn: o.user.name.slice(0, 50),
+                  am: (o.refundDue / 100).toFixed(2),
+                  cu: "INR",
+                  tn: `Refund NeKi #${o.id}`,
+                }).toString()}`}
+              >
+                Open UPI App · Send {money(o.refundDue)} Refund
+              </a>
+            </>
+          )}
+          <button
+            type="button"
+            className="primary"
+            onClick={() =>
+              send("mark_upi_refund", {}, () =>
+                notice("UPI refund marked sent · #" + o.id),
+              )
+            }
+          >
+            Mark UPI refund sent ({money(o.refundDue)})
+          </button>
+        </>
+      ) : (
+        <form
+          className="row wrap"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const cleanUpi = refundUpi.trim();
+            send("set_refund_upi", { customerUpi: cleanUpi }, () => {
+              try {
+                localStorage.setItem("neki:myUpi", cleanUpi);
+              } catch {}
+              notice("Refund UPI ID saved for shop");
+            });
+          }}
+        >
+          <input
+            required
+            placeholder="Your UPI ID for refund (e.g. name@upi)"
+            value={refundUpi}
+            onChange={(e) => setRefundUpi(e.target.value)}
+          />
+          <button type="submit" className="outline">
+            Save refund UPI
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}
 export function Ticket({
   o,
   reorder,
@@ -689,90 +788,15 @@ export function Ticket({
                 "No payment taken"
               )}
             </small>
-            {Boolean(o.refundDue) &&
-              o.method === "Razorpay" &&
-              o.refundStatus === "Pending" &&
-              merchant && (
-                <div className="stack">
-                  <button
-                    type="button"
-                    className="primary"
-                    onClick={() =>
-                      act(
-                        { op: "retry_razorpay_refund", id: o.id },
-                        () =>
-                          notice("Razorpay auto-refund processed · #" + o.id),
-                      )
-                    }
-                  >
-                    Retry Razorpay Auto-Refund ({money(o.refundDue!)})
-                  </button>
-                </div>
-              )}
-            {Boolean(o.refundDue) &&
-              o.method !== "Razorpay" &&
-              o.refundStatus === "Pending" && (
-              <div className="stack">
-                {merchant ? (
-                  <>
-                    {o.customerUpi && (
-                      <>
-                        <small>
-                          Send refund to customer UPI: <b>{o.customerUpi}</b>
-                        </small>
-                        <a
-                          className="outline upi-app-btn"
-                          href={`upi://pay?${new URLSearchParams({
-                            pa: o.customerUpi,
-                            pn: o.user.name.slice(0, 50),
-                            am: (o.refundDue! / 100).toFixed(2),
-                            cu: "INR",
-                            tn: `Refund NeKi #${o.id}`,
-                          }).toString()}`}
-                        >
-                          Open UPI App · Send {money(o.refundDue!)} Refund
-                        </a>
-                      </>
-                    )}
-                    <button
-                      type="button"
-                      className="primary"
-                      onClick={() =>
-                        send("mark_upi_refund", {}, () =>
-                          notice("UPI refund marked sent · #" + o.id),
-                        )
-                      }
-                    >
-                      Mark UPI refund sent ({money(o.refundDue!)})
-                    </button>
-                  </>
-                ) : (
-                  <form
-                    className="row wrap"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const cleanUpi = refundUpi.trim();
-                      send("set_refund_upi", { customerUpi: cleanUpi }, () => {
-                        try {
-                          localStorage.setItem("neki:myUpi", cleanUpi);
-                        } catch {}
-                        notice("Refund UPI ID saved for shop");
-                      });
-                    }}
-                  >
-                    <input
-                      required
-                      placeholder="Your UPI ID for refund (e.g. name@upi)"
-                      value={refundUpi}
-                      onChange={(e) => setRefundUpi(e.target.value)}
-                    />
-                    <button type="submit" className="outline">
-                      Save refund UPI
-                    </button>
-                  </form>
-                )}
-              </div>
-            )}
+            <RefundActions
+              o={o}
+              merchant={merchant}
+              refundUpi={refundUpi}
+              setRefundUpi={setRefundUpi}
+              send={send}
+              act={act}
+              notice={notice}
+            />
           </div>
         </div>
       )}
@@ -800,11 +824,27 @@ export function Ticket({
           )}
           {!merchant && !done && o.paid >= o.total && (
             <aside className="paid-banner">
-              <b>✓ Paid {money(o.total)} ({o.method})</b>
+              <b>
+                {o.paid > o.total
+                  ? `✓ Paid ${money(o.paid)} (${o.method}) · Packed bill ${money(o.total)}`
+                  : `✓ Paid ${money(o.total)} (${o.method})`}
+              </b>
               <small>
-                {ready
-                  ? "Bag is ready! Show the Store Pickup QR or PIN below at the counter."
-                  : "No more payment needed. Wait for READY, then show the Store QR or PIN below."}
+                {o.paid > o.total
+                  ? `Extra ${money(o.paid - o.total)} for out-of-stock item(s) will be auto-refunded after pickup is completed.`
+                  : ready
+                    ? "Bag is ready! Show the Store Pickup QR or PIN below at the counter."
+                    : "No more payment needed. Wait for READY, then show the Store QR or PIN below."}
+              </small>
+            </aside>
+          )}
+          {merchant && !done && o.paid > o.total && (
+            <aside className="paid-banner">
+              <b>
+                Paid {money(o.paid)} · Packed bill {money(o.total)}
+              </b>
+              <small>
+                {money(o.paid - o.total)} out-of-stock refund will trigger automatically once pickup is completed.
               </small>
             </aside>
           )}
@@ -1232,7 +1272,19 @@ export function Ticket({
             lines={o.lines}
             order={o}
             stagedMissing={staged.map((s) => s.missingId)}
-            issue={canIssue ? setIssueId : undefined}
+            issue={
+              canIssue
+                ? (id) => {
+                    if (o.lines.length > 1) {
+                      send("mark_unavailable", { product: id }, () =>
+                        notice("Marked out of stock · Shop inventory updated"),
+                      );
+                    } else {
+                      setIssueId(id);
+                    }
+                  }
+                : undefined
+            }
             pack={
               merchant &&
               packing &&
@@ -1241,11 +1293,29 @@ export function Ticket({
                 : undefined
             }
           />
+          {Boolean(o.outOfStock?.length) && (
+            <div className="dropped-items stack">
+              <small className="dropped-title">
+                Out of stock ({o.outOfStock!.length} · not packed &amp; not billed)
+              </small>
+              {o.outOfStock!.map((l) => (
+                <div className="row between dropped-row" key={"oos-" + l.id}>
+                  <span>
+                    {l.name} ({amount(l, l.qty)})
+                  </span>
+                  <del>{money(cost(l, l.qty))}</del>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="row between total-strip">
             <b>
               {failed
                 ? "Original total"
-                : o.method + " · " + (o.paid ? "Paid" : "Due")}
+                : o.method +
+                  " · " +
+                  (o.paid ? "Paid" : "Due") +
+                  (o.outOfStock?.length ? " (packed items)" : "")}
             </b>
             <strong>{money(o.total)}</strong>
           </div>
@@ -1253,50 +1323,22 @@ export function Ticket({
             <aside className="stack upi-verify-box">
               <b>
                 {o.refundStatus === "Refunded"
-                  ? `Refunded ${money(o.refundDue!)} (${o.method})`
-                  : `UPI refund pending: ${money(o.refundDue!)}`}
+                  ? o.method === "Razorpay"
+                    ? `Auto-refunded ${money(o.refundDue!)} via Razorpay${o.refundId ? ` (Ref: ${o.refundId})` : ""}`
+                    : `Refunded ${money(o.refundDue!)} (${o.method})`
+                  : o.method === "Razorpay"
+                    ? `Razorpay auto-refund pending: ${money(o.refundDue!)}${o.refundError ? ` (${o.refundError})` : ""}`
+                    : `UPI refund pending: ${money(o.refundDue!)}`}
               </b>
-              {o.refundStatus === "Pending" && merchant && (
-                <>
-                  {o.customerUpi && (
-                    <small>
-                      Customer refund UPI: <b>{o.customerUpi}</b>
-                    </small>
-                  )}
-                  <button
-                    type="button"
-                    className="primary"
-                    onClick={() =>
-                      send("mark_upi_refund", {}, () =>
-                        notice("UPI refund marked sent · #" + o.id),
-                      )
-                    }
-                  >
-                    Mark UPI refund sent ({money(o.refundDue!)})
-                  </button>
-                </>
-              )}
-              {o.refundStatus === "Pending" && !merchant && (
-                <form
-                  className="row wrap"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    send("set_refund_upi", { customerUpi: refundUpi }, () =>
-                      notice("Refund UPI ID saved"),
-                    );
-                  }}
-                >
-                  <input
-                    required
-                    placeholder="Your UPI ID for refund (e.g. name@upi)"
-                    value={refundUpi}
-                    onChange={(e) => setRefundUpi(e.target.value)}
-                  />
-                  <button type="submit" className="outline">
-                    Save refund UPI
-                  </button>
-                </form>
-              )}
+              <RefundActions
+                o={o}
+                merchant={merchant}
+                refundUpi={refundUpi}
+                setRefundUpi={setRefundUpi}
+                send={send}
+                act={act}
+                notice={notice}
+              />
             </aside>
           )}
         </>

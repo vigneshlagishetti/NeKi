@@ -57,6 +57,7 @@ export type Order = {
   refundId?: string;
   refundError?: string;
   customerUpi?: string;
+  outOfStock?: Line[];
   bag: string;
   created: number;
   arrival?: boolean;
@@ -90,6 +91,7 @@ export type Settings = {
   postalCode?: string;
   settlementUpi?: string;
   paymentQrVersion?: number;
+  simpleInventory?: boolean;
   lat?: number;
   lng?: number;
 };
