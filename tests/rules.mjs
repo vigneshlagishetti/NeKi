@@ -49,6 +49,7 @@ import {
   verifyRazorpayWebhookSignature,
 } from "../build/server/payments.js";
 import {
+  runAdminOpsAgent,
   runCatalogIndexAgent,
   runCustomerMealAgent,
   runCustomerReorderAgent,
@@ -2388,4 +2389,105 @@ test("fixed MRP lifecycle: launch_mrp_variant retires old MRP product and launch
   assert.equal(newSku.supersedesProductId, oilIdx);
   assert.equal(newSku.mediaId, oilIdx);
   assert.equal(newSku.mrpHistory?.[0]?.price, 6000);
+});
+
+test("Admin Control Tower AI Ops Copilot scores health, detects anomalies, and vets partner applications", async () => {
+  const adminRes = await runAdminOpsAgent({
+    question: "What disputes, lockouts, and payment exceptions exist?",
+    stores: [
+      {
+        id: "pooja",
+        code: "PK1001",
+        name: "Pooja Kiranam",
+        locality: "Madhapur",
+        postalCode: "500081",
+        address: "Main Road",
+        settlementUpi: "pooja@okaxis",
+        status: "Approved",
+        open: 7,
+        close: 22,
+        paused: false,
+      },
+    ],
+    applications: [
+      {
+        id: "app_test_1",
+        shopName: "Sri Sai Kirana",
+        ownerName: "Ramesh",
+        phone: "9876543210",
+        address: "Plot 12, KPHB",
+        locality: "Kukatpally",
+        postalCode: "500072",
+        settlementUpi: "srisai@ybl",
+        openHour: 7,
+        closeHour: 22,
+        capacity: 10,
+        status: "Pending",
+        createdAt: Date.now(),
+      },
+    ],
+    tickets: [
+      {
+        id: "TKT901",
+        storeId: "pooja",
+        storeName: "Pooja Kiranam",
+        customerPhone: "9000000011",
+        subject: "Refund pending",
+        message: "Payment debited twice",
+        disputeReason: "UPI debit still pending",
+        status: "Disputed",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+    ],
+    compliance: [
+      {
+        id: "CMP901",
+        severity: "critical",
+        category: "lockout",
+        actorRole: "Customer",
+        actorId: "9000000011",
+        storeId: "platform",
+        title: "Customer Brute Force Lockout",
+        detail: "5 failed attempts",
+        ip: "127.0.0.1",
+        status: "Open",
+        createdAt: Date.now(),
+      },
+    ],
+    lockouts: [
+      {
+        key: "cust:9000000011",
+        fails: 5,
+        lockedUntil: Date.now() + 600000,
+        lastFail: Date.now(),
+      },
+    ],
+    ledger: [
+      {
+        id: "led_1",
+        storeId: "pooja",
+        orderId: "PK1009",
+        kind: "Capture",
+        method: "UPI",
+        amount: 42500,
+        status: "Failed",
+        providerRef: "pay_test_1",
+        createdAt: Date.now(),
+      },
+    ],
+    audits: [],
+    admins: [{ username: "vignesh", name: "Vignesh", role: "SuperAdmin", active: true, hasTotp: false }],
+  });
+
+  assert.equal(adminRes.riskLevel, "Critical");
+  assert.ok(adminRes.healthScore < 70);
+  assert.ok(adminRes.priorities.some((p) => p.targetTab === "Support"));
+  assert.ok(adminRes.priorities.some((p) => p.targetTab === "Compliance"));
+  assert.ok(adminRes.priorities.some((p) => p.targetTab === "Settlements"));
+  assert.ok(adminRes.anomalies.some((a) => a.kind.includes("Lockout")));
+  assert.equal(adminRes.pendingVetting.length, 1);
+  assert.equal(adminRes.pendingVetting[0].score, 100);
+  assert.equal(adminRes.pendingVetting[0].recommendation, "Approve");
+  assert.ok(adminRes.answer && adminRes.answer.includes("TKT901"));
 });

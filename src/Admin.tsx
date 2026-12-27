@@ -1,11 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   BarChart3,
   Bell,
+  Bot,
+  CheckCircle2,
   FileText,
   LifeBuoy,
   ScrollText,
+  Search,
   ShieldCheck,
+  Sparkles,
   Store,
   Users,
 } from "lucide-react";
@@ -30,15 +35,73 @@ import {
 } from "./push";
 import { money, time } from "./model";
 
+type AdminOpsClientResult = {
+  engine: string;
+  healthScore: number;
+  riskLevel: "Healthy" | "Attention" | "Critical";
+  executiveSummary: string;
+  answer?: string;
+  priorities: {
+    id: string;
+    severity: "critical" | "warning" | "info";
+    title: string;
+    detail: string;
+    targetTab: string;
+    filterHint?: string;
+    actionLabel: string;
+  }[];
+  anomalies: {
+    id: string;
+    kind: string;
+    storeCode?: string;
+    detail: string;
+    recommendation: string;
+  }[];
+  pendingVetting: {
+    appId: string;
+    shopName: string;
+    score: number;
+    recommendation: "Approve" | "Verify Details" | "Caution";
+    checks: { label: string; ok: boolean; note: string }[];
+  }[];
+};
+
+function complianceAdvice(category: string): string {
+  switch (category) {
+    case "lockout":
+      return "Confirm caller phone/store ID out-of-band before unlocking.";
+    case "mfa":
+      return "Ensure corporate 2FA stays active on all privileged Admin accounts.";
+    case "password_reset":
+      return "Verify unexpected resets; older sessions are revoked automatically.";
+    case "payment":
+      return "Cross-check gateway UTR before reconciling Failed/Pending entries.";
+    case "dispute":
+      return "Keep merchant excluded from direct dispute thread until reviewed.";
+    default:
+      return "Verify actor & source IP in Audit log before resolving.";
+  }
+}
+
 export default function Admin() {
   const { state: s, act, notice } = useApp();
   const [tab, setTab] = useState("Applications");
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [ticketFilter, setTicketFilter] = useState("Escalated");
+  const [ticketQuery, setTicketQuery] = useState("");
   const [replies, setReplies] = useState<Record<string, string>>({});
   const [draftBusy, setDraftBusy] = useState("");
+  const [triageMeta, setTriageMeta] = useState<
+    Record<string, { engine: string; suggestedAction: string }>
+  >({});
   const [inspected, setInspected] = useState<any>();
   const [reason, setReason] = useState("Support case verification");
+  const [appFilter, setAppFilter] = useState<"All" | "Pending" | "Approved" | "Rejected">("All");
+  const [appQuery, setAppQuery] = useState("");
+  const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
+  const [storeFilter, setStoreFilter] = useState<"All" | "Approved" | "Suspended">("All");
+  const [storeQuery, setStoreQuery] = useState("");
+  const [showStorePw, setShowStorePw] = useState<Record<string, boolean>>({});
   const [merchantStoreId, setMerchantStoreId] = useState("");
   const [merchantSubject, setMerchantSubject] = useState("");
   const [merchantMessage, setMerchantMessage] = useState("");
@@ -54,9 +117,17 @@ export default function Admin() {
   const [compFilter, setCompFilter] = useState<
     "Open" | "critical" | "warning" | "All"
   >("Open");
+  const [compQuery, setCompQuery] = useState("");
   const [compNotes, setCompNotes] = useState<Record<string, string>>({});
+  const [ledgerFilter, setLedgerFilter] = useState<"All" | "Exceptions" | "Captured" | "Refund">("All");
+  const [ledgerQuery, setLedgerQuery] = useState("");
+  const [auditQuery, setAuditQuery] = useState("");
   const [myCurPw, setMyCurPw] = useState("");
   const [myNewPw, setMyNewPw] = useState("");
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiQuestion, setAiQuestion] = useState("");
+  const [aiData, setAiData] = useState<AdminOpsClientResult>();
 
   useNotificationDeepLink((url) => {
     const nextTab = url.searchParams.get("tab");
@@ -199,89 +270,247 @@ export default function Admin() {
         ? `(${totalAlerts}) NeKi Admin`
         : "NeKi · Platform Admin";
   }, [s.admin, openCompliance.length, openTicketsCount, pendingApps]);
+  async function runAdminAi(questionText?: string, openPanel = true) {
+    if (openPanel) setAiOpen(true);
+    setAiBusy(true);
+    try {
+      const res = await fetch("/api/ai/admin-ops", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-neki": "admin",
+        },
+        body: JSON.stringify({
+          ...(questionText?.trim() ? { question: questionText.trim() } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notice(data?.message || "Could not run Admin AI Copilot", true);
+        return;
+      }
+      setAiData(data);
+    } catch {
+      notice("Network error running Admin AI Copilot", true);
+    } finally {
+      setAiBusy(false);
+    }
+  }
+
+  function jumpToPriority(targetTab: string, filterHint?: string) {
+    setTab(targetTab);
+    if (targetTab === "Support" && filterHint) setTicketFilter(filterHint);
+    if (
+      targetTab === "Compliance" &&
+      (filterHint === "Open" ||
+        filterHint === "critical" ||
+        filterHint === "warning" ||
+        filterHint === "All")
+    ) {
+      setCompFilter(filterHint);
+    }
+    if (
+      targetTab === "Applications" &&
+      (filterHint === "All" ||
+        filterHint === "Pending" ||
+        filterHint === "Approved" ||
+        filterHint === "Rejected")
+    ) {
+      setAppFilter(filterHint);
+    }
+    if (
+      targetTab === "Settlements" &&
+      (filterHint === "All" ||
+        filterHint === "Exceptions" ||
+        filterHint === "Captured" ||
+        filterHint === "Refund")
+    ) {
+      setLedgerFilter(filterHint);
+    }
+  }
+
   const visibleTickets = (
     ticketFilter === "All shop tickets"
       ? tickets
       : ticketFilter === "Admin -> Merchant"
         ? adminToMerchantTickets
         : escalatedTickets
-  ).filter((t) =>
-    ticketFilter === "Open"
-      ? t.status !== "Resolved"
-      : ticketFilter === "Disputed"
-        ? t.status === "Disputed"
-        : true,
-  );
+  ).filter((t) => {
+    const statusOk =
+      ticketFilter === "Open"
+        ? t.status !== "Resolved"
+        : ticketFilter === "Disputed"
+          ? t.status === "Disputed"
+          : true;
+    const q = ticketQuery.trim().toLowerCase();
+    const searchOk =
+      !q ||
+      [t.id, t.subject, t.storeName, t.storeId, t.customerPhone, t.orderId, t.disputeReason]
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    return statusOk && searchOk;
+  });
   const targetStoreForForm = merchantStoreId || stores[0]?.id || "";
+  const filteredApps = applications.filter((app) => {
+    if (appFilter !== "All" && app.status !== appFilter) return false;
+    const q = appQuery.trim().toLowerCase();
+    if (!q) return true;
+    return [app.shopName, app.ownerName, app.locality, app.postalCode, app.phone, app.storeCode]
+      .join(" ")
+      .toLowerCase()
+      .includes(q);
+  });
+  const filteredStores = stores.filter((st) => {
+    if (storeFilter !== "All" && st.status !== storeFilter) return false;
+    const q = storeQuery.trim().toLowerCase();
+    if (!q) return true;
+    return [st.name, st.code, st.locality, st.postalCode, st.address]
+      .join(" ")
+      .toLowerCase()
+      .includes(q);
+  });
+  const filteredCompliance = compliance.filter((c) => {
+    const statusOk =
+      compFilter === "Open"
+        ? c.status !== "Resolved"
+        : compFilter === "All"
+          ? true
+          : c.severity === compFilter;
+    if (!statusOk) return false;
+    const q = compQuery.trim().toLowerCase();
+    if (!q) return true;
+    return [c.title, c.detail, c.category, c.actorId, c.storeId, c.ip]
+      .join(" ")
+      .toLowerCase()
+      .includes(q);
+  });
+  const filteredLedger = ledger.filter((l) => {
+    const kindOk =
+      ledgerFilter === "All"
+        ? true
+        : ledgerFilter === "Exceptions"
+          ? l.status === "Failed" || l.status === "Pending"
+          : ledgerFilter === "Captured"
+            ? l.status === "Captured" || l.kind === "Capture"
+            : l.kind === "Refund" || l.status === "Refunded";
+    if (!kindOk) return false;
+    const q = ledgerQuery.trim().toLowerCase();
+    if (!q) return true;
+    return [l.orderId, l.storeId, l.kind, l.method, l.status, l.providerRef]
+      .join(" ")
+      .toLowerCase()
+      .includes(q);
+  });
+  const filteredAudits = audits.filter((a) => {
+    const q = auditQuery.trim().toLowerCase();
+    if (!q) return true;
+    return [a.actorRole, a.actorId, a.action, a.target, a.storeId, a.reason]
+      .join(" ")
+      .toLowerCase()
+      .includes(q);
+  });
+  const exceptionsCount =
+    s.statement?.exceptions.length ??
+    ledger.filter((l) => l.status === "Failed" || l.status === "Pending").length;
 
   return (
-    <main className="merchant">
-      <div className="row between wrap">
-        <Brand />
-        <div className="row wrap">
-          <InstallAppButton roleLabel="admin" className="outline" />
-          <a href="/shop/" {...portalLinkProps("/shop/")}>
-            Stores ↗
-          </a>
-          <a href="/shop/login" {...portalLinkProps("/shop/login")}>
-            Customer login ↗
-          </a>
-          <a href="/merchant/" {...portalLinkProps("/merchant")}>
-            Merchant portal ↗
-          </a>
-          <a href="/shop/apply" {...portalLinkProps("/shop/apply")}>
-            Partner apply ↗
-          </a>
-          {s.admin && (
-            <>
-              <button
-                type="button"
-                aria-label="Admin Notifications"
-                className="icon bell-btn"
-                title="Applications, tickets, disputes & compliance alerts"
-                onClick={() => setAlertsOpen(true)}
-              >
-                <Bell />
-                {(openCompliance.length > 0 ||
-                  openTicketsCount > 0 ||
-                  pendingApps > 0) && (
-                  <span className="unread" title="Pending admin alerts" />
-                )}
-              </button>
-              <AccountMenu
-              name={s.adminId || "vignesh"}
-              subtitle={`${s.adminRole || "SuperAdmin"} · Platform Operations`}
-              badge={s.adminRole || "SuperAdmin"}
-              accent="indigo"
-              items={[
-                {
-                  label: "Support & Disputes",
-                  detail: "Escalated tickets & merchant outreach",
-                  badge: openTicketsCount,
-                  icon: <LifeBuoy size={16} />,
-                  onClick: () => setTab("Support"),
-                },
-                {
-                  label: "Compliance, Alerts & 2FA",
-                  detail: "Security lockouts, Phone alerts & 2FA",
-                  badge: openCompliance.length,
-                  icon: <ShieldCheck size={16} />,
-                  onClick: () => setTab("Compliance"),
-                },
-                {
-                  label: "Audit Log & Storage",
-                  detail: "DB maintenance & activity trail",
-                  icon: <ScrollText size={16} />,
-                  onClick: () => setTab("Audit log"),
-                },
-              ]}
-              onLogout={() => act({ op: "logout" })}
-              onLogoutAll={() => act({ op: "logout_all" })}
-            />
-            </>
-          )}
+    <main className="merchant admin-portal">
+      <header className="merchant-topbar admin-topbar">
+        <div className="merchant-topbar-main">
+          <Brand />
+          <div className="merchant-topbar-right">
+            {s.admin && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Admin Notifications"
+                  className="icon bell-btn"
+                  title="Applications, tickets, disputes & compliance alerts"
+                  onClick={() => setAlertsOpen(true)}
+                >
+                  <Bell />
+                  {(openCompliance.length > 0 ||
+                    openTicketsCount > 0 ||
+                    pendingApps > 0) && (
+                    <span className="unread" title="Pending admin alerts" />
+                  )}
+                </button>
+                <AccountMenu
+                  name={s.adminId || "vignesh"}
+                  subtitle={`${s.adminRole || "SuperAdmin"} · Platform Operations`}
+                  badge={s.adminRole || "SuperAdmin"}
+                  accent="indigo"
+                  items={[
+                    {
+                      label: "AI Ops Control Brief",
+                      detail: "Health score, anomalies & Q&A copilot",
+                      icon: <Sparkles size={16} />,
+                      onClick: () => {
+                        setAiOpen(true);
+                        if (!aiData) void runAdminAi();
+                      },
+                    },
+                    {
+                      label: "Support & Disputes",
+                      detail: "Escalated tickets & merchant outreach",
+                      badge: openTicketsCount,
+                      icon: <LifeBuoy size={16} />,
+                      onClick: () => setTab("Support"),
+                    },
+                    {
+                      label: "Compliance, Alerts & 2FA",
+                      detail: "Security lockouts, Phone alerts & 2FA",
+                      badge: openCompliance.length,
+                      icon: <ShieldCheck size={16} />,
+                      onClick: () => setTab("Compliance"),
+                    },
+                    {
+                      label: "Audit Log & Storage",
+                      detail: "DB maintenance & activity trail",
+                      icon: <ScrollText size={16} />,
+                      onClick: () => setTab("Audit log"),
+                    },
+                    {
+                      label: "Merchant Portal ↗",
+                      detail: "Open store workspace",
+                      icon: <Store size={16} />,
+                      onClick: () =>
+                        window.open("/merchant/", "_blank", "noopener,noreferrer"),
+                    },
+                    {
+                      label: "Customer Storefront ↗",
+                      detail: "Browse customer shops",
+                      icon: <Users size={16} />,
+                      onClick: () =>
+                        window.open("/shop/", "_blank", "noopener,noreferrer"),
+                    },
+                  ]}
+                  onLogout={() => act({ op: "logout" })}
+                  onLogoutAll={() => act({ op: "logout_all" })}
+                />
+              </>
+            )}
+          </div>
         </div>
-      </div>
+        {!s.admin && (
+          <div className="merchant-topbar-links">
+            <InstallAppButton roleLabel="admin" className="outline topbar-pill" />
+            <a className="topbar-link" href="/shop/" {...portalLinkProps("/shop/")}>
+              Stores ↗
+            </a>
+            <a className="topbar-link" href="/shop/login" {...portalLinkProps("/shop/login")}>
+              Customer login ↗
+            </a>
+            <a className="topbar-link" href="/merchant/" {...portalLinkProps("/merchant")}>
+              Merchant portal ↗
+            </a>
+            <a className="topbar-link" href="/shop/apply" {...portalLinkProps("/shop/apply")}>
+              Partner apply ↗
+            </a>
+          </div>
+        )}
+      </header>
       {!s.admin ? (
         <div className="stack">
           <NotificationPromptBanner roleLabel="admin" />
@@ -330,13 +559,55 @@ export default function Admin() {
         </div>
       ) : (
         <>
-          <div className="stack">
-            <NotificationPromptBanner roleLabel="admin" />
-            <div>
-              <h1>NearbyKiranam · Platform Operations</h1>
-              <small>
-                Signed in as <b>{s.adminId || "vignesh"}</b> ({s.adminRole || "SuperAdmin"}) · Full access to merchants, admins &amp; disputes
-              </small>
+          <section className="merchant-hero-card admin-hero-card">
+            <div className="merchant-hero-top">
+              <div className="merchant-hero-id">
+                <span className="store-monogram" aria-hidden="true">
+                  NK
+                </span>
+                <div>
+                  <div className="row wrap" style={{ gap: 8 }}>
+                    <h1>Control Tower</h1>
+                    <span
+                      className={
+                        "hero-status-pill " +
+                        (criticalCompliance > 0 || disputedCount > 0 ? "paused" : "live")
+                      }
+                    >
+                      <span className="pulse-dot" />
+                      {criticalCompliance > 0 || disputedCount > 0
+                        ? "Attention"
+                        : "Operational"}
+                    </span>
+                  </div>
+                  <small>
+                    Platform Operations · @{s.adminId || "vignesh"} ({s.adminRole || "SuperAdmin"})
+                  </small>
+                </div>
+              </div>
+              <div className="merchant-hero-actions">
+                <button
+                  type="button"
+                  className="hero-pill-btn hero-ai-btn"
+                  onClick={() => {
+                    if (aiOpen && aiData) {
+                      setAiOpen(false);
+                    } else {
+                      void runAdminAi();
+                    }
+                  }}
+                >
+                  <Sparkles size={14} />
+                  <span>{aiBusy ? "Scanning..." : aiOpen ? "Hide AI Brief" : "AI Ops Copilot"}</span>
+                </button>
+                <a className="hero-pill-btn" href="/merchant/" {...portalLinkProps("/merchant")}>
+                  Merchant ↗
+                </a>
+                <a className="hero-pill-btn" href="/shop/" {...portalLinkProps("/shop/")}>
+                  Stores ↗
+                </a>
+                <InstallAppButton roleLabel="admin" compact className="hero-pill-btn" />
+              </div>
             </div>
             <div className="stat-strip stat-strip-5">
               <button
@@ -354,8 +625,8 @@ export default function Admin() {
                 <strong>{openCompliance.length}</strong>
                 <span>
                   {criticalCompliance > 0
-                    ? `Compliance (${criticalCompliance} critical)`
-                    : "Compliance alerts"}
+                    ? `Compliance (${criticalCompliance} crit)`
+                    : "Compliance"}
                 </span>
               </button>
               <button
@@ -369,8 +640,8 @@ export default function Admin() {
                 <strong>{openTicketsCount}</strong>
                 <span>
                   {disputedCount > 0
-                    ? `Disputes (${disputedCount}) & Escalations`
-                    : "Escalations & Admin review"}
+                    ? `Disputes (${disputedCount})`
+                    : "Support"}
                 </span>
               </button>
               <button
@@ -379,7 +650,7 @@ export default function Admin() {
                 onClick={() => setTab("Applications")}
               >
                 <strong>{pendingApps}</strong>
-                <span>Pending applications</span>
+                <span>Pending apps</span>
               </button>
               <button
                 type="button"
@@ -387,22 +658,180 @@ export default function Admin() {
                 onClick={() => setTab("Stores")}
               >
                 <strong>{stores.length}</strong>
-                <span>Partner stores</span>
+                <span>Stores</span>
               </button>
               <button
                 type="button"
                 className={
-                  "stat-tile" +
-                  ((s.statement?.exceptions.length || 0) > 0 ? " warn" : "")
+                  "stat-tile tile-wide-mobile" + (exceptionsCount > 0 ? " warn" : "")
                 }
                 onClick={() => setTab("Settlements")}
               >
-                <strong>{s.statement?.exceptions.length || 0}</strong>
-                <span>Payment exceptions</span>
+                <strong>{exceptionsCount}</strong>
+                <span>Pay exceptions</span>
               </button>
             </div>
-          </div>
-          <nav className="row tabs">
+          </section>
+          <NotificationPromptBanner roleLabel="admin" />
+
+          {aiOpen && (
+            <section className="card stack admin-ai-panel">
+              <div className="row between wrap">
+                <div className="row wrap" style={{ gap: 8 }}>
+                  <Bot size={18} className="ai-accent-icon" />
+                  <b>AI Platform Control Tower</b>
+                  {aiData && (
+                    <span
+                      className={
+                        "inv-badge " +
+                        (aiData.riskLevel === "Critical"
+                          ? "out"
+                          : aiData.riskLevel === "Attention"
+                            ? "low"
+                            : "ok")
+                      }
+                    >
+                      Health {aiData.healthScore}/100 · {aiData.riskLevel}
+                    </span>
+                  )}
+                </div>
+                <div className="row wrap" style={{ gap: 6 }}>
+                  <button
+                    type="button"
+                    className="outline blue-tint"
+                    disabled={aiBusy}
+                    onClick={() => void runAdminAi(aiQuestion)}
+                  >
+                    <Sparkles size={13} />
+                    <span>{aiBusy ? "Analyzing..." : "Refresh Brief"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="outline"
+                    onClick={() => setAiOpen(false)}
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+
+              <form
+                className="admin-ai-ask-row"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runAdminAi(aiQuestion);
+                }}
+              >
+                <input
+                  value={aiQuestion}
+                  maxLength={280}
+                  onChange={(e) => setAiQuestion(e.target.value)}
+                  placeholder="Ask AI Ops: disputes, lockouts, store health, payment failures..."
+                />
+                <button type="submit" className="primary" disabled={aiBusy}>
+                  {aiBusy ? "Thinking..." : "Ask AI"}
+                </button>
+              </form>
+
+              <div className="admin-ai-chips">
+                {[
+                  "Disputes & tickets",
+                  "Security & lockouts",
+                  "Payment exceptions",
+                  "Pending applications",
+                ].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className="pill-btn"
+                    onClick={() => {
+                      setAiQuestion(preset);
+                      void runAdminAi(preset);
+                    }}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+
+              {aiData ? (
+                <div className="stack">
+                  <div className="admin-ai-summary">
+                    <small className="ai-engine-tag">{aiData.engine}</small>
+                    <p style={{ margin: "4px 0 0" }}>{aiData.executiveSummary}</p>
+                    {aiData.answer && (
+                      <div className="admin-ai-answer">
+                        <b>AI Answer:</b> {aiData.answer}
+                      </div>
+                    )}
+                  </div>
+
+                  {aiData.priorities.length > 0 && (
+                    <div className="admin-ai-grid">
+                      {aiData.priorities.map((pri) => (
+                        <div
+                          key={pri.id}
+                          className={`admin-priority-card sev-${pri.severity}`}
+                        >
+                          <div className="row between wrap" style={{ gap: 6 }}>
+                            <b>{pri.title}</b>
+                            <span
+                              className={
+                                "inv-badge " +
+                                (pri.severity === "critical"
+                                  ? "out"
+                                  : pri.severity === "warning"
+                                    ? "low"
+                                    : "blue-tint")
+                              }
+                            >
+                              {pri.severity}
+                            </span>
+                          </div>
+                          <small>{pri.detail}</small>
+                          <button
+                            type="button"
+                            className="outline blue-tint"
+                            onClick={() => jumpToPriority(pri.targetTab, pri.filterHint)}
+                          >
+                            {pri.actionLabel} →
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {aiData.anomalies.length > 0 && (
+                    <div className="stack">
+                      <b className="row" style={{ gap: 6, fontSize: 13 }}>
+                        <AlertTriangle size={15} />
+                        <span>Detected Anomalies &amp; Security Checks ({aiData.anomalies.length})</span>
+                      </b>
+                      <div className="admin-anomaly-list">
+                        {aiData.anomalies.map((an) => (
+                          <div key={an.id} className="admin-anomaly-row">
+                            <div className="row between wrap" style={{ gap: 6 }}>
+                              <span className="inv-badge warning">{an.kind}</span>
+                              {an.storeCode && <span className="pill">{an.storeCode}</span>}
+                            </div>
+                            <small>
+                              <b>{an.detail}</b> — {an.recommendation}
+                            </small>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <small>
+                  Tap <b>Refresh Brief</b> or ask a question above to analyze stores, disputes, lockouts, and ledger exceptions.
+                </small>
+              )}
+            </section>
+          )}
+
+          <nav className="row tabs merchant-tabs admin-tabs">
             {[
               "Applications",
               "Stores",
@@ -473,67 +902,189 @@ export default function Admin() {
           </nav>
 
           {tab === "Applications" && (
-            <div className="board">
-              {applications.map((app) => (
-                <div key={app.id} className="card stack">
-                  <div className="row between">
-                    <b>{app.shopName}</b>
-                    <span className="pill">{app.status}</span>
-                  </div>
-                  <small>
-                    Owner: {app.ownerName} · {app.phone}
-                  </small>
-                  <span>
-                    {app.address} · {app.locality} ({app.postalCode})
-                  </span>
-                  <small>
-                    Hours {app.openHour}:00–{app.closeHour}:00 · Capacity{" "}
-                    {app.capacity}/15m · UPI {app.settlementUpi || "—"}
-                  </small>
-                  {app.storeCode && (
-                    <b>
-                      Issued Store ID: {app.storeCode} (
-                      <a href={"/shop/store/" + app.storeCode} {...portalLinkProps("/shop/")}>
-                        /shop/store/{app.storeCode}
-                      </a>
+            <div className="stack">
+              <div className="admin-filter-bar">
+                <div className="admin-search-wrap">
+                  <Search size={15} />
+                  <input
+                    value={appQuery}
+                    onChange={(e) => setAppQuery(e.target.value)}
+                    placeholder="Search shop, owner, locality, PIN, phone..."
+                  />
+                </div>
+                <div className="admin-pill-row">
+                  {(["All", "Pending", "Approved", "Rejected"] as const).map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      className={"pill-btn" + (appFilter === f ? " active" : "")}
+                      onClick={() => setAppFilter(f)}
+                    >
+                      {f} (
+                      {f === "All"
+                        ? applications.length
+                        : applications.filter((a) => a.status === f).length}
                       )
-                    </b>
-                  )}
-                  {app.status === "Pending" && (
-                    <div className="row">
-                      <button
-                        className="primary"
-                        onClick={() =>
-                          act({ op: "approve_application", id: app.id })
-                        }
-                      >
-                        Approve &amp; issue store ID
-                      </button>
-                      <button
-                        className="outline"
-                        onClick={() =>
-                          act({
-                            op: "reject_application",
-                            id: app.id,
-                            reason: "Incomplete verification",
-                          })
-                        }
-                      >
-                        Reject
-                      </button>
-                    </div>
+                    </button>
+                  ))}
+                  {pendingApps > 0 && (
+                    <button
+                      type="button"
+                      className="outline blue-tint"
+                      disabled={aiBusy}
+                      onClick={() => void runAdminAi("Pending applications", false)}
+                    >
+                      <Sparkles size={13} />
+                      <span>{aiBusy ? "Vetting..." : "AI Vet Pending"}</span>
+                    </button>
                   )}
                 </div>
-              ))}
-              {!applications.length && (
-                <aside>No partner applications yet.</aside>
-              )}
+              </div>
+              <div className="board">
+                {filteredApps.map((app) => {
+                  const vet = aiData?.pendingVetting?.find((v) => v.appId === app.id);
+                  return (
+                    <div key={app.id} className="card stack">
+                      <div className="row between wrap">
+                        <b>{app.shopName}</b>
+                        <span
+                          className={
+                            "inv-badge " +
+                            (app.status === "Approved"
+                              ? "ok"
+                              : app.status === "Rejected"
+                                ? "out"
+                                : "low")
+                          }
+                        >
+                          {app.status}
+                        </span>
+                      </div>
+                      <small>
+                        Owner: {app.ownerName} · {app.phone}
+                      </small>
+                      <span>
+                        {app.address} · {app.locality} ({app.postalCode})
+                      </span>
+                      <small>
+                        Hours {app.openHour}:00–{app.closeHour}:00 · Capacity{" "}
+                        {app.capacity}/15m · UPI {app.settlementUpi || "—"}
+                      </small>
+                      {vet && (
+                        <div className="admin-vet-box stack">
+                          <div className="row between wrap" style={{ gap: 6 }}>
+                            <b style={{ fontSize: 12.5 }}>
+                              AI KYC Score: {vet.score}%
+                            </b>
+                            <span
+                              className={
+                                "inv-badge " +
+                                (vet.recommendation === "Approve"
+                                  ? "ok"
+                                  : vet.recommendation === "Caution"
+                                    ? "out"
+                                    : "low")
+                              }
+                            >
+                              {vet.recommendation}
+                            </span>
+                          </div>
+                          <div className="admin-vet-checks">
+                            {vet.checks.map((ch) => (
+                              <small key={ch.label} className={ch.ok ? "vet-ok" : "vet-warn"}>
+                                {ch.ok ? "✓" : "!"} {ch.label}: {ch.note}
+                              </small>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {app.storeCode && (
+                        <b>
+                          Issued Store ID: {app.storeCode} (
+                          <a href={"/shop/store/" + app.storeCode} {...portalLinkProps("/shop/")}>
+                            /shop/store/{app.storeCode}
+                          </a>
+                          )
+                        </b>
+                      )}
+                      {app.status === "Pending" && (
+                        <div className="stack">
+                          <input
+                            maxLength={120}
+                            placeholder="Optional verification / rejection reason..."
+                            value={rejectReasons[app.id] || ""}
+                            onChange={(e) =>
+                              setRejectReasons((prev) => ({
+                                ...prev,
+                                [app.id]: e.target.value,
+                              }))
+                            }
+                          />
+                          <div className="merchant-card-actions-pair">
+                            <button
+                              className="primary"
+                              onClick={() =>
+                                act({ op: "approve_application", id: app.id })
+                              }
+                            >
+                              Approve &amp; issue ID
+                            </button>
+                            <button
+                              className="outline"
+                              onClick={() =>
+                                act({
+                                  op: "reject_application",
+                                  id: app.id,
+                                  reason:
+                                    rejectReasons[app.id]?.trim() ||
+                                    "Incomplete verification",
+                                })
+                              }
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                {!filteredApps.length && (
+                  <aside>No partner applications match this view.</aside>
+                )}
+              </div>
             </div>
           )}
 
           {tab === "Stores" && (
             <div className="stack">
-              <label>
+              <div className="admin-filter-bar">
+                <div className="admin-search-wrap">
+                  <Search size={15} />
+                  <input
+                    value={storeQuery}
+                    onChange={(e) => setStoreQuery(e.target.value)}
+                    placeholder="Search store name, code (PK1001), locality, PIN..."
+                  />
+                </div>
+                <div className="admin-pill-row">
+                  {(["All", "Approved", "Suspended"] as const).map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      className={"pill-btn" + (storeFilter === f ? " active" : "")}
+                      onClick={() => setStoreFilter(f)}
+                    >
+                      {f} (
+                      {f === "All"
+                        ? stores.length
+                        : stores.filter((st) => st.status === f).length}
+                      )
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <label className="admin-audit-reason-field">
                 Audit reason for inspection / status changes
                 <input
                   value={reason}
@@ -542,19 +1093,31 @@ export default function Admin() {
                 />
               </label>
               <div className="board">
-                {stores.map((st) => (
+                {filteredStores.map((st) => (
                   <div key={st.id} className="card stack">
-                    <div className="row between">
-                      <div>
+                    <div className="row between wrap">
+                      <div className="row wrap" style={{ gap: 6 }}>
                         <b>{st.name}</b>{" "}
                         <span className="pill">{st.code}</span>
                       </div>
-                      <span className="pill">{st.status}</span>
+                      <div className="row wrap" style={{ gap: 6 }}>
+                        <span
+                          className={
+                            "inv-badge " +
+                            (st.status === "Suspended" ? "out" : "ok")
+                          }
+                        >
+                          {st.status}
+                        </span>
+                        {st.paused && <span className="inv-badge low">Paused</span>}
+                      </div>
                     </div>
                     <small>
-                      {st.locality} · {st.postalCode} · {st.address}
+                      {st.locality} · {st.postalCode} · {st.open}:00–{st.close}:00
+                      {st.settlementUpi ? ` · UPI ${st.settlementUpi}` : ""}
                     </small>
-                    <div className="row wrap">
+                    <small>{st.address}</small>
+                    <div className="admin-store-actions">
                       <button
                         type="button"
                         className="primary"
@@ -573,9 +1136,10 @@ export default function Admin() {
                           )
                         }
                       >
-                        Open Merchant Portal ↗
+                        Merchant Portal ↗
                       </button>
                       <button
+                        type="button"
                         className="outline"
                         onClick={() =>
                           act(
@@ -588,9 +1152,10 @@ export default function Admin() {
                           )
                         }
                       >
-                        Audited inspect
+                        Inspect
                       </button>
                       <button
+                        type="button"
                         className={
                           st.status === "Suspended" ? "primary" : "outline"
                         }
@@ -608,45 +1173,63 @@ export default function Admin() {
                       >
                         {st.status === "Suspended" ? "Reactivate" : "Suspend"}
                       </button>
+                      <button
+                        type="button"
+                        className="outline blue-tint"
+                        onClick={() =>
+                          setShowStorePw((prev) => ({
+                            ...prev,
+                            [st.id]: !prev[st.id],
+                          }))
+                        }
+                      >
+                        {showStorePw[st.id] ? "Hide PW" : "Reset PW"}
+                      </button>
                     </div>
-                    <form
-                      className="stack"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const pw = (storePwEdit[st.id] || "").trim();
-                        if (!pw) return;
-                        act(
-                          {
-                            op: "set_merchant_password",
-                            storeId: st.id,
-                            password: pw,
-                          },
-                          () => {
-                            setStorePwEdit((p) => ({ ...p, [st.id]: "" }));
-                            notice(`Updated merchant password for ${st.name}`);
-                          },
-                        );
-                      }}
-                    >
-                      <div className="row wrap">
-                        <input
-                          type="password"
-                          minLength={8}
-                          maxLength={60}
-                          placeholder={`New strong ${st.name} password (8+ chars, A-Z, 0-9, !@#)`}
-                          value={storePwEdit[st.id] || ""}
-                          onChange={(e) =>
-                            setStorePwEdit((p) => ({ ...p, [st.id]: e.target.value }))
-                          }
-                        />
-                        <button type="submit" className="outline blue-tint">
-                          Set store password
-                        </button>
-                      </div>
-                      <PasswordStrength password={storePwEdit[st.id] || ""} />
-                    </form>
+                    {showStorePw[st.id] && (
+                      <form
+                        className="stack admin-pw-drawer"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const pw = (storePwEdit[st.id] || "").trim();
+                          if (!pw) return;
+                          act(
+                            {
+                              op: "set_merchant_password",
+                              storeId: st.id,
+                              password: pw,
+                            },
+                            () => {
+                              setStorePwEdit((p) => ({ ...p, [st.id]: "" }));
+                              setShowStorePw((p) => ({ ...p, [st.id]: false }));
+                              notice(`Updated merchant password for ${st.name}`);
+                            },
+                          );
+                        }}
+                      >
+                        <div className="row wrap">
+                          <input
+                            type="password"
+                            minLength={8}
+                            maxLength={60}
+                            placeholder={`Strong ${st.name} password (8+ chars, A-Z, 0-9, !@#)`}
+                            value={storePwEdit[st.id] || ""}
+                            onChange={(e) =>
+                              setStorePwEdit((p) => ({ ...p, [st.id]: e.target.value }))
+                            }
+                          />
+                          <button type="submit" className="outline blue-tint">
+                            Set password
+                          </button>
+                        </div>
+                        <PasswordStrength password={storePwEdit[st.id] || ""} />
+                      </form>
+                    )}
                   </div>
                 ))}
+                {!filteredStores.length && (
+                  <aside>No stores match your filter.</aside>
+                )}
               </div>
               {inspected && (
                 <Pop
@@ -693,28 +1276,38 @@ export default function Admin() {
                 &ldquo;Send issue to Merchant&rdquo; below whenever you want to
                 message a store separately.
               </small>
-              <div className="row tabs">
-                {[
-                  "Escalated",
-                  "Open",
-                  "Disputed",
-                  "Admin -> Merchant",
-                  "All shop tickets",
-                ].map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    className={ticketFilter === f ? "outline" : ""}
-                    onClick={() => setTicketFilter(f)}
-                  >
-                    {f === "Disputed" && disputedCount
-                      ? `Disputed (${disputedCount})`
-                      : f === "Admin -> Merchant" &&
-                          adminToMerchantTickets.length
-                        ? `Admin -> Merchant (${adminToMerchantTickets.length})`
-                        : f}
-                  </button>
-                ))}
+              <div className="admin-filter-bar">
+                <div className="admin-search-wrap">
+                  <Search size={15} />
+                  <input
+                    value={ticketQuery}
+                    onChange={(e) => setTicketQuery(e.target.value)}
+                    placeholder="Search ticket ID, store, phone, order, subject..."
+                  />
+                </div>
+                <div className="admin-pill-row">
+                  {[
+                    "Escalated",
+                    "Open",
+                    "Disputed",
+                    "Admin -> Merchant",
+                    "All shop tickets",
+                  ].map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      className={"pill-btn" + (ticketFilter === f ? " active" : "")}
+                      onClick={() => setTicketFilter(f)}
+                    >
+                      {f === "Disputed" && disputedCount
+                        ? `Disputed (${disputedCount})`
+                        : f === "Admin -> Merchant" &&
+                            adminToMerchantTickets.length
+                          ? `Admin -> Merchant (${adminToMerchantTickets.length})`
+                          : f}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div className="board">
                 {visibleTickets.map((t) => {
@@ -919,6 +1512,13 @@ export default function Admin() {
                                     ...prev,
                                     [t.id]: data.draftReply,
                                   }));
+                                  setTriageMeta((prev) => ({
+                                    ...prev,
+                                    [t.id]: {
+                                      engine: data.engine || "AI Triage",
+                                      suggestedAction: data.suggestedAction || "reply",
+                                    },
+                                  }));
                                   notice(`Drafted by ${data.engine}`);
                                 }
                               } finally {
@@ -997,6 +1597,15 @@ export default function Admin() {
                           </button>
                         )}
                       </div>
+                      {triageMeta[t.id] && (
+                        <small className="admin-triage-hint">
+                          <CheckCircle2 size={13} />
+                          <span>
+                            {triageMeta[t.id].engine} · Recommended next step:{" "}
+                            <b>{triageMeta[t.id].suggestedAction.replace("_", " ")}</b>
+                          </span>
+                        </small>
+                      )}
                     </div>
                   );
                 })}
@@ -1083,49 +1692,59 @@ export default function Admin() {
 
           {tab === "Compliance" && (
             <div className="stack">
-              <div className="row between wrap">
-                <div className="row wrap">
-                  {(["Open", "critical", "warning", "All"] as const).map((f) => (
-                    <button
-                      key={f}
-                      type="button"
-                      className={compFilter === f ? "primary" : "outline"}
-                      onClick={() => setCompFilter(f)}
-                    >
-                      {f === "Open"
-                        ? `Open (${openCompliance.length})`
-                        : f === "critical"
-                          ? `Critical (${compliance.filter((c) => c.severity === "critical").length})`
-                          : f === "warning"
-                            ? `Warning (${compliance.filter((c) => c.severity === "warning").length})`
-                            : `All (${compliance.length})`}
-                    </button>
-                  ))}
+              <div className="admin-filter-bar">
+                <div className="admin-search-wrap">
+                  <Search size={15} />
+                  <input
+                    value={compQuery}
+                    onChange={(e) => setCompQuery(e.target.value)}
+                    placeholder="Search alert title, actor, IP, store, category..."
+                  />
                 </div>
-                <button
-                  type="button"
-                  className="outline blue-tint"
-                  onClick={() => {
-                    const csv = [
-                      "id,severity,category,status,actor_role,actor_id,store_id,ip,title,detail,created_iso",
-                      ...compliance.map(
-                        (c) =>
-                          `"${c.id}","${c.severity}","${c.category}","${c.status}","${c.actorRole}","${c.actorId}","${c.storeId}","${c.ip}","${c.title.replace(/"/g, '""')}","${c.detail.replace(/"/g, '""')}","${new Date(c.createdAt).toISOString()}"`,
-                      ),
-                    ].join("\n");
-                    const blob = new Blob([csv], {
-                      type: "text/csv;charset=utf-8",
-                    });
-                    const url = URL.createObjectURL(blob);
-                    const link = document.createElement("a");
-                    link.href = url;
-                    link.download = `neki-compliance-${new Date().toISOString().slice(0, 10)}.csv`;
-                    link.click();
-                    URL.revokeObjectURL(url);
-                  }}
-                >
-                  Export Compliance CSV ↗
-                </button>
+                <div className="row between wrap" style={{ gap: 8 }}>
+                  <div className="admin-pill-row">
+                    {(["Open", "critical", "warning", "All"] as const).map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        className={"pill-btn" + (compFilter === f ? " active" : "")}
+                        onClick={() => setCompFilter(f)}
+                      >
+                        {f === "Open"
+                          ? `Open (${openCompliance.length})`
+                          : f === "critical"
+                            ? `Critical (${compliance.filter((c) => c.severity === "critical").length})`
+                            : f === "warning"
+                              ? `Warning (${compliance.filter((c) => c.severity === "warning").length})`
+                              : `All (${compliance.length})`}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="outline blue-tint"
+                    onClick={() => {
+                      const csv = [
+                        "id,severity,category,status,actor_role,actor_id,store_id,ip,title,detail,created_iso",
+                        ...compliance.map(
+                          (c) =>
+                            `"${c.id}","${c.severity}","${c.category}","${c.status}","${c.actorRole}","${c.actorId}","${c.storeId}","${c.ip}","${c.title.replace(/"/g, '""')}","${c.detail.replace(/"/g, '""')}","${new Date(c.createdAt).toISOString()}"`,
+                        ),
+                      ].join("\n");
+                      const blob = new Blob([csv], {
+                        type: "text/csv;charset=utf-8",
+                      });
+                      const url = URL.createObjectURL(blob);
+                      const link = document.createElement("a");
+                      link.href = url;
+                      link.download = `neki-compliance-${new Date().toISOString().slice(0, 10)}.csv`;
+                      link.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                  >
+                    Export CSV ↗
+                  </button>
+                </div>
               </div>
 
               {lockouts.length > 0 && (
@@ -1158,103 +1777,92 @@ export default function Admin() {
               )}
 
               <div className="board">
-                {compliance
-                  .filter((c) =>
-                    compFilter === "Open"
-                      ? c.status !== "Resolved"
-                      : compFilter === "All"
-                        ? true
-                        : c.severity === compFilter,
-                  )
-                  .map((c) => (
-                    <div
-                      key={c.id}
-                      className={`card stack compliance-card sev-${c.severity}`}
-                    >
-                      <div className="row between wrap">
-                        <div className="row wrap">
-                          <span className={`inv-badge ${c.severity}`}>
-                            {c.severity.toUpperCase()}
-                          </span>
-                          <span className="pill">{c.category}</span>
-                          <b>{c.title}</b>
-                        </div>
-                        <span className="pill">{c.status}</span>
+                {filteredCompliance.map((c) => (
+                  <div
+                    key={c.id}
+                    className={`card stack compliance-card sev-${c.severity}`}
+                  >
+                    <div className="row between wrap">
+                      <div className="row wrap">
+                        <span className={`inv-badge ${c.severity}`}>
+                          {c.severity.toUpperCase()}
+                        </span>
+                        <span className="pill">{c.category}</span>
+                        <b>{c.title}</b>
                       </div>
-                      <span>{c.detail}</span>
+                      <span className="pill">{c.status}</span>
+                    </div>
+                    <span>{c.detail}</span>
+                    <small className="admin-ai-advice">
+                      AI guidance: {complianceAdvice(c.category)}
+                    </small>
+                    <small>
+                      {time(c.createdAt)} · {c.actorRole} ({c.actorId}) · Store:{" "}
+                      {c.storeId}
+                      {c.ip ? ` · IP: ${c.ip}` : ""}
+                    </small>
+                    {c.resolutionNote && (
                       <small>
-                        {time(c.createdAt)} · {c.actorRole} ({c.actorId}) · Store:{" "}
-                        {c.storeId}
-                        {c.ip ? ` · IP: ${c.ip}` : ""}
+                        <b>Resolution ({c.resolvedBy}):</b> {c.resolutionNote}
                       </small>
-                      {c.resolutionNote && (
-                        <small>
-                          <b>Resolution ({c.resolvedBy}):</b> {c.resolutionNote}
-                        </small>
-                      )}
-                      {c.status !== "Resolved" && (
-                        <div className="stack">
-                          <input
-                            maxLength={200}
-                            placeholder="Optional compliance review note..."
-                            value={compNotes[c.id] || ""}
-                            onChange={(e) =>
-                              setCompNotes((prev) => ({
-                                ...prev,
-                                [c.id]: e.target.value,
-                              }))
-                            }
-                          />
-                          <div className="row wrap">
-                            {c.status === "Open" && (
-                              <button
-                                type="button"
-                                className="outline blue-tint"
-                                onClick={() =>
-                                  act({
-                                    op: "resolve_compliance",
-                                    id: c.id,
-                                    status: "Acknowledged",
-                                    note: compNotes[c.id] || "",
-                                  })
-                                }
-                              >
-                                Acknowledge
-                              </button>
-                            )}
+                    )}
+                    {c.status !== "Resolved" && (
+                      <div className="stack">
+                        <input
+                          maxLength={200}
+                          placeholder="Optional compliance review note..."
+                          value={compNotes[c.id] || ""}
+                          onChange={(e) =>
+                            setCompNotes((prev) => ({
+                              ...prev,
+                              [c.id]: e.target.value,
+                            }))
+                          }
+                        />
+                        <div className="row wrap">
+                          {c.status === "Open" && (
                             <button
                               type="button"
-                              className="primary"
+                              className="outline blue-tint"
                               onClick={() =>
-                                act(
-                                  {
-                                    op: "resolve_compliance",
-                                    id: c.id,
-                                    status: "Resolved",
-                                    note: compNotes[c.id] || "Reviewed by Admin",
-                                  },
-                                  () =>
-                                    setCompNotes((prev) => ({
-                                      ...prev,
-                                      [c.id]: "",
-                                    })),
-                                )
+                                act({
+                                  op: "resolve_compliance",
+                                  id: c.id,
+                                  status: "Acknowledged",
+                                  note: compNotes[c.id] || "",
+                                })
                               }
                             >
-                              Resolve alert
+                              Acknowledge
                             </button>
-                          </div>
+                          )}
+                          <button
+                            type="button"
+                            className="primary"
+                            onClick={() =>
+                              act(
+                                {
+                                  op: "resolve_compliance",
+                                  id: c.id,
+                                  status: "Resolved",
+                                  note: compNotes[c.id] || "Reviewed by Admin",
+                                },
+                                () =>
+                                  setCompNotes((prev) => ({
+                                    ...prev,
+                                    [c.id]: "",
+                                  })),
+                              )
+                            }
+                          >
+                            Resolve alert
+                          </button>
                         </div>
-                      )}
-                    </div>
-                  ))}
-                {!compliance.filter((c) =>
-                  compFilter === "Open"
-                    ? c.status !== "Resolved"
-                    : compFilter === "All"
-                      ? true
-                      : c.severity === compFilter,
-                ).length && (
+                      </div>
+                    )}
+                  </div>
+                ))}
+                {!filteredCompliance.length && (
                   <aside>No compliance alerts in this view — all clear.</aside>
                 )}
               </div>
@@ -1536,34 +2144,107 @@ export default function Admin() {
           )}
 
           {tab === "Settlements" && (
-            <div className="card stack">
-              <h2>Platform settlement ledger</h2>
+            <div className="stack">
               {s.statement && (
-                <>
-                  <span>Captures: {money(s.statement.captures)}</span>
-                  <span>Counter receipts: {money(s.statement.counter)}</span>
-                  <span>Refunds: {money(s.statement.refunds)}</span>
-                  <strong>
-                    Net volume: {money(s.statement.netSettlement)}
-                  </strong>
-                </>
+                <div className="stat-strip stat-strip-4 admin-settle-kpis">
+                  <div className="stat-tile tile-blue">
+                    <strong>{money(s.statement.captures)}</strong>
+                    <span>Captures</span>
+                  </div>
+                  <div className="stat-tile">
+                    <strong>{money(s.statement.counter)}</strong>
+                    <span>Counter receipts</span>
+                  </div>
+                  <div className="stat-tile">
+                    <strong>{money(s.statement.refunds)}</strong>
+                    <span>Refunds</span>
+                  </div>
+                  <div className="stat-tile tile-indigo">
+                    <strong>{money(s.statement.netSettlement)}</strong>
+                    <span>Net volume</span>
+                  </div>
+                </div>
               )}
-              {ledger.slice(0, 25).map((l) => (
-                <div key={l.id} className="row between">
-                  <small>
-                    {time(l.createdAt)} · {l.storeId} · {l.orderId} · {l.kind} ·{" "}
-                    {money(l.amount)} · {l.status}
-                  </small>
-                  {(l.status === "Failed" || l.status === "Pending") && (
-                    <button
-                      className="outline"
-                      onClick={() => act({ op: "reconcile_ledger", id: l.id })}
-                    >
-                      Reconcile
-                    </button>
+
+              <div className="admin-filter-bar">
+                <div className="admin-search-wrap">
+                  <Search size={15} />
+                  <input
+                    value={ledgerQuery}
+                    onChange={(e) => setLedgerQuery(e.target.value)}
+                    placeholder="Search order ID, store ID, method, UTR..."
+                  />
+                </div>
+                <div className="row between wrap" style={{ gap: 8 }}>
+                  <div className="admin-pill-row">
+                    {(["All", "Exceptions", "Captured", "Refund"] as const).map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        className={"pill-btn" + (ledgerFilter === f ? " active" : "")}
+                        onClick={() => setLedgerFilter(f)}
+                      >
+                        {f === "Exceptions" ? `Exceptions (${exceptionsCount})` : f}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="outline blue-tint"
+                    disabled={aiBusy}
+                    onClick={() => void runAdminAi("Payment exceptions")}
+                  >
+                    <Sparkles size={13} />
+                    <span>AI Ledger Check</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="card stack">
+                <h2>Platform settlement ledger</h2>
+                <div className="admin-ledger-list">
+                  {filteredLedger.slice(0, 40).map((l) => (
+                    <div key={l.id} className="admin-ledger-row">
+                      <div className="stack" style={{ gap: 3 }}>
+                        <div className="row wrap" style={{ gap: 6 }}>
+                          <b>{l.orderId}</b>
+                          <span className="pill">{l.storeId}</span>
+                          <span
+                            className={
+                              "inv-badge " +
+                              (l.status === "Failed"
+                                ? "out"
+                                : l.status === "Pending"
+                                  ? "low"
+                                  : l.status === "Captured"
+                                    ? "ok"
+                                    : "blue-tint")
+                            }
+                          >
+                            {l.kind} · {l.status}
+                          </span>
+                        </div>
+                        <small>
+                          {time(l.createdAt)} · {l.method} · <b>{money(l.amount)}</b>
+                          {l.providerRef ? ` · Ref ${l.providerRef}` : ""}
+                        </small>
+                      </div>
+                      {(l.status === "Failed" || l.status === "Pending") && (
+                        <button
+                          type="button"
+                          className="outline"
+                          onClick={() => act({ op: "reconcile_ledger", id: l.id })}
+                        >
+                          Reconcile
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  {!filteredLedger.length && (
+                    <aside>No ledger entries match this filter.</aside>
                   )}
                 </div>
-              ))}
+              </div>
             </div>
           )}
 
@@ -1609,15 +2290,32 @@ export default function Admin() {
                   </small>
                 )}
               </div>
+              <div className="admin-search-wrap">
+                <Search size={15} />
+                <input
+                  value={auditQuery}
+                  onChange={(e) => setAuditQuery(e.target.value)}
+                  placeholder="Filter audit trail by actor, action, store, or reason..."
+                />
+              </div>
               <div className="card stack">
-                <h2>Audit trail</h2>
-                {audits.map((a) => (
-                  <small key={a.id}>
-                    {time(a.createdAt)} · {a.actorRole} ({a.actorId}) ·{" "}
-                    <b>{a.action}</b> on {a.target} ({a.storeId}) — {a.reason}
-                  </small>
-                ))}
-                {!audits.length && <aside>No audit events recorded yet.</aside>}
+                <h2>Audit trail ({filteredAudits.length})</h2>
+                <div className="admin-ledger-list">
+                  {filteredAudits.map((a) => (
+                    <div key={a.id} className="admin-audit-row">
+                      <div className="row between wrap" style={{ gap: 6 }}>
+                        <b>
+                          {a.action} · {a.target}
+                        </b>
+                        <span className="pill">{a.storeId}</span>
+                      </div>
+                      <small>
+                        {time(a.createdAt)} · {a.actorRole} ({a.actorId}) — {a.reason}
+                      </small>
+                    </div>
+                  ))}
+                </div>
+                {!filteredAudits.length && <aside>No audit events match your search.</aside>}
               </div>
             </div>
           )}

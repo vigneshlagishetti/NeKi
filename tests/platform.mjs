@@ -482,10 +482,40 @@ test("Browser shopper denying GPS switches stores while keeping independent cart
     await page.locator(".login-portal-card").getByRole("button", { name: /Forgot password/i }).click();
     await page.locator(".login-portal-card").getByRole("heading", { name: /Reset Password & PIN/i }).waitFor();
 
-    // Navigate from /admin to /apply via Partner apply link
+    // Navigate from /admin to /apply via Partner apply link + verify Admin Control Tower desktop & mobile
     await page.goto(url + "/admin");
+    await page.setViewportSize({ width: 375, height: 667 });
+    const adminSignedOutOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    );
+    assert.equal(adminSignedOutOverflow, false);
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.getByRole("link", { name: /Partner apply/ }).click();
     await page.getByRole("heading", { name: "Partner with NearbyKiranam" }).waitFor();
+
+    await page.goto(url + "/admin");
+    await page.getByLabel("Password").fill("test-admin");
+    await page.getByRole("button", { name: "Open platform admin" }).click();
+    await page.locator(".admin-hero-card").getByRole("heading", { name: "Control Tower" }).waitFor();
+    await page.getByRole("button", { name: /AI Ops Copilot/i }).click();
+    await page.locator(".admin-ai-panel").getByText(/Health /i).first().waitFor();
+    await page.locator(".admin-ai-ask-row input").fill("Payment exceptions");
+    await page.getByRole("button", { name: "Ask AI" }).click();
+    await page.locator(".admin-ai-answer").waitFor();
+    await page.getByRole("button", { name: /^Stores$/i }).click();
+    await page.getByPlaceholder(/Search store name/i).fill("Green Valley");
+    await page.getByText("Green Valley Mart").waitFor();
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.getByRole("button", { name: /^Settlements$/i }).click();
+    await page.getByRole("heading", { name: "Platform settlement ledger" }).waitFor();
+    const adminMobileOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    );
+    assert.equal(adminMobileOverflow, false);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.getByRole("button", { name: "Account" }).click();
+    await page.getByRole("menu").getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.getByRole("button", { name: "Open platform admin" }).waitFor();
 
     // Test packet photo OCR scan -> inventory addition (Vim soap ₹5 and Aashirvaad atta)
     await page.goto(url + "/merchant");

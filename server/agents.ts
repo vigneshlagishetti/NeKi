@@ -1,22 +1,28 @@
 import { GoogleGenAI } from "@google/genai";
 import {
+  ActiveLockout,
   amount,
   applyPriceRounding,
+  AuditEntry,
   autoEnrichProductAliases,
+  ComplianceAlert,
   computeBatchWac,
   computeDynamicPrice,
   cost,
   formatPricingRule,
   grossMarginPercent,
   InventoryBatch,
+  LedgerEntry,
   loose,
   money,
   Order,
+  PartnerApplication,
   priceMarkupPercent,
   PricingRule,
   Product,
   productTeluguLabel,
   scoreProductSearch,
+  StoreSummary,
   SupportTicket,
 } from "../src/model";
 import { str } from "./shop";
@@ -2081,5 +2087,414 @@ export async function runCustomerReorderAgent(params: {
     summary,
     usualItems,
     dealsBelowMrp,
+  };
+}
+
+export type AdminPriorityAction = {
+  id: string;
+  severity: "critical" | "warning" | "info";
+  title: string;
+  detail: string;
+  targetTab:
+    | "Applications"
+    | "Stores"
+    | "Support"
+    | "Compliance"
+    | "Admins"
+    | "Settlements"
+    | "Audit log";
+  filterHint?: string;
+  actionLabel: string;
+};
+
+export type AdminAnomalyItem = {
+  id: string;
+  kind: string;
+  storeCode?: string;
+  detail: string;
+  recommendation: string;
+};
+
+export type AdminApplicationVet = {
+  appId: string;
+  shopName: string;
+  score: number;
+  recommendation: "Approve" | "Verify Details" | "Caution";
+  checks: { label: string; ok: boolean; note: string }[];
+};
+
+export type AdminOpsAgentResult = {
+  engine: string;
+  healthScore: number;
+  riskLevel: "Healthy" | "Attention" | "Critical";
+  executiveSummary: string;
+  answer?: string;
+  priorities: AdminPriorityAction[];
+  anomalies: AdminAnomalyItem[];
+  pendingVetting: AdminApplicationVet[];
+};
+
+/**
+ * Analyzes multi-store platform operations: disputes, compliance, lockouts, ledger exceptions, and partner vetting.
+ */
+export async function runAdminOpsAgent(params: {
+  question?: string;
+  stores: StoreSummary[];
+  applications: PartnerApplication[];
+  tickets: SupportTicket[];
+  compliance: ComplianceAlert[];
+  lockouts: ActiveLockout[];
+  ledger: LedgerEntry[];
+  audits: AuditEntry[];
+  admins: { username: string; name: string; role: string; active: boolean; hasTotp?: boolean }[];
+}): Promise<AdminOpsAgentResult> {
+  const openCompliance = params.compliance.filter((c) => c.status !== "Resolved");
+  const criticalCompliance = openCompliance.filter((c) => c.severity === "critical");
+  const disputedTickets = params.tickets.filter((t) => t.status === "Disputed");
+  const openTickets = params.tickets.filter(
+    (t) => t.createdByRole !== "Admin" && t.status !== "Resolved",
+  );
+  const pendingApps = params.applications.filter((a) => a.status === "Pending");
+  const ledgerExceptions = params.ledger.filter(
+    (l) => l.status === "Failed" || l.status === "Pending",
+  );
+  const suspendedStores = params.stores.filter((st) => st.status === "Suspended");
+  const adminsWithout2fa = params.admins.filter((a) => a.active && !a.hasTotp);
+
+  const penalty =
+    criticalCompliance.length * 14 +
+    params.lockouts.length * 10 +
+    disputedTickets.length * 12 +
+    ledgerExceptions.length * 8 +
+    suspendedStores.length * 5 +
+    adminsWithout2fa.length * 4;
+  const healthScore = Math.max(20, Math.min(100, 100 - penalty));
+  const riskLevel: AdminOpsAgentResult["riskLevel"] =
+    criticalCompliance.length > 0 || disputedTickets.length > 0 || healthScore < 65
+      ? "Critical"
+      : openCompliance.length > 0 ||
+          ledgerExceptions.length > 0 ||
+          params.lockouts.length > 0 ||
+          pendingApps.length > 0 ||
+          healthScore < 90
+        ? "Attention"
+        : "Healthy";
+
+  // Application vetting (KYC + operational sanity + duplicate check)
+  const pendingVetting: AdminApplicationVet[] = pendingApps.slice(0, 10).map((app) => {
+    const validPhone = /^[6-9]\d{9}$/.test(app.phone);
+    const validPin = /^\d{6}$/.test(app.postalCode.trim());
+    const validUpi = /^[a-z0-9._-]{2,}@[a-z]{2,}$/i.test((app.settlementUpi || "").trim());
+    const validHours =
+      app.openHour >= 0 &&
+      app.openHour < app.closeHour &&
+      app.closeHour <= 24 &&
+      app.closeHour - app.openHour >= 6;
+    const validCapacity = app.capacity >= 2 && app.capacity <= 60;
+    const duplicateStore = params.stores.find(
+      (st) =>
+        st.name.trim().toLowerCase() === app.shopName.trim().toLowerCase() &&
+        st.postalCode.trim() === app.postalCode.trim(),
+    );
+    const checks = [
+      {
+        label: "Mobile number",
+        ok: validPhone,
+        note: validPhone ? `${app.phone} (valid 10-digit IN mobile)` : "Invalid mobile format",
+      },
+      {
+        label: "Postal PIN & locality",
+        ok: validPin && app.locality.trim().length >= 3,
+        note: validPin ? `${app.locality} · ${app.postalCode}` : `Check PIN "${app.postalCode}"`,
+      },
+      {
+        label: "Settlement UPI",
+        ok: validUpi,
+        note: validUpi ? app.settlementUpi : "Missing or invalid VPA (name@bank)",
+      },
+      {
+        label: "Store hours & capacity",
+        ok: validHours && validCapacity,
+        note: `${app.openHour}:00–${app.closeHour}:00 · ${app.capacity}/15m slot`,
+      },
+      {
+        label: "Duplicate store check",
+        ok: !duplicateStore,
+        note: duplicateStore
+          ? `Matches existing ${duplicateStore.name} (${duplicateStore.code})`
+          : "No duplicate name/PIN found",
+      },
+    ];
+    const passCount = checks.filter((c) => c.ok).length;
+    const score = Math.round((passCount / checks.length) * 100);
+    const recommendation: AdminApplicationVet["recommendation"] = !duplicateStore && passCount >= 4
+      ? "Approve"
+      : duplicateStore || passCount <= 2
+        ? "Caution"
+        : "Verify Details";
+    return {
+      appId: app.id,
+      shopName: app.shopName,
+      score,
+      recommendation,
+      checks,
+    };
+  });
+
+  // Priorities
+  const priorities: AdminPriorityAction[] = [];
+  if (disputedTickets.length > 0) {
+    priorities.push({
+      id: "pri-disputes",
+      severity: "critical",
+      title: `Arbitrate ${disputedTickets.length} Customer Dispute${disputedTickets.length > 1 ? "s" : ""}`,
+      detail: `Latest: #${disputedTickets[0].id} — ${disputedTickets[0].disputeReason || disputedTickets[0].subject}`,
+      targetTab: "Support",
+      filterHint: "Disputed",
+      actionLabel: "Open Disputes",
+    });
+  }
+  if (criticalCompliance.length > 0) {
+    priorities.push({
+      id: "pri-critical-comp",
+      severity: "critical",
+      title: `${criticalCompliance.length} Critical Compliance Alert${criticalCompliance.length > 1 ? "s" : ""}`,
+      detail: criticalCompliance[0].title,
+      targetTab: "Compliance",
+      filterHint: "critical",
+      actionLabel: "Review Alerts",
+    });
+  }
+  if (params.lockouts.length > 0) {
+    priorities.push({
+      id: "pri-lockouts",
+      severity: "warning",
+      title: `${params.lockouts.length} Account Lockout${params.lockouts.length > 1 ? "s" : ""} Active`,
+      detail: `${params.lockouts[0].key} (${params.lockouts[0].fails} failed login attempts)`,
+      targetTab: "Compliance",
+      filterHint: "Open",
+      actionLabel: "Inspect Lockouts",
+    });
+  }
+  if (ledgerExceptions.length > 0) {
+    const sumEx = ledgerExceptions.reduce((acc, x) => acc + x.amount, 0);
+    priorities.push({
+      id: "pri-ledger",
+      severity: "warning",
+      title: `${ledgerExceptions.length} Payment Exception${ledgerExceptions.length > 1 ? "s" : ""} (${money(sumEx)})`,
+      detail: `Order #${ledgerExceptions[0].orderId} (${ledgerExceptions[0].status})`,
+      targetTab: "Settlements",
+      filterHint: "Exceptions",
+      actionLabel: "Reconcile Ledger",
+    });
+  }
+  if (pendingApps.length > 0) {
+    priorities.push({
+      id: "pri-apps",
+      severity: "info",
+      title: `${pendingApps.length} Pending Partner Store Application${pendingApps.length > 1 ? "s" : ""}`,
+      detail: `${pendingApps[0].shopName} (${pendingApps[0].locality})`,
+      targetTab: "Applications",
+      filterHint: "Pending",
+      actionLabel: "Vet Applications",
+    });
+  }
+  if (openTickets.length > 0 && disputedTickets.length === 0) {
+    priorities.push({
+      id: "pri-support",
+      severity: "info",
+      title: `${openTickets.length} Open Support Escalation${openTickets.length > 1 ? "s" : ""}`,
+      detail: openTickets[0].subject,
+      targetTab: "Support",
+      filterHint: "Open",
+      actionLabel: "View Queue",
+    });
+  }
+  if (!priorities.length) {
+    priorities.push({
+      id: "pri-clean",
+      severity: "info",
+      title: "Platform Operations Healthy",
+      detail: `${params.stores.length} store(s) running with 0 open disputes or payment exceptions.`,
+      targetTab: "Stores",
+      actionLabel: "View Stores",
+    });
+  }
+
+  // Anomalies
+  const anomalies: AdminAnomalyItem[] = [];
+  for (const l of params.lockouts.slice(0, 3)) {
+    anomalies.push({
+      id: `anom-lock-${l.key}`,
+      kind: "Brute-Force Lockout",
+      detail: `${l.key} locked after ${l.fails} failed attempts`,
+      recommendation: "Verify caller identity before unlocking account.",
+    });
+  }
+  for (const ex of ledgerExceptions.slice(0, 3)) {
+    const st = params.stores.find((s) => s.id === ex.storeId);
+    anomalies.push({
+      id: `anom-led-${ex.id}`,
+      kind: `Ledger ${ex.status}`,
+      storeCode: st?.code,
+      detail: `#${ex.orderId} · ${money(ex.amount)} (${ex.method})`,
+      recommendation: "Confirm gateway UTR/settlement and click Reconcile.",
+    });
+  }
+  if (adminsWithout2fa.length > 0) {
+    anomalies.push({
+      id: "anom-admin-2fa",
+      kind: "Admin 2FA Off",
+      detail: `${adminsWithout2fa.length} active admin account(s) without TOTP authenticator`,
+      recommendation: "Enable Corporate 2FA in the Admins tab.",
+    });
+  }
+  if (suspendedStores.length > 0) {
+    anomalies.push({
+      id: "anom-susp-stores",
+      kind: "Suspended Store",
+      storeCode: suspendedStores[0].code,
+      detail: `${suspendedStores.length} store(s) currently paused (${suspendedStores[0].name})`,
+      recommendation: "Review suspension audit reason or reactivate when cleared.",
+    });
+  }
+
+  const question = String(params.question || "").trim().slice(0, 300);
+  const detSummary = `${params.stores.length} store(s), ${openTickets.length} open ticket(s) (${disputedTickets.length} disputed), ${openCompliance.length} compliance alert(s), ${ledgerExceptions.length} payment exception(s), ${pendingApps.length} pending application(s). Health ${healthScore}/100 (${riskLevel}).`;
+
+  const ai = getClient();
+  if (ai) {
+    try {
+      const compactContext = {
+        healthScore,
+        riskLevel,
+        stores: params.stores.map((st) => ({
+          code: st.code,
+          name: st.name,
+          locality: st.locality,
+          status: st.status,
+          paused: st.paused,
+        })),
+        openCompliance: openCompliance.slice(0, 12).map((c) => ({
+          id: c.id,
+          severity: c.severity,
+          category: c.category,
+          title: c.title,
+          storeId: c.storeId,
+        })),
+        lockouts: params.lockouts.slice(0, 8),
+        tickets: openTickets.slice(0, 12).map((t) => ({
+          id: t.id,
+          status: t.status,
+          store: t.storeName || t.storeId,
+          subject: t.subject,
+          disputeReason: t.disputeReason,
+        })),
+        ledgerExceptions: ledgerExceptions.slice(0, 10).map((l) => ({
+          orderId: l.orderId,
+          storeId: l.storeId,
+          amountRs: l.amount / 100,
+          status: l.status,
+        })),
+        pendingVetting,
+      };
+      const prompt = [
+        `You are the Platform Operations AI Copilot for NearbyKiranam Admin Control Tower.`,
+        `Summarize platform health strictly using these verified facts in <= 220 chars.`,
+        question ? `Also answer the admin's question concisely in <= 360 chars: "${question}"` : "",
+        `Snapshot: ${JSON.stringify(compactContext)}`,
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const interaction = await ai.interactions.create({
+        model: AGENT_MODEL,
+        input: prompt,
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              executiveSummary: { type: "string" },
+              answer: { type: "string" },
+            },
+            required: ["executiveSummary"],
+          },
+        },
+      });
+      const raw = interaction.output_text;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          engine: "Gemini Helium Control Tower AI",
+          healthScore,
+          riskLevel,
+          executiveSummary: String(parsed.executiveSummary || detSummary).slice(0, 260),
+          ...(question
+            ? { answer: String(parsed.answer || detSummary).slice(0, 420) }
+            : {}),
+          priorities,
+          anomalies,
+          pendingVetting,
+        };
+      }
+    } catch {
+      // Deterministic fallback below
+    }
+  }
+
+  // Deterministic grounded Q&A fallback
+  let answer: string | undefined;
+  if (question) {
+    const q = question.toLowerCase();
+    if (/(dispute|ticket|support|complaint)/i.test(q)) {
+      answer = disputedTickets.length
+        ? `${disputedTickets.length} active customer dispute(s) requiring Admin arbitration: ${disputedTickets
+            .slice(0, 3)
+            .map((t) => `#${t.id} (${t.storeName || t.storeId}: ${t.disputeReason || t.subject})`)
+            .join("; ")}. Total open escalated tickets: ${openTickets.length}.`
+        : `${openTickets.length} open escalated support ticket(s), 0 disputed cases.`;
+    } else if (/(lock|security|2fa|mfa|compliance|hack|brute|risk)/i.test(q)) {
+      answer = `Compliance: ${criticalCompliance.length} critical, ${openCompliance.length} open alert(s), ${params.lockouts.length} active brute-force lockout(s). Admins without 2FA: ${adminsWithout2fa.length}.`;
+    } else if (/(pay|ledger|settle|refund|fail|exception)/i.test(q)) {
+      const exSum = ledgerExceptions.reduce((a, b) => a + b.amount, 0);
+      answer = ledgerExceptions.length
+        ? `${ledgerExceptions.length} payment exception(s) totaling ${money(exSum)}: ${ledgerExceptions
+            .slice(0, 3)
+            .map((l) => `#${l.orderId} (${l.status} ${money(l.amount)})`)
+            .join(", ")}.`
+        : "Zero Failed or Pending settlement ledger exceptions right now.";
+    } else if (/(app|onboard|vet|pending|new store)/i.test(q)) {
+      answer = pendingVetting.length
+        ? `${pendingVetting.length} pending application(s): ${pendingVetting
+            .map((v) => `${v.shopName} (${v.score}% KYC score -> ${v.recommendation})`)
+            .join("; ")}.`
+        : "No pending partner applications right now.";
+    } else {
+      const matchedStore = params.stores.find(
+        (st) =>
+          q.includes(st.name.toLowerCase()) || q.includes(st.code.toLowerCase()),
+      );
+      if (matchedStore) {
+        const stEx = ledgerExceptions.filter((l) => l.storeId === matchedStore.id).length;
+        const stTkt = openTickets.filter((t) => t.storeId === matchedStore.id).length;
+        answer = `${matchedStore.name} (${matchedStore.code}) is ${matchedStore.status}${matchedStore.paused ? " (paused)" : ""} in ${matchedStore.locality}. Open tickets: ${stTkt} · Ledger exceptions: ${stEx}.`;
+      } else {
+        answer = detSummary;
+      }
+    }
+  }
+
+  return {
+    engine: "Control Tower AI Analyzer",
+    healthScore,
+    riskLevel,
+    executiveSummary: detSummary,
+    ...(answer ? { answer } : {}),
+    priorities,
+    anomalies,
+    pendingVetting,
   };
 }

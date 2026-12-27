@@ -50,6 +50,7 @@ import {
   verifyRazorpayWebhookSignature,
 } from "./payments";
 import {
+  runAdminOpsAgent,
   runCatalogIndexAgent,
   runCustomerMealAgent,
   runCustomerReorderAgent,
@@ -928,6 +929,41 @@ class Api {
       orders: id.user ? store.doc.orders : [],
       products: availableProducts,
       storeName: store.name,
+    });
+  }
+
+  @Post("ai/admin-ops") async aiAdminOps(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    limit((req.ip || "local") + "ai_admin", 40);
+    const id = await identity(req);
+    check(id.admin, "Platform admin login required");
+    const question =
+      typeof body?.question === "string"
+        ? body.question.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").trim().slice(0, 300)
+        : undefined;
+    const [stores, applications, tickets, compliance, lockouts, ledger, audits, admins] =
+      await Promise.all([
+        discoverStores(db, { includeAll: true }),
+        listApplications(db),
+        listSupportTickets(db, {}),
+        listComplianceAlerts(db),
+        listActiveLockouts(db),
+        listLedger(db),
+        listAudits(db),
+        listPlatformAdmins(db),
+      ]);
+    return runAdminOpsAgent({
+      question,
+      stores,
+      applications,
+      tickets,
+      compliance,
+      lockouts,
+      ledger,
+      audits,
+      admins,
     });
   }
 
