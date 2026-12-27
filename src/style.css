@@ -4434,3 +4434,8 @@ body:has(.shop-dock):not(:has(dialog[open])) #notice {
   gap: 6px;
   flex-shrink: 0;
 }
+
+.low-stock-note {
+  color: #b45309;
+  font-weight: 700;
+}

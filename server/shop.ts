@@ -128,11 +128,29 @@ export function view(s: Shop, staff: boolean, user?: User) {
       })),
     orders: s.orders
       .filter((o) => staff || user?.phone === o.user.phone)
-      .map((o) =>
-        staff
-          ? { ...o, pin: undefined, pass: undefined, family: undefined }
-          : o,
-      ),
+      .map((o) => {
+        if (staff) {
+          return { ...o, pin: undefined, pass: undefined, family: undefined };
+        }
+        // Hold out-of-stock item reveals until all packing finishes and order is Ready,
+        // so customers aren't notified piecemeal during packing.
+        if (
+          o.outOfStock?.length &&
+          ["Submitted", "Accepted", "Packing"].includes(o.status)
+        ) {
+          const combinedLines = [...o.lines, ...o.outOfStock];
+          return {
+            ...o,
+            lines: combinedLines,
+            outOfStock: undefined,
+            total: bill(combinedLines),
+            history: o.history.filter(
+              (h) => !(typeof h === "string" ? h : h.message).includes("out of stock"),
+            ),
+          };
+        }
+        return o;
+      }),
     requests: s.requests.filter(
       (r) => !r.closed && (staff || r.user.phone === user?.phone),
     ),

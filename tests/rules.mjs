@@ -1661,17 +1661,49 @@ test("out-of-stock drop skips customer approval, syncs inventory, and refunds on
   assert.equal(order.outOfStock.length, 1);
   assert.equal(order.outOfStock[0].id, p0.id);
   assert.equal(order.total, packedTotal);
+  // Customer view conceals outOfStock and shows original total until Ready
+  const packingCustView = view(s, false, customer).orders.find((o) => o.id === oid);
+  assert.equal(packingCustView.outOfStock, undefined);
+  assert.equal(packingCustView.total, initialTotal);
+  // No push notification is emitted mid-packing on mark_unavailable
+  assert.equal(
+    buildStorePushEvents({
+      op: "mark_unavailable",
+      actorIsStaff: true,
+      storeId: "pooja",
+      storeCode: "PK1001",
+      storeName: "Pooja Kiranam",
+      doc: s,
+      actionPayload: { id: oid },
+      result: {},
+    }).length,
+    0,
+  );
   // Payment remains full amount and NO refund is triggered before pickup is completed
   assert.equal(order.paid, initialTotal);
   assert.equal(order.refundDue || 0, 0);
   // Store catalog auto-marks p0 stock = 0
   assert.equal(s.products.find((p) => p.id === p0.id).stock, 0);
 
-  // Pack remaining item & mark Ready -> still no refund yet
+  // Pack remaining item & mark Ready -> now customer sees final outOfStock & packed total, still no refund yet
   command(s, { op: "pack", id: oid, product: p1.id, version: order.version }, true);
   command(s, { op: "ready", id: oid, version: order.version }, true);
   assert.equal(order.status, "Ready");
   assert.equal(order.refundDue || 0, 0);
+  const readyCustView = view(s, false, customer).orders.find((o) => o.id === oid);
+  assert.equal(readyCustView.outOfStock.length, 1);
+  assert.equal(readyCustView.total, packedTotal);
+  const readyEv = buildStorePushEvents({
+    op: "ready",
+    actorIsStaff: true,
+    storeId: "pooja",
+    storeCode: "PK1001",
+    storeName: "Pooja Kiranam",
+    doc: s,
+    actionPayload: { id: oid },
+    result: {},
+  });
+  assert.match(readyEv[0].payload.body, /1 out of stock/);
 
   // Complete pickup -> consolidated out-of-stock excess refund is issued now!
   command(

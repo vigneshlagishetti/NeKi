@@ -435,7 +435,7 @@ export function buildStorePushEvents(params: {
       break;
     case "pack": {
       const allPacked = order.lines?.every((l: any) => l.packed);
-      if (allPacked) {
+      if (allPacked && !order.outOfStock?.length) {
         events.push({
           role: "customer",
           subject: order.user.phone,
@@ -465,16 +465,8 @@ export function buildStorePushEvents(params: {
       break;
     }
     case "mark_unavailable":
-      events.push({
-        role: "customer",
-        subject: order.user.phone,
-        payload: {
-          title: `Item Out of Stock · #${order.id}`,
-          body: `${order.outOfStock?.[order.outOfStock.length - 1]?.name || "An item"} is out of stock. Packed bill is now ${rupee(order.total)}${order.paid > order.total ? ` (${rupee(order.paid - order.total)} refund at pickup)` : ""}.`,
-          url: orderLink(order.id),
-          tag: `order-${order.id}`,
-        },
-      });
+      // Do not send separate mid-packing out-of-stock pushes;
+      // customer receives one final summary when all packing finishes ("ready").
       break;
     case "propose":
       if (actorIsStaff) {

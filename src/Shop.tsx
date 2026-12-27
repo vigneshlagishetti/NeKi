@@ -417,6 +417,11 @@ export default function Shop() {
           <Photo p={p} />
           <strong>{p.name}</strong>
           <small>{loose(p) ? "1 kg · Loose" : p.unit}</small>
+          {p.stock > 0 && p.stock <= (loose(p) ? 1000 : 5) && (
+            <small className="low-stock-note">
+              Only {loose(p) ? amount(p, p.stock) : p.stock} left
+            </small>
+          )}
         </button>
         <div className="row between">
           <b>{money(p.price)}</b>
@@ -1216,19 +1221,30 @@ export default function Shop() {
               <b>
                 {amount(p, n)} · {money(cost(p, n))}
               </b>
+              {p.stock > 0 && n > p.stock && (
+                <small className="low-stock-note">
+                  Only {amount(p, p.stock)} in stock — only available stock can be selected and paid.
+                </small>
+              )}
               <button
                 className="primary"
-                disabled={n < 1 || n > p.stock || !Number.isInteger(n)}
+                disabled={p.stock <= 0 || n < 1 || !Number.isInteger(n)}
                 onClick={() => {
-                  change(p.id, n);
+                  const chosen = Math.min(n, p.stock);
+                  change(p.id, chosen);
+                  if (n > p.stock) {
+                    notice(`Adjusted to ${amount(p, chosen)} (max in stock)`);
+                  }
                   closed();
                 }}
               >
-                {n > p.stock
-                  ? "Unavailable"
-                  : b[p.id]
-                    ? "Update basket"
-                    : "Add to basket"}
+                {p.stock <= 0
+                  ? "Out of stock"
+                  : n > p.stock
+                    ? `Select max available (${amount(p, p.stock)})`
+                    : b[p.id]
+                      ? "Update basket"
+                      : "Add to basket"}
               </button>
             </div>
           ) : panel === "Shopping list" ? (
@@ -1557,7 +1573,11 @@ export default function Shop() {
                           {amount(l, l.qty)} · {money(cost(l, l.qty))}
                         </small>
                         {l.qty > l.stock && (
-                          <small>Only {l.stock} available</small>
+                          <small className="low-stock-note">
+                            {l.stock > 0
+                              ? `Only ${amount(l, l.stock)} in stock (capped for checkout)`
+                              : "Currently out of stock"}
+                          </small>
                         )}
                       </div>
                       {panel === "My basket" && (
@@ -1709,6 +1729,32 @@ export default function Shop() {
                         Edit basket
                       </button>
                     </>
+                  )}
+                  {ls.some((l) => l.qty > l.stock) && (
+                    <aside className="stack review-change">
+                      <small>
+                        Some quantities exceed current store stock. Adjust to the available stock so you only pay for items in stock.
+                      </small>
+                      <button
+                        type="button"
+                        className="outline"
+                        onClick={() => {
+                          B((prev) => {
+                            const next = { ...prev };
+                            for (const l of ls) {
+                              if (l.qty > l.stock) {
+                                if (l.stock > 0) next[l.id] = l.stock;
+                                else delete next[l.id];
+                              }
+                            }
+                            return next;
+                          });
+                          notice("Basket adjusted to available stock");
+                        }}
+                      >
+                        Adjust basket to available stock
+                      </button>
+                    </aside>
                   )}
                   {changed && (
                     <aside>

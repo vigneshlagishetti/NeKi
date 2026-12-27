@@ -470,6 +470,7 @@ test("Phone shopper and desktop merchant handle pickup, cancellations and missin
       .filter({ hasText: "Fresh toned milk" });
     const sugar = m.locator(".ticket .item").filter({ hasText: "White sugar" });
     // Direct Out of stock on a multi-item order drops immediately with NO customer approval
+    // and stays hidden from customer until all packing finishes ("Mark ready")
     await milk.getByRole("button", { name: "Out of stock" }).click();
     await m
       .locator(".dropped-items")
@@ -477,24 +478,47 @@ test("Phone shopper and desktop merchant handle pickup, cancellations and missin
       .waitFor();
     assert.equal(await m.getByRole("dialog").count(), 0);
     assert.equal(await a.locator(".review-change").count(), 0);
+    await sugar.getByRole("button", { name: "Pack", exact: true }).click();
+    await a.reload();
+    await click(a, "Orders");
+    await click(a, "Active");
+    // Customer does not get out-of-stock message mid-packing
+    assert.equal(await a.locator(".dropped-items").count(), 0);
+    // Once merchant marks Ready, customer sees final packed items, out-of-stock note, and final bill
+    await click(m, "Mark ready");
     await a
       .locator(".dropped-items")
       .getByText("Fresh toned milk (1 × 500 ml)")
       .waitFor();
-    await sugar.getByRole("button", { name: "Pack", exact: true }).click();
-    await m.getByRole("button", { name: "Mark ready" }).waitFor();
-    await a.getByText("1 of 1 items packed").waitFor();
     assert.equal(await milk.count(), 0);
-    await click(a, "Active");
-    await click(m, "Unpack White sugar");
-    // On the last remaining item, Out of stock lets merchant cancel (or offer replacement)
-    await click(m, "Out of stock");
+    // Place quick 1-item order and verify last-item Out of stock opens Cancel dialog
+    await click(a, "Close");
+    await a.getByRole("searchbox").fill("Fresh detergent");
+    await click(a, "Add");
+    await a.locator(".basket-bubble").click();
+    await click(a, "Checkout");
+    await a
+      .getByLabel("Pickup time", { exact: false })
+      .selectOption({ index: 2 });
+    await click(a, "Place order");
+    await m
+      .locator(".live-update")
+      .filter({ hasText: "Order placed" })
+      .getByRole("button", { name: "View" })
+      .click();
+    await click(m, "Accept order");
+    await m
+      .locator(".ticket")
+      .filter({ hasText: "Fresh detergent" })
+      .getByRole("button", { name: "Out of stock" })
+      .click();
     await m
       .getByRole("dialog")
       .getByRole("button", { name: "Cancel order" })
       .click();
     await click(m, "Shop closing early");
     await click(m, "Confirm cancellation");
+    await click(a, "Cancelled");
     await a.locator(".cancel-info").getByText("Shop closing early").waitFor();
     assert.equal(
       await a.getByRole("button", { name: "Cancelled", pressed: true }).count(),

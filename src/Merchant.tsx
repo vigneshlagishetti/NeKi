@@ -2199,31 +2199,9 @@ export default function Merchant() {
                     Out of Stock ({s.products.filter((p) => p.stock === 0).length})
                   </button>
                 </div>
-                <button
-                  type="button"
-                  className={settings.simpleInventory ? "primary inv-mode-btn" : "outline inv-mode-btn"}
-                  onClick={() =>
-                    act(
-                      {
-                        op: "settings",
-                        settings: {
-                          ...settings,
-                          simpleInventory: !settings.simpleInventory,
-                        },
-                      },
-                      () =>
-                        notice(
-                          !settings.simpleInventory
-                            ? "Simple Availability ON · Stock numbers stay unchanged"
-                            : "Standard Stock Counting restored",
-                        ),
-                    )
-                  }
-                >
-                  {settings.simpleInventory
-                    ? "Simple Mode: ON (No counting)"
-                    : "Simple Availability (No counting)"}
-                </button>
+                <small className="workflow-help" style={{ margin: 0 }}>
+                  Booked orders reserve stock immediately; shelf stock deducts after payment &amp; pickup.
+                </small>
               </div>
               {lowStockItems.length > 0 && (
                 <small className="workflow-help">
@@ -2304,7 +2282,7 @@ export default function Merchant() {
                         {(p.reserved || 0) > 0 && (
                           <>
                             <br />
-                            {p.reserved} in orders
+                            {p.reserved} in orders · {Math.max(0, p.stock - (p.reserved || 0))} free
                           </>
                         )}
                         {p.quoted ? (
@@ -2314,46 +2292,12 @@ export default function Merchant() {
                           </>
                         ) : null}
                       </small>
-                      <div className="row inv-row-actions">
-                        <button
-                          type="button"
-                          className={
-                            p.stock === 0
-                              ? "primary inv-quick-btn"
-                              : "outline inv-quick-btn"
-                          }
-                          onClick={() =>
-                            act(
-                              {
-                                op: "product",
-                                product: {
-                                  ...p,
-                                  stock:
-                                    p.stock === 0
-                                      ? loose(p)
-                                        ? 50000
-                                        : 100
-                                      : 0,
-                                },
-                              },
-                              () =>
-                                notice(
-                                  p.stock === 0
-                                    ? p.name + " marked In Stock"
-                                    : p.name + " marked Out of Stock",
-                                ),
-                            )
-                          }
-                        >
-                          {p.stock === 0 ? "Restock ✓" : "No stock"}
-                        </button>
-                        <button
-                          className="outline"
-                          onClick={() => openProductModal(p)}
-                        >
-                          Edit
-                        </button>
-                      </div>
+                      <button
+                        className="outline"
+                        onClick={() => openProductModal(p)}
+                      >
+                        Edit
+                      </button>
                     </div>
                   );
                 })}
@@ -2572,7 +2516,6 @@ export default function Merchant() {
                         close: Number(f.get("close")),
                         capacity: Number(f.get("capacity")),
                         paused: f.has("paused"),
-                        simpleInventory: f.has("simpleInventory"),
                       },
                     },
                     () => {
@@ -2693,14 +2636,6 @@ export default function Merchant() {
                     min="1"
                     defaultValue={settings.capacity}
                   />
-                </label>
-                <label>
-                  <input
-                    name="simpleInventory"
-                    type="checkbox"
-                    defaultChecked={Boolean(settings.simpleInventory)}
-                  />{" "}
-                  Simple availability mode (use In Stock / Out of Stock toggles without counting reductions)
                 </label>
                 <label>
                   <input
