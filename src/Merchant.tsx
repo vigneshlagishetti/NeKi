@@ -2168,7 +2168,7 @@ function MerchantTickets({
 
   return (
     <div className="stack">
-      <div className="row tabs">
+      <div className="row tabs order-status-pills">
         {["All", "Open", "From Admin", "Sent to Admin", "Resolved"].map((f) => (
           <button
             key={f}
@@ -2320,7 +2320,7 @@ function MerchantTickets({
                       }))
                     }
                   />
-                  <div className="row wrap">
+                  <div className="ticket-actions-grid">
                     <button
                       type="button"
                       className="outline"
@@ -3034,85 +3034,114 @@ export default function Merchant() {
           }}
         />
       )}
-      <div className="row between wrap merchant-topbar">
-        <Brand />
-        <div className="row wrap">
-          <div className="order-filters" role="group" aria-label="Language">
-            {(["en", "te"] as const).map((code) => (
-              <button
-                key={code}
-                type="button"
-                aria-pressed={lang === code}
-                onClick={() => setLang(code)}
-              >
-                {code === "en" ? "EN" : "తెలుగు"}
-              </button>
-            ))}
+      <header className="merchant-topbar">
+        <div className="merchant-topbar-main">
+          <Brand />
+          <div className="merchant-topbar-right">
+            <div className="order-filters" role="group" aria-label="Language">
+              {(["en", "te"] as const).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  aria-pressed={lang === code}
+                  onClick={() => setLang(code)}
+                >
+                  {code === "en" ? "EN" : "తెలుగు"}
+                </button>
+              ))}
+            </div>
+            {s.staff && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Merchant Notifications"
+                  className="icon bell-btn"
+                  title="Recent order, list, payment & ticket notifications"
+                  onClick={() => setAlertsOpen(true)}
+                >
+                  <Bell />
+                  {(unread ||
+                    orders.some((o) => !terminal(o)) ||
+                    openTicketsCount > 0) && (
+                    <span className="unread" title="Active notifications" />
+                  )}
+                </button>
+                <AccountMenu
+                  name={s.staffName || "Staff"}
+                  subtitle={`${s.staffRole || "Owner"} · ${storeName} (${storeCode})`}
+                  badge={s.staffRole || "Owner"}
+                  accent="teal"
+                  items={[
+                    {
+                      label: "Help & Support Tickets",
+                      detail: "Reply to customers or escalate to Admin",
+                      badge: openTicketsCount,
+                      icon: <LifeBuoy size={16} />,
+                      onClick: () => V("Tickets"),
+                    },
+                    ...(canManageCatalog
+                      ? [
+                          {
+                            label: "Phone Alerts & 2FA Security",
+                            detail: "Notifications, 2FA & store hours",
+                            icon: <ShieldCheck size={16} />,
+                            onClick: () => V("Settings"),
+                          },
+                        ]
+                      : []),
+                    {
+                      label: "Reports & Settlements",
+                      detail: "UPI ledger & payouts",
+                      icon: <BarChart3 size={16} />,
+                      onClick: () => V("Reports"),
+                    },
+                    {
+                      label: te ? "షాప్ చూడండి ↗" : "Open Customer Shop ↗",
+                      detail: "View storefront as a customer",
+                      icon: <Package size={16} />,
+                      onClick: () =>
+                        window.open(
+                          s.store ? "/shop/store/" + storeCode : "/shop/",
+                          "_blank",
+                          "noopener,noreferrer",
+                        ),
+                    },
+                    {
+                      label: "Customer Login Portal ↗",
+                      detail: "Switch to shopper sign-in",
+                      icon: <Users size={16} />,
+                      onClick: () =>
+                        window.open(
+                          "/shop/login",
+                          "_blank",
+                          "noopener,noreferrer",
+                        ),
+                    },
+                  ]}
+                  logoutLabel={te ? "సైన్ అవుట్" : "Sign out"}
+                  onLogout={() => act({ op: "logout" })}
+                  onLogoutAll={() => act({ op: "logout_all" })}
+                />
+              </>
+            )}
           </div>
-          <InstallAppButton roleLabel="merchant" className="outline" />
-          <a
-            href={s.store ? "/shop/store/" + storeCode : "/shop/"}
-            {...portalLinkProps("/shop/")}
-          >
-            {te ? "షాప్ చూడండి ↗" : "Shop view ↗"}
-          </a>
-          <a href="/shop/login" {...portalLinkProps("/shop/login")}>
-            Customer login ↗
-          </a>
-          {s.staff && (
-            <>
-              <button
-                type="button"
-                aria-label="Merchant Notifications"
-                className="icon bell-btn"
-                title="Recent order, list, payment & ticket notifications"
-                onClick={() => setAlertsOpen(true)}
-              >
-                <Bell />
-                {(unread ||
-                  orders.some((o) => !terminal(o)) ||
-                  openTicketsCount > 0) && (
-                  <span className="unread" title="Active notifications" />
-                )}
-              </button>
-              <AccountMenu
-              name={s.staffName || "Staff"}
-              subtitle={`${s.staffRole || "Owner"} · ${storeName} (${storeCode})`}
-              badge={s.staffRole || "Owner"}
-              accent="teal"
-              items={[
-                {
-                  label: "Help & Support Tickets",
-                  detail: "Reply to customers or escalate to Admin",
-                  badge: openTicketsCount,
-                  icon: <LifeBuoy size={16} />,
-                  onClick: () => V("Tickets"),
-                },
-                ...(canManageCatalog
-                  ? [
-                      {
-                        label: "Phone Alerts & 2FA Security",
-                        detail: "Notifications, 2FA & store hours",
-                        icon: <ShieldCheck size={16} />,
-                        onClick: () => V("Settings"),
-                      },
-                    ]
-                  : []),
-                {
-                  label: "Reports & Settlements",
-                  detail: "UPI ledger & payouts",
-                  icon: <BarChart3 size={16} />,
-                  onClick: () => V("Reports"),
-                },
-              ]}
-              logoutLabel={te ? "సైన్ అవుట్" : "Sign out"}
-              onLogout={() => act({ op: "logout" })}
-              onLogoutAll={() => act({ op: "logout_all" })}
-            />
-            </>
-          )}
         </div>
-      </div>
+        {!s.staff && (
+          <div className="merchant-topbar-links">
+            <InstallAppButton roleLabel="merchant" className="outline topbar-pill" />
+            <a
+              className="topbar-link"
+              href={s.store ? "/shop/store/" + storeCode : "/shop/"}
+              {...portalLinkProps("/shop/")}
+            >
+              {te ? "షాప్ చూడండి ↗" : "Shop view ↗"}
+            </a>
+            <a className="topbar-link" href="/shop/login" {...portalLinkProps("/shop/login")}>
+              Customer login ↗
+            </a>
+          </div>
+        )}
+      </header>
       {!s.staff ? (
         <div className="stack">
           <NotificationPromptBanner roleLabel="merchant" />
@@ -3161,16 +3190,49 @@ export default function Merchant() {
         </div>
       ) : (
         <>
-          <div className="stack">
-            <NotificationPromptBanner roleLabel="merchant" />
-          <div className="merchant-hero-header">
-            <div>
-              <h1>{storeName}</h1>
-              <small>
-                Merchant workspace · {storeCode} · {s.staffName || "Staff"}
-              </small>
+          <section className="merchant-hero-card">
+            <div className="merchant-hero-top">
+              <div className="merchant-hero-id">
+                <span className="store-monogram" aria-hidden="true">
+                  {storeCode.slice(0, 2)}
+                </span>
+                <div>
+                  <div className="row wrap" style={{ gap: 8 }}>
+                    <h1>{storeName}</h1>
+                    <span
+                      className={
+                        "hero-status-pill " +
+                        (s.store?.status === "Suspended" || settings.paused
+                          ? "paused"
+                          : "live")
+                      }
+                    >
+                      <span className="pulse-dot" />
+                      {s.store?.status === "Suspended" || settings.paused
+                        ? "Paused"
+                        : "Live"}
+                    </span>
+                  </div>
+                  <small>
+                    Merchant workspace · {storeCode} · {s.staffName || "Staff"}
+                  </small>
+                </div>
+              </div>
+              <div className="merchant-hero-actions">
+                <a
+                  className="hero-pill-btn"
+                  href={s.store ? "/shop/store/" + storeCode : "/shop/"}
+                  {...portalLinkProps("/shop/")}
+                >
+                  {te ? "షాప్ ↗" : "Shop view ↗"}
+                </a>
+                <InstallAppButton
+                  roleLabel="merchant"
+                  compact
+                  className="hero-pill-btn"
+                />
+              </div>
             </div>
-          </div>
             <div className="stat-strip stat-strip-4">
               <button
                 type="button"
@@ -3186,7 +3248,7 @@ export default function Merchant() {
                 }}
               >
                 <strong>{orders.filter((o) => !terminal(o)).length}</strong>
-                <span>{te ? "కొత్త / యాక్టివ్ ఆర్డర్లు" : "Active orders"}</span>
+                <span>{te ? "యాక్టివ్ ఆర్డర్లు" : "Active orders"}</span>
               </button>
               {canQuote && (
                 <button
@@ -3200,7 +3262,7 @@ export default function Merchant() {
                   onClick={() => V("Lists")}
                 >
                   <strong>{s.requests.filter((r) => !r.quote).length}</strong>
-                  <span>{te ? "ధర చెప్పాల్సిన లిస్ట్‌లు" : "Lists to price"}</span>
+                  <span>{te ? "లిస్ట్‌లు" : "Lists to price"}</span>
                 </button>
               )}
               {canManageCatalog && (
@@ -3212,7 +3274,7 @@ export default function Merchant() {
                   onClick={() => V("Inventory")}
                 >
                   <strong>{lowStockItems.length}</strong>
-                  <span>{te ? "తక్కువ / ఖాళీ సరుకు" : "Low / out of stock"}</span>
+                  <span>{te ? "తక్కువ సరుకు" : "Low / out of stock"}</span>
                 </button>
               )}
               <button
@@ -3224,13 +3286,14 @@ export default function Merchant() {
                 onClick={() => V("Tickets")}
               >
                 <strong>{openTicketsCount}</strong>
-                <span>
-                  <LifeBuoy size={13} className="inline-icon" />{" "}
-                  {te ? "టికెట్లు & సహాయం" : "Support & Tickets"}
+                <span className="tile-label-inline">
+                  <LifeBuoy size={13} />
+                  <span>{te ? "సహాయం" : "Support"}</span>
                 </span>
               </button>
             </div>
-          </div>
+          </section>
+          <NotificationPromptBanner roleLabel="merchant" />
           {s.store?.status === "Suspended" && (
             <aside className="stock-warning">
               <b>Store paused from new orders</b>

@@ -75,9 +75,11 @@ export function useNotificationDeepLink(handler: (url: URL) => void): void {
 export function InstallAppButton({
   roleLabel = "customer",
   className = "outline",
+  compact = false,
 }: {
   roleLabel?: "customer" | "merchant" | "admin";
   className?: string;
+  compact?: boolean;
 }) {
   const { notice } = useApp();
   const [canInstallPrompt, setCanInstallPrompt] = useState(
@@ -115,8 +117,9 @@ export function InstallAppButton({
       : roleLabel === "merchant"
         ? "NeKi Merchant"
         : "NeKi App";
-  const label =
-    roleLabel === "admin"
+  const label = compact
+    ? "Install App"
+    : roleLabel === "admin"
       ? "Install Admin App"
       : roleLabel === "merchant"
         ? "Install Merchant App"
@@ -803,15 +806,15 @@ export function PhonePushControl({
   const iosTip = isIosBrowserNotStandalone() && !supported;
 
   return (
-    <div className={"card stack " + (compact ? "" : "mfa-card")}>
+    <div className={"card stack " + (compact ? "push-card-compact " : "mfa-card")}>
       <div className="row between wrap">
-        <span className="row">
+        <span className="push-card-title">
           <BellRing size={16} />
           <b>
             {roleLabel === "admin"
               ? "Admin Browser & Phone Alerts"
               : roleLabel === "merchant"
-                ? "Merchant Browser & Phone Alerts"
+                ? "Browser & Phone Alerts"
                 : "Browser & Phone Notifications"}
           </b>
         </span>
@@ -821,10 +824,12 @@ export function PhonePushControl({
       </div>
       <small>
         {roleLabel === "admin"
-          ? "Receive alerts on desktop browsers & mobile phones for partner applications, customer disputes, lockouts, payment exceptions, & escalated tickets."
+          ? "Receive alerts for partner applications, customer disputes, lockouts, payment exceptions, & escalated tickets."
           : roleLabel === "merchant"
-            ? "Receive alerts on desktop browsers & mobile phones for new orders, grocery lists, UPI payments, & customer tickets — even with the tab closed."
-            : "Receive alerts on desktop browsers & mobile phones when your order is kept, packed, ready (Pickup PIN), paid, delivered, cancelled, or restocked — even when closed."}
+            ? compact && subscribed
+              ? "Live alerts active for new orders, lists, UPI payments & customer tickets."
+              : "Receive alerts on desktop & mobile for new orders, grocery lists, UPI payments, & tickets — even when closed."
+            : "Receive alerts on desktop & mobile when your order is packed, ready (Pickup PIN), paid, or restocked."}
       </small>
       {iosTip ? (
         <small className="auth-warn-note">
@@ -835,15 +840,15 @@ export function PhonePushControl({
           Notifications are blocked for this site. Click the tune/lock icon in your browser address bar → <b>Permissions → Notifications → Allow</b>.
         </small>
       ) : subscribed ? (
-        <div className="row wrap">
+        <div className="push-actions-grid">
           <button
             type="button"
             className="outline blue-tint"
             disabled={busy}
             onClick={sendTest}
           >
-            <Bell size={15} />
-            <span>Send test alert</span>
+            <Bell size={14} />
+            <span>Test alert</span>
           </button>
           <button
             type="button"
@@ -856,7 +861,7 @@ export function PhonePushControl({
               notice(next ? "Notification chime enabled" : "Notification chime muted");
             }}
           >
-            {soundOn ? <Volume2 size={15} /> : <VolumeX size={15} />}
+            {soundOn ? <Volume2 size={14} /> : <VolumeX size={14} />}
             <span>{soundOn ? "Sound On" : "Muted"}</span>
           </button>
           <button
@@ -865,19 +870,19 @@ export function PhonePushControl({
             disabled={busy}
             onClick={disable}
           >
-            <BellOff size={15} />
+            <BellOff size={14} />
             <span>Turn off</span>
           </button>
         </div>
       ) : (
-        <div className="row wrap">
+        <div className="push-actions-split">
           <button
             type="button"
             className="primary"
             disabled={busy || !supported}
             onClick={enable}
           >
-            <BellRing size={15} />
+            <BellRing size={14} />
             <span>{busy ? "Enabling..." : "Enable browser & phone alerts"}</span>
           </button>
           <button
@@ -891,7 +896,7 @@ export function PhonePushControl({
               notice(next ? "Notification chime enabled" : "Notification chime muted");
             }}
           >
-            {soundOn ? <Volume2 size={15} /> : <VolumeX size={15} />}
+            {soundOn ? <Volume2 size={14} /> : <VolumeX size={14} />}
             <span>{soundOn ? "Sound On" : "Muted"}</span>
           </button>
         </div>

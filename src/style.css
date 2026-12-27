@@ -4973,19 +4973,292 @@ a.outline {
   white-space: nowrap;
 }
 
+.merchant .merchant-topbar {
+  position: static;
+  background: transparent;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 0 4px;
+}
+
+.merchant .merchant-topbar-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.merchant .merchant-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.merchant .merchant-topbar-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.merchant .merchant-topbar-links .topbar-pill {
+  min-height: 32px;
+  padding: 4px 11px;
+  font-size: 12.5px;
+  border-radius: 9px;
+}
+
+.merchant .merchant-topbar-links .topbar-link {
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.merchant .brand {
+  font-size: 30px;
+  letter-spacing: -1.3px;
+  gap: 8px;
+}
+
+.merchant .brand img {
+  width: 38px;
+  height: 38px;
+}
+
+.merchant .primary,
+.merchant .outline,
+.merchant .secondary {
+  min-height: 38px;
+  padding: 6px 14px;
+  font-size: 13.5px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.merchant .tile-label-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.merchant .push-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  line-height: 1.2;
+}
+
+.merchant .push-card-title svg {
+  flex-shrink: 0;
+  color: #0e6b4a;
+}
+
+.merchant .push-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.merchant .push-actions-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.merchant .push-actions-grid button,
+.merchant .push-actions-split button {
+  width: 100%;
+  min-height: 36px;
+  padding: 5px 8px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.merchant .ticket-actions-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.merchant .ticket-actions-grid button {
+  min-height: 36px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+}
+
+.merchant .stat-strip.stat-strip-4 .stat-tile {
+  min-height: 54px;
+}
+
+.merchant-hero-card {
+  background: linear-gradient(135deg, #0b4f3a 0%, #0f684b 58%, #167a58 100%);
+  color: #ffffff;
+  border-radius: 20px;
+  padding: 18px 20px;
+  box-shadow: 0 14px 32px -14px rgba(10, 65, 45, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.merchant-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.merchant-hero-id {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.store-monogram {
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+  font-family: var(--head);
+  font-size: 18px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  letter-spacing: -0.5px;
+  flex-shrink: 0;
+}
+
+.merchant-hero-card h1 {
+  margin: 0;
+  color: #ffffff;
+  font-size: 28px;
+  letter-spacing: -0.8px;
+  line-height: 1.1;
+}
+
+.merchant-hero-card .merchant-hero-id small {
+  color: #d1fae5;
+  font-size: 13px;
+  font-weight: 500;
+  margin-top: 3px;
+}
+
+.hero-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.18);
+  color: #ecfdf5;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.hero-status-pill .pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #34d399;
+}
+
+.hero-status-pill.paused .pulse-dot {
+  background: #fbbf24;
+}
+
+.merchant-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.merchant .hero-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 12px;
+  min-height: 34px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, transform 0.14s ease;
+}
+
+.merchant .hero-pill-btn:hover {
+  background: rgba(255, 255, 255, 0.26);
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.merchant .hero-pill-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.merchant-hero-card .stat-tile {
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  box-shadow: 0 4px 12px rgba(6, 40, 28, 0.14);
+}
+
+.merchant-hero-card .stat-tile.warn {
+  background: #fff5f5;
+  border-color: #fecaca;
+}
+
+@media (min-width: 860px) {
+  .merchant .merchant-topbar {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .merchant .merchant-topbar-main {
+    display: contents;
+  }
+
+  .merchant .merchant-topbar-links {
+    margin-left: auto;
+    margin-right: 10px;
+  }
+
+  .merchant .merchant-topbar-right {
+    order: 3;
+  }
+}
+
 @media (max-width: 768px) {
   .merchant .tabs.merchant-tabs {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 5px;
-    padding: 5px;
+    display: flex;
+    flex-wrap: wrap;
+    overflow-x: visible;
+    gap: 6px;
+    padding: 6px;
   }
 
   .merchant .tabs.merchant-tabs button {
-    width: 100%;
-    min-width: 0;
-    min-height: 33px;
-    padding: 4px 5px;
+    flex: 1 1 auto;
+    min-width: max-content;
+    min-height: 34px;
+    padding: 5px 8px;
     font-size: 11.5px;
     gap: 4px;
     white-space: nowrap;
@@ -5014,18 +5287,116 @@ a.outline {
     gap: 10px;
   }
 
-  .merchant .merchant-topbar {
-    gap: 6px 10px;
+  .merchant .brand {
+    font-size: 26px;
+    gap: 7px;
   }
 
-  .merchant .merchant-topbar a {
+  .merchant .brand img {
+    width: 34px;
+    height: 34px;
+  }
+
+  .merchant .merchant-topbar-right {
+    gap: 6px;
+  }
+
+  .merchant .merchant-topbar-links {
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .merchant .merchant-topbar-links .topbar-pill {
+    min-height: 30px;
+    padding: 3px 8px;
+    font-size: 11.5px;
+    gap: 4px;
+    white-space: nowrap;
+  }
+
+  .merchant .merchant-topbar-links .topbar-pill svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  .merchant .merchant-topbar-links .topbar-link {
+    font-size: 11.5px;
+  }
+
+  .merchant-hero-card {
+    padding: 13px 13px;
+    border-radius: 16px;
+    gap: 10px;
+  }
+
+  .merchant-hero-top {
+    gap: 8px;
+  }
+
+  .store-monogram {
+    width: 38px;
+    height: 38px;
+    font-size: 15px;
+    border-radius: 11px;
+  }
+
+  .merchant-hero-card h1 {
+    font-size: 20px;
+  }
+
+  .merchant-hero-card .merchant-hero-id small {
+    font-size: 11.5px;
+  }
+
+  .merchant-hero-actions {
+    gap: 6px;
+  }
+
+  .merchant .hero-pill-btn {
+    padding: 4px 9px;
+    min-height: 29px;
+    font-size: 11.5px;
+    border-radius: 8px;
+  }
+
+  .merchant .merchant-topbar .icon {
+    width: 34px;
+    height: 34px;
+  }
+
+  .merchant .order-filters button {
+    min-height: 30px;
+    padding: 4px 9px;
     font-size: 12px;
   }
 
-  .merchant .merchant-topbar .outline {
-    min-height: 32px;
-    padding: 4px 10px;
-    font-size: 12px;
+  .merchant .primary,
+  .merchant .outline,
+  .merchant .secondary {
+    min-height: 36px;
+    padding: 5px 11px;
+    font-size: 12.5px;
+    border-radius: 10px;
+  }
+
+  .merchant .push-actions-grid button,
+  .merchant .push-actions-split button {
+    font-size: 11.5px;
+    padding: 4px 6px;
+  }
+
+  .merchant .push-actions-split {
+    grid-template-columns: 1fr;
+  }
+
+  .merchant .ticket-actions-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .merchant .ticket-actions-grid button {
+    width: 100%;
   }
 
   .merchant .merchant-hero-header h1 {
@@ -5048,8 +5419,8 @@ a.outline {
     align-items: center;
     justify-content: space-between;
     text-align: left;
-    padding: 7px 10px;
-    min-height: 0;
+    padding: 8px 10px;
+    min-height: 42px;
     border-radius: 11px;
     gap: 6px;
   }
@@ -5144,7 +5515,7 @@ a.outline {
     width: 100%;
     min-height: 36px;
     padding: 5px 9px;
-    font-size: 12.5px;
+    font-size: 12px;
     justify-content: center;
   }
 
