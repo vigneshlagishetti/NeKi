@@ -796,8 +796,8 @@ class Api {
             const media = await getMedia(db, "product", store.id, String(item.id));
             if (media?.length) {
               const jpg = await sharp(media)
-                .resize({ width: 320, withoutEnlargement: true })
-                .jpeg({ quality: 72 })
+                .resize({ width: 192, withoutEnlargement: true })
+                .jpeg({ quality: 62 })
                 .toBuffer();
               imageDataUrl = `data:image/jpeg;base64,${jpg.toString("base64")}`;
             }
@@ -810,8 +810,8 @@ class Api {
             if (m) {
               const jpg = await sharp(Buffer.from(m[1], "base64"))
                 .rotate()
-                .resize({ width: 320, withoutEnlargement: true })
-                .jpeg({ quality: 72 })
+                .resize({ width: 192, withoutEnlargement: true })
+                .jpeg({ quality: 62 })
                 .toBuffer();
               imageDataUrl = `data:image/jpeg;base64,${jpg.toString("base64")}`;
             }
@@ -3093,19 +3093,22 @@ class Api {
         a.op === "product" ? targetProd?.nameTe || "" : a.nameTe || "",
       ).trim();
       const hasTeluguChars = /[\u0C00-\u0C7F]/.test(rawUserTe);
-      const isNewOrRenamed =
-        !existingStored || existingStored.name !== candidateName;
+      const renamedWithStaleTe = Boolean(
+        existingStored &&
+          existingStored.name !== candidateName &&
+          rawUserTe === (existingStored.nameTe || ""),
+      );
       if (
         candidateName &&
-        (!hasTeluguChars || isNewOrRenamed)
+        (!hasTeluguChars || renamedWithStaleTe)
       ) {
         let productImageUrl: string | undefined;
         try {
           if (image) {
             const jpg = await sharp(image)
               .rotate()
-              .resize({ width: 320, withoutEnlargement: true })
-              .jpeg({ quality: 72 })
+              .resize({ width: 192, withoutEnlargement: true })
+              .jpeg({ quality: 62 })
               .toBuffer();
             productImageUrl = `data:image/jpeg;base64,${jpg.toString("base64")}`;
           } else if (existingStored?.photo) {
@@ -3117,8 +3120,8 @@ class Api {
             );
             if (media?.length) {
               const jpg = await sharp(media)
-                .resize({ width: 320, withoutEnlargement: true })
-                .jpeg({ quality: 72 })
+                .resize({ width: 192, withoutEnlargement: true })
+                .jpeg({ quality: 62 })
                 .toBuffer();
               productImageUrl = `data:image/jpeg;base64,${jpg.toString("base64")}`;
             }
@@ -3133,7 +3136,7 @@ class Api {
                 {
                   id: Number(targetProd?.id ?? -1),
                   name: candidateName,
-                  nameTe: hasTeluguChars ? rawUserTe : undefined,
+                  nameTe: hasTeluguChars && !renamedWithStaleTe ? rawUserTe : undefined,
                   aliases: String(targetProd?.aliases || ""),
                   unit: String(targetProd?.unit || existingStored?.unit || ""),
                   category:
@@ -3149,7 +3152,7 @@ class Api {
               storeName: targetStore.name,
             }),
             new Promise<undefined>((resolve) =>
-              setTimeout(() => resolve(undefined), 4200),
+              setTimeout(() => resolve(undefined), 1800),
             ),
           ]);
           const first = inlineIndexed?.items?.[0];

@@ -1120,13 +1120,52 @@ async function runGeminiVision(
 ): Promise<ScannedProductDraft | undefined> {
   const apiKey = (process.env.GEMINI_API_KEY || "").trim();
   if (!apiKey || !frames.length) return undefined;
-  const promptText = visionPrompt(frames.length, products);
+  const promptText = visionPrompt(
+    frames.length,
+    fast ? products.slice(0, 14) : products,
+  );
   const configured = (process.env.GEMINI_VISION_MODEL || "").trim();
   const primaryModel = configured || "gemini-3.5-flash-lite";
   const { ai, aiBeta } = getGeminiVisionClients(apiKey);
   let skipPrimaryGenerate = false;
 
-  // 1. Interactions API with minimal thinking latency for fast & manual scans
+  // For fast live ticks, lead with v1beta gemini-3.1-flash-lite-preview (schema-free ~1.2s!) before heavier schema calls
+  if (fast && !configured) {
+    try {
+      const fastRes = await Promise.race([
+        aiBeta.models.generateContent({
+          model: "gemini-3.1-flash-lite-preview",
+          contents: [
+            promptText,
+            ...frames.map((f) => ({
+              inlineData: { mimeType: f.mimeType, data: f.base64 },
+            })),
+          ],
+          config: {
+            responseMimeType: "application/json",
+            temperature: 0.1,
+            maxOutputTokens: 320,
+            thinkingConfig: { thinkingLevel: "minimal" as any },
+          },
+        }),
+        new Promise<never>((_, rej) =>
+          setTimeout(() => rej(new Error("timeout")), 2800),
+        ),
+      ]);
+      if (fastRes?.text) {
+        lastCloudVisionNote = "";
+        return draftFromAiJson(
+          safeParseAiJson(fastRes.text),
+          products,
+          "Vinsa AI Vision (gemini-3.1-flash-lite-preview)",
+        );
+      }
+    } catch (err: any) {
+      lastCloudVisionNote = String(err?.message || "3.1-lite fallback").slice(0, 48);
+    }
+  }
+
+  // 1. Interactions API with minimal thinking latency for manual/fallback scans
   try {
     const interaction = await Promise.race([
       ai.interactions.create({
@@ -1143,7 +1182,7 @@ async function runGeminiVision(
         generation_config: {
           thinking_level: "minimal",
           temperature: 0.1,
-          max_output_tokens: fast ? 450 : 750,
+          max_output_tokens: fast ? 360 : 650,
         },
         response_format: {
           type: "text",
@@ -1152,7 +1191,7 @@ async function runGeminiVision(
         },
       }),
       new Promise<never>((_, rej) =>
-        setTimeout(() => rej(new Error("timeout")), fast ? 3800 : 6500),
+        setTimeout(() => rej(new Error("timeout")), fast ? 3200 : 5200),
       ),
     ]);
     if (interaction?.output_text) {
@@ -1173,8 +1212,12 @@ async function runGeminiVision(
 
   // 2. Active Gemini 3.x v1beta generateContent fallbacks (no constrained schema compile delay; resilient to 503 spikes)
   const fallbackModels = configured
-    ? [configured, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview", "gemini-3-flash-preview"]
-    : ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview", "gemini-3-flash-preview"];
+    ? [configured, "gemini-3.1-flash-lite-preview", "gemini-3-flash-preview", "gemini-3.5-flash-lite"]
+    : [
+        ...(fast ? [] : ["gemini-3.1-flash-lite-preview"]),
+        "gemini-3-flash-preview",
+        "gemini-3.5-flash-lite",
+      ];
   const tried = new Set<string>(skipPrimaryGenerate ? [primaryModel] : []);
   for (const fbModel of fallbackModels) {
     if (tried.has(fbModel)) continue;
