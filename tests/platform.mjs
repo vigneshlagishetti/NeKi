@@ -1051,3 +1051,87 @@ test("Browser shopper denying GPS switches stores while keeping independent cart
     await once(srv, "exit");
   }
 });
+
+test("mobile camera capture uploads photo + bundle offer + wholesale case pack flows cleanly", async () => {
+  const srv = await start("camera-promo");
+  const browser = await chromium.launch({
+    headless: true,
+    args: [
+      "--use-fake-device-for-media-stream",
+      "--use-fake-ui-for-media-stream",
+    ],
+  });
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 375, height: 812 },
+      permissions: ["camera"],
+    });
+    const merchPage = await context.newPage();
+    merchPage.setDefaultTimeout(12000);
+    await merchPage.goto(url + "/merchant");
+    await merchPage.getByLabel("Store code").fill("PK1001");
+    await merchPage.getByLabel("Staff password").fill("test-login");
+    await merchPage.getByRole("button", { name: "Open merchant workspace" }).click();
+    await merchPage.getByRole("button", { name: "Inventory" }).click();
+
+    await merchPage.getByRole("button", { name: /Scan packet \/ Photo/i }).click();
+    const scanDialog = merchPage.getByRole("dialog", { name: /Scan packet to add stock/i });
+    await scanDialog.waitFor();
+
+    // Start live camera and wait for video stream to actually play
+    await scanDialog.getByRole("button", { name: "Use live camera" }).click();
+    await scanDialog.locator("video").waitFor();
+    await merchPage.waitForFunction(() => {
+      const v = document.querySelector("video");
+      return Boolean(v && v.readyState >= 2 && v.videoWidth > 0);
+    });
+
+    // Capture manually while live camera is running (must never be dropped)
+    await scanDialog.getByRole("button", { name: "Capture manually now" }).click();
+    await scanDialog.locator('img[alt="Scanned packet"]').waitFor();
+
+    // Fill Soft Touch Fabric Liquid with Product type, bundle offer, and wholesale case pack
+    await scanDialog.getByLabel("Product name").fill("Soft Touch Fabric Liquid");
+    await scanDialog.getByLabel(/Unit \(use kg for loose\)/i).fill("500 ml");
+    await scanDialog.getByLabel("Price in ₹").fill("90");
+    await scanDialog.getByLabel(/Product type/i).fill("Fabric Liquid");
+    await scanDialog.getByText(/Wholesale Cases \/ Sheets & Offers/i).click();
+    await scanDialog.getByLabel(/Offer \/ Combo preset/i).selectOption("bundle_price");
+    await scanDialog.getByLabel(/Buy qty/i).fill("2");
+    await scanDialog.getByLabel(/Bundle total/i).fill("150");
+    await scanDialog.getByRole("button", { name: "Add to stock" }).click();
+    await scanDialog.waitFor({ state: "detached" });
+
+    // Confirm item + promo + type badges appear and horizontal overflow stays 0 on 375px
+    const invCard = merchPage.locator(".inv-card").filter({ hasText: "Soft Touch Fabric Liquid" });
+    await invCard.waitFor();
+    await invCard.getByText("Fabric Liquid").waitFor();
+    await invCard.getByText("Buy 2 for ₹150").waitFor();
+    // Photo saved onto product from captured camera frame (/api/media/product/...)
+    const imgSrc = await invCard.locator("img").getAttribute("src");
+    assert.ok(imgSrc && /media\/product\//.test(imgSrc), `expected saved camera photo src, got ${imgSrc}`);
+
+    const merchOverflow = await merchPage.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    assert.equal(merchOverflow, 0, "merchant mobile inventory should not overflow");
+
+    // Verify customer storefront renders offer badge and basket calculates ₹150 for 2 qty
+    const shopPage = await context.newPage();
+    shopPage.setDefaultTimeout(12000);
+    await shopPage.goto(url + "/");
+    const prodCard = shopPage.locator("article.product").filter({ hasText: "Soft Touch Fabric Liquid" });
+    await prodCard.waitFor();
+    await prodCard.getByText("Buy 2 for ₹150").waitFor();
+    await prodCard.getByRole("button", { name: /Add/i }).click();
+    await prodCard.getByRole("button", { name: /Increase/i }).click();
+
+    await shopPage.getByRole("button", { name: /Basket/i }).click();
+    const basketDialog = shopPage.getByRole("dialog", { name: "My basket" });
+    await basketDialog.getByText(/₹150.*Buy 2 for ₹150 applied/).waitFor();
+  } finally {
+    await browser?.close();
+    srv.kill();
+    await once(srv, "exit");
+  }
+});

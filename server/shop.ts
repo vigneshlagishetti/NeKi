@@ -14,6 +14,8 @@ import {
   PricingRounding,
   CostBasis,
   PriceHistoryEntry,
+  ProductPromo,
+  ProductPackSpec,
   autoEnrichProductAliases,
   amount,
   bill,
@@ -366,6 +368,60 @@ function sanitizePricingRule(raw: any): PricingRule | undefined {
   };
 }
 
+function sanitizePromo(raw: any): ProductPromo | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const kind = String(raw.kind || "").trim();
+  if (!kind) return undefined;
+  const label =
+    typeof raw.label === "string" && raw.label.trim()
+      ? raw.label.trim().slice(0, 60)
+      : undefined;
+  const buyQty = int(Number(raw.buyQty || 1), 1, 100);
+  if (kind === "bogo") {
+    const getQty = int(Number(raw.getQty || 1), 1, 100);
+    return { kind: "bogo", buyQty, getQty, ...(label ? { label } : {}) };
+  }
+  if (kind === "free_gift") {
+    const giftText = str(raw.giftText || "Free small pack", 60);
+    return { kind: "free_gift", buyQty, giftText, ...(label ? { label } : {}) };
+  }
+  if (kind === "bundle_price") {
+    const minBuy = int(Number(raw.buyQty || 2), 2, 100);
+    const bundlePrice = int(Math.round(Number(raw.bundlePrice || 0)), 1, 10000000);
+    return {
+      kind: "bundle_price",
+      buyQty: minBuy,
+      bundlePrice,
+      ...(label ? { label } : {}),
+    };
+  }
+  throw new BadRequestException("Invalid product promotion kind");
+}
+
+function sanitizePackSpec(raw: any): ProductPackSpec | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const packNameRaw = String(raw.packName || "").trim();
+  const packsPerCaseRaw = Number(raw.packsPerCase || 0);
+  if (!packNameRaw && (!Number.isFinite(packsPerCaseRaw) || packsPerCaseRaw <= 0)) {
+    return undefined;
+  }
+  const packName = (packNameRaw || "Case").slice(0, 24);
+  const packsPerCase = int(packsPerCaseRaw || 1, 1, 10000);
+  const itemsPerPackRaw =
+    raw.itemsPerPack !== undefined && raw.itemsPerPack !== "" && raw.itemsPerPack !== null
+      ? Number(raw.itemsPerPack)
+      : undefined;
+  const itemsPerPack =
+    itemsPerPackRaw !== undefined && Number.isFinite(itemsPerPackRaw) && itemsPerPackRaw > 1
+      ? int(itemsPerPackRaw, 2, 1000)
+      : undefined;
+  return {
+    packName,
+    packsPerCase,
+    ...(itemsPerPack ? { itemsPerPack } : {}),
+  };
+}
+
 function launchMrpVariantRecord(
   s: Shop,
   prev: Product,
@@ -404,6 +460,7 @@ function launchMrpVariantRecord(
     id: newId,
     name: prev.name,
     ...(prev.nameTe ? { nameTe: prev.nameTe } : {}),
+    ...(prev.productType ? { productType: prev.productType } : {}),
     unit: prev.unit,
     cat: prev.cat,
     aliases: prev.aliases,
@@ -413,6 +470,8 @@ function launchMrpVariantRecord(
     mrpPrice: params.nextMrp,
     ...(params.nextCost !== undefined ? { costPrice: params.nextCost } : {}),
     ...(prev.barcode ? { barcode: prev.barcode } : {}),
+    ...(prev.promo ? { promo: { ...prev.promo } } : {}),
+    ...(prev.packSpec ? { packSpec: { ...prev.packSpec } } : {}),
     ...(prev.lowStockThreshold !== undefined
       ? { lowStockThreshold: prev.lowStockThreshold }
       : {}),
@@ -830,6 +889,14 @@ export function command(
           ? a.photoVersion
           : prev?.photo;
       const prodName = str(b.name);
+      const productType =
+        b.productType !== undefined
+          ? String(b.productType || "").trim().slice(0, 48) || undefined
+          : prev?.productType;
+      const promo =
+        b.promo !== undefined ? sanitizePromo(b.promo) : prev?.promo;
+      const packSpec =
+        b.packSpec !== undefined ? sanitizePackSpec(b.packSpec) : prev?.packSpec;
       const enriched = autoEnrichProductAliases(
         prodName,
         String(b.aliases || "").slice(0, 220),
@@ -842,6 +909,7 @@ export function command(
         unit,
         name: prodName,
         ...(enriched.nameTe ? { nameTe: enriched.nameTe } : {}),
+        ...(productType ? { productType } : {}),
         aliases: enriched.aliases,
         price: sellingPrice,
         stock,
@@ -852,6 +920,8 @@ export function command(
         ...(mrpPrice !== undefined ? { mrpPrice } : {}),
         ...(mrpHistory.length ? { mrpHistory: mrpHistory.slice(0, 20) } : {}),
         ...(pricingRule ? { pricingRule } : {}),
+        ...(promo ? { promo } : {}),
+        ...(packSpec ? { packSpec } : {}),
         ...(priceHistory.length
           ? { priceHistory: priceHistory.slice(0, 20) }
           : {}),

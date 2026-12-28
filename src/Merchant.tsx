@@ -44,12 +44,16 @@ import {
   CostBasis,
   computeBatchWac,
   computeDynamicPrice,
+  formatPackSpecLabel,
   formatPricingRule,
+  formatPromoBadge,
   InventoryBatch,
   PricingMode,
   PricingRounding,
   PricingRule,
   Product,
+  ProductPackSpec,
+  ProductPromo,
   productTeluguLabel,
   scoreProductSearch,
   StaffRole,
@@ -420,6 +424,43 @@ function encodeVideoFrame(
   return canvas.toDataURL("image/jpeg", quality);
 }
 
+async function openCameraStream(): Promise<MediaStream> {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error("Camera API unavailable");
+  }
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: "environment" },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+      },
+      audio: false,
+    });
+  } catch {
+    return await navigator.mediaDevices.getUserMedia({
+      video: true,
+      audio: false,
+    });
+  }
+}
+
+async function waitForVideoFrame(video: HTMLVideoElement): Promise<boolean> {
+  if (video.readyState >= 2 && video.videoWidth > 0) return true;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      video.removeEventListener("loadeddata", done);
+      resolve();
+    };
+    video.addEventListener("loadeddata", done, { once: true });
+    window.setTimeout(done, 450);
+  });
+  return video.readyState >= 2 && video.videoWidth > 0;
+}
+
 function readImageFile(
   file: File | undefined,
   maxBytes: number,
@@ -427,12 +468,41 @@ function readImageFile(
   onLoad: (dataUrl: string) => void,
 ) {
   if (!file) return;
-  if (file.size > maxBytes) {
-    notice(`Choose a photo under ${Math.round(maxBytes / 1000000)} MB`, true);
+  const hardLimit = Math.max(maxBytes, 15000000);
+  if (file.size > hardLimit) {
+    notice(`Choose a photo under ${Math.round(hardLimit / 1000000)} MB`, true);
     return;
   }
   const reader = new FileReader();
-  reader.onload = () => onLoad(String(reader.result || ""));
+  reader.onerror = () => notice("Could not read selected photo", true);
+  reader.onload = () => {
+    const rawUrl = String(reader.result || "");
+    if (!rawUrl) return;
+    if (file.size <= 350000 && /^data:image\/jpeg/i.test(rawUrl)) {
+      onLoad(rawUrl);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, 1400 / Math.max(img.width, img.height, 1));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          onLoad(rawUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        onLoad(canvas.toDataURL("image/jpeg", 0.86));
+      } catch {
+        onLoad(rawUrl);
+      }
+    };
+    img.onerror = () => onLoad(rawUrl);
+    img.src = rawUrl;
+  };
   reader.readAsDataURL(file);
 }
 
@@ -460,20 +530,14 @@ function ProductPhotoPicker({
     let stream: MediaStream | undefined;
     (async () => {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: "environment",
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-          },
-        });
+        stream = await openCameraStream();
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
-          await videoRef.current.play();
+          await videoRef.current.play().catch(() => {});
         }
       } catch {
         notice("Camera unavailable — upload a photo instead", true);
@@ -486,11 +550,14 @@ function ProductPhotoPicker({
     };
   }, [cameraOn]);
 
-  function capturePhoto() {
+  async function capturePhoto() {
     const video = videoRef.current;
-    if (!video || !video.videoWidth) return;
+    if (!video || !(await waitForVideoFrame(video))) {
+      notice("Camera frame not ready yet — tap Snap photo again", true);
+      return;
+    }
     const canvas = document.createElement("canvas");
-    onSelect(encodeVideoFrame(video, canvas, 960, 0.85));
+    onSelect(encodeVideoFrame(video, canvas, 1280, 0.88));
     setCameraOn(false);
   }
 
@@ -550,7 +617,7 @@ function ProductPhotoPicker({
       </div>
       {cameraOn && (
         <div className="stack">
-          <video muted playsInline ref={videoRef} />
+          <video autoPlay muted playsInline ref={videoRef} />
           <button type="button" className="primary" onClick={capturePhoto}>
             Snap photo
           </button>
@@ -558,6 +625,51 @@ function ProductPhotoPicker({
       )}
     </div>
   );
+}
+
+type PromoKind = "none" | "bogo" | "free_gift" | "bundle_price";
+
+function buildPromoPayload(
+  kind: PromoKind,
+  buyQtyStr: string,
+  getQtyStr: string,
+  giftText: string,
+  bundlePriceInrStr: string,
+  labelStr?: string,
+): ProductPromo | undefined {
+  const buyQty = Math.max(1, Math.round(Number(buyQtyStr) || 1));
+  const label = labelStr?.trim() ? labelStr.trim() : undefined;
+  if (kind === "bogo") {
+    const getQty = Math.max(1, Math.round(Number(getQtyStr) || 1));
+    return { kind: "bogo", buyQty, getQty, ...(label ? { label } : {}) };
+  }
+  if (kind === "free_gift") {
+    const gift = giftText.trim();
+    if (!gift) return undefined;
+    return { kind: "free_gift", buyQty, giftText: gift, ...(label ? { label } : {}) };
+  }
+  if (kind === "bundle_price") {
+    const minBuy = Math.max(2, buyQty);
+    const bp = Math.round((Number(bundlePriceInrStr) || 0) * 100);
+    if (!Number.isFinite(bp) || bp <= 0) return undefined;
+    return { kind: "bundle_price", buyQty: minBuy, bundlePrice: bp, ...(label ? { label } : {}) };
+  }
+  return undefined;
+}
+
+function buildPackSpecPayload(
+  packName: string,
+  packsPerCaseStr: string,
+  itemsPerPackStr: string,
+): ProductPackSpec | undefined {
+  const packsPerCase = Math.round(Number(packsPerCaseStr) || 0);
+  if (!packsPerCase || packsPerCase <= 0) return undefined;
+  const itemsPerPackNum = Math.round(Number(itemsPerPackStr) || 0);
+  return {
+    packName: packName.trim() || "Case",
+    packsPerCase,
+    ...(itemsPerPackNum > 1 ? { itemsPerPack: itemsPerPackNum } : {}),
+  };
 }
 
 function ScanStockModal({
@@ -570,6 +682,7 @@ function ScanStockModal({
   const { act, notice } = useApp();
   const videoRef = useRef<HTMLVideoElement>(null);
   const scanningRef = useRef(false);
+  const scanSeqRef = useRef(0);
   const usedCameraRef = useRef(false);
   const [cameraOn, setCameraOn] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -582,12 +695,25 @@ function ScanStockModal({
   const [matchedId, setMatchedId] = useState<number | undefined>();
   const [addNew, setAddNew] = useState(true);
   const [name, setName] = useState("");
+  const [productType, setProductType] = useState("");
   const [unit, setUnit] = useState("1 pack");
   const [priceInr, setPriceInr] = useState("");
+  const [costInr, setCostInr] = useState("");
+  const [mrpInr, setMrpInr] = useState("");
   const [cat, setCat] = useState(0);
   const [barcode, setBarcode] = useState("");
   const [aliases, setAliases] = useState("");
   const [qty, setQty] = useState("1");
+  const [promoKind, setPromoKind] = useState<PromoKind>("none");
+  const [promoBuyQty, setPromoBuyQty] = useState("1");
+  const [promoGetQty, setPromoGetQty] = useState("1");
+  const [promoGiftText, setPromoGiftText] = useState("Free small pack");
+  const [promoBundlePriceInr, setPromoBundlePriceInr] = useState("");
+  const [packEnabled, setPackEnabled] = useState(false);
+  const [packName, setPackName] = useState("Case");
+  const [packsPerCase, setPacksPerCase] = useState("20");
+  const [itemsPerPack, setItemsPerPack] = useState("");
+  const [casesToAdd, setCasesToAdd] = useState("");
 
   useEffect(() => {
     if (!cameraOn) {
@@ -622,7 +748,7 @@ function ScanStockModal({
         diff += Math.abs(data[i] - prevSample[i]);
       }
       prevSample = new Uint8ClampedArray(data);
-      return diff / (32 * 32) < 11;
+      return diff / (32 * 32) < 16;
     }
 
     let steadyMisses = 0;
@@ -681,27 +807,21 @@ function ScanStockModal({
 
     async function start() {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: "environment",
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-          },
-        });
+        stream = await openCameraStream();
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
-          await videoRef.current.play();
+          await videoRef.current.play().catch(() => {});
         }
         setAutoNote("Auto-scanning… hold packet steady in front of camera");
         timer = window.setTimeout(async function loop() {
           if (cancelled) return;
           await grabAndScan(false);
-          if (!cancelled) timer = window.setTimeout(loop, 650);
-        }, 500);
+          if (!cancelled) timer = window.setTimeout(loop, 750);
+        }, 550);
       } catch {
         notice("Camera unavailable — upload a packet photo instead", true);
         setCameraOn(false);
@@ -724,7 +844,8 @@ function ScanStockModal({
     },
     autoMode = false,
   ): Promise<boolean> {
-    if (scanningRef.current) return false;
+    if (autoMode && scanningRef.current) return false;
+    const seq = ++scanSeqRef.current;
     scanningRef.current = true;
     setScanning(true);
     try {
@@ -743,6 +864,7 @@ function ScanStockModal({
         },
         body: JSON.stringify(mergedPayload),
       });
+      if (seq !== scanSeqRef.current) return false;
       const d = await r.json();
       if (!r.ok) {
         if (!autoMode) notice(d.message || "Could not scan packet", true);
@@ -756,7 +878,7 @@ function ScanStockModal({
       );
       if (autoMode && !detected) {
         setAutoNote(
-          "Could not read packet clearly yet — center packet & reduce glare…",
+          "Could not read packet clearly yet — center packet or tap Capture manually",
         );
         return false;
       }
@@ -766,36 +888,62 @@ function ScanStockModal({
       setMatchedId(d.matchedProductId);
       setAddNew(d.matchedProductId === undefined);
       setName(d.name || "");
+      setProductType(d.productType || "");
       setUnit(d.unit || "1 pack");
-      setPriceInr(d.price ? String(d.price / 100) : "");
+      const sellStr = d.price ? String(d.price / 100) : "";
+      setPriceInr(sellStr);
+      setMrpInr(sellStr);
       setCat(typeof d.cat === "number" ? d.cat : 0);
       setBarcode(d.barcode || "");
       setAliases(d.aliases || "");
       setQty(String(d.qty || 1));
+      if (d.promoText) {
+        const pt = String(d.promoText).toLowerCase();
+        const bundleM = pt.match(/buy\s*(\d+)\s*(?:at|for)\s*(?:rs\.?|inr|₹)?\s*(\d+)/);
+        if (bundleM) {
+          setPromoKind("bundle_price");
+          setPromoBuyQty(bundleM[1]);
+          setPromoBundlePriceInr(bundleM[2]);
+        } else if (/bogo|buy\s*1\s*get\s*1/.test(pt)) {
+          setPromoKind("bogo");
+          setPromoBuyQty("1");
+          setPromoGetQty("1");
+        } else if (/free/.test(pt)) {
+          setPromoKind("free_gift");
+          setPromoBuyQty("1");
+          setPromoGiftText(String(d.promoText));
+        }
+      }
       return detected;
     } catch {
-      if (!autoMode) notice("Failed to analyze packet", true);
+      if (!autoMode && seq === scanSeqRef.current) {
+        notice("Failed to analyze packet", true);
+      }
       return false;
     } finally {
-      scanningRef.current = false;
-      setScanning(false);
+      if (seq === scanSeqRef.current) {
+        scanningRef.current = false;
+        setScanning(false);
+      }
     }
   }
 
   function onFile(file?: File) {
-    readImageFile(file, 4000000, notice, (dataUrl) => {
+    readImageFile(file, 15000000, notice, (dataUrl) => {
       setPreview(dataUrl);
-      runScan({ image: dataUrl });
+      setCameraOn(false);
+      runScan({ image: dataUrl, fast: false });
     });
   }
 
   async function captureFrame() {
     const video = videoRef.current;
-    if (!video || !video.videoWidth) return;
+    if (!video || !(await waitForVideoFrame(video))) {
+      notice("Camera frame not ready yet — hold steady and tap again", true);
+      return;
+    }
     const canvas = document.createElement("canvas");
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    canvas.getContext("2d")?.drawImage(video, 0, 0);
+    const dataUrl = encodeVideoFrame(video, canvas, 1280, 0.88);
     let detectedBarcode = "";
     try {
       const Detector = (window as any).BarcodeDetector;
@@ -806,10 +954,14 @@ function ScanStockModal({
     } catch {
       // ignore unsupported BarcodeDetector
     }
-    const dataUrl = canvas.toDataURL("image/png");
     setPreview(dataUrl);
     setCameraOn(false);
-    runScan({ image: dataUrl, barcode: detectedBarcode || undefined });
+    setAutoNote("");
+    await runScan({
+      image: dataUrl,
+      barcode: detectedBarcode || undefined,
+      fast: false,
+    });
   }
 
   const matched =
@@ -831,15 +983,37 @@ function ScanStockModal({
       setMatchedId(undefined);
       setAddNew(true);
       setName("");
+      setProductType("");
       setUnit("1 pack");
       setPriceInr("");
+      setCostInr("");
+      setMrpInr("");
       setCat(0);
       setBarcode("");
       setAliases("");
       setQty("1");
+      setPromoKind("none");
+      setPackEnabled(false);
+      setCasesToAdd("");
       if (usedCameraRef.current) setCameraOn(true);
     };
     const photoPayload = keepPhoto && preview ? { photo: preview } : {};
+    const costPrice = costInr.trim()
+      ? Math.max(0, Math.round(Number(costInr) * 100))
+      : undefined;
+    const mrpPrice = mrpInr.trim()
+      ? Math.max(1, Math.round(Number(mrpInr) * 100))
+      : undefined;
+    const promo = buildPromoPayload(
+      promoKind,
+      promoBuyQty,
+      promoGetQty,
+      promoGiftText,
+      promoBundlePriceInr,
+    );
+    const packSpec = packEnabled
+      ? buildPackSpecPayload(packName, packsPerCase, itemsPerPack)
+      : undefined;
     if (matched && !addNew) {
       act(
         {
@@ -850,6 +1024,11 @@ function ScanStockModal({
             ...matched,
             stock: matched.stock + addQty,
             price: pricePaise,
+            ...(productType.trim() ? { productType: productType.trim() } : {}),
+            ...(costPrice !== undefined ? { costPrice } : {}),
+            ...(mrpPrice !== undefined ? { mrpPrice } : {}),
+            ...(promo ? { promo } : {}),
+            ...(packSpec ? { packSpec } : {}),
             ...(barcode ? { barcode } : {}),
           },
         },
@@ -864,8 +1043,13 @@ function ScanStockModal({
           product: {
             id: -1,
             name,
+            ...(productType.trim() ? { productType: productType.trim() } : {}),
             unit,
             price: pricePaise,
+            ...(costPrice !== undefined ? { costPrice } : {}),
+            ...(mrpPrice !== undefined ? { mrpPrice } : {}),
+            ...(promo ? { promo } : {}),
+            ...(packSpec ? { packSpec } : {}),
             stock: addQty,
             cat,
             aliases,
@@ -914,7 +1098,7 @@ function ScanStockModal({
         {cameraOn && (
           <div className="stack">
             <div style={{ position: "relative" }}>
-              <video muted playsInline ref={videoRef} />
+              <video autoPlay muted playsInline ref={videoRef} />
               <div
                 style={{
                   position: "absolute",
@@ -929,9 +1113,8 @@ function ScanStockModal({
             {autoNote && <aside>{autoNote}</aside>}
             <button
               type="button"
-              className="outline"
+              className="primary"
               onClick={captureFrame}
-              disabled={scanning}
             >
               Capture manually now
             </button>
@@ -1049,9 +1232,41 @@ function ScanStockModal({
                 type="number"
                 min="0.01"
                 step="0.01"
-                placeholder="Enter MRP ₹"
+                placeholder="Enter Sell / MRP ₹"
                 value={priceInr}
                 onChange={(e) => setPriceInr(e.target.value)}
+              />
+            </label>
+          </div>
+          <div className="row">
+            <label className="grow">
+              Buy cost ₹ (optional)
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="e.g. 6.20"
+                value={costInr}
+                onChange={(e) => setCostInr(e.target.value)}
+              />
+            </label>
+            <label className="grow">
+              Packet MRP ₹ (optional)
+              <input
+                type="number"
+                min="0.01"
+                step="0.01"
+                placeholder="e.g. 10"
+                value={mrpInr}
+                onChange={(e) => setMrpInr(e.target.value)}
+              />
+            </label>
+            <label className="grow">
+              Product type (AI detected)
+              <input
+                placeholder="e.g. Bath Soap, Dishwash Liquid"
+                value={productType}
+                onChange={(e) => setProductType(e.target.value)}
               />
             </label>
           </div>
@@ -1081,6 +1296,120 @@ function ScanStockModal({
               />
             </label>
           </div>
+          <details className="pack-calc-box">
+            <summary>
+              Wholesale Cases / Sheets &amp; Offers (optional)
+              {promoKind !== "none" && " · Offer active"}
+              {packEnabled && " · Case pack"}
+            </summary>
+            <div className="stack" style={{ marginTop: 8 }}>
+              <label className="row">
+                <input
+                  type="checkbox"
+                  checked={packEnabled}
+                  onChange={(e) => setPackEnabled(e.target.checked)}
+                />
+                <span>Configure wholesale Case / Sheet (e.g. 1 Case = 20 pcs, 4 sheets × 10)</span>
+              </label>
+              {packEnabled && (
+                <div className="rate-inputs-grid">
+                  <label>
+                    Pack label
+                    <input
+                      value={packName}
+                      placeholder="Case / Carton / Box"
+                      onChange={(e) => setPackName(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Sheets or pcs/case
+                    <input
+                      type="number"
+                      min="1"
+                      value={packsPerCase}
+                      onChange={(e) => setPacksPerCase(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Pcs per sheet (optional)
+                    <input
+                      type="number"
+                      min="2"
+                      placeholder="e.g. 10"
+                      value={itemsPerPack}
+                      onChange={(e) => setItemsPerPack(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Add cases now
+                    <input
+                      type="number"
+                      min="1"
+                      placeholder="e.g. 2"
+                      value={casesToAdd}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setCasesToAdd(v);
+                        const perCase =
+                          Math.max(1, Number(packsPerCase) || 1) *
+                          Math.max(1, Number(itemsPerPack) || 1);
+                        const n = Math.max(0, Number(v) || 0);
+                        if (n > 0) setQty(String(Math.round(n * perCase)));
+                      }}
+                    />
+                  </label>
+                </div>
+              )}
+              <label>
+                Offer / Combo preset
+                <select
+                  value={promoKind}
+                  onChange={(e) => setPromoKind(e.target.value as PromoKind)}
+                >
+                  <option value="none">No offer (regular unit price)</option>
+                  <option value="bogo">Buy N Get M Free (e.g. Buy 1 Get 1)</option>
+                  <option value="free_gift">Free Gift on Purchase (e.g. + Free small pack)</option>
+                  <option value="bundle_price">Bundle Deal (e.g. Buy 2 at ₹150 only)</option>
+                </select>
+              </label>
+              {promoKind === "bogo" && (
+                <div className="row">
+                  <label className="grow">
+                    Buy qty
+                    <input type="number" min="1" value={promoBuyQty} onChange={(e) => setPromoBuyQty(e.target.value)} />
+                  </label>
+                  <label className="grow">
+                    Free qty
+                    <input type="number" min="1" value={promoGetQty} onChange={(e) => setPromoGetQty(e.target.value)} />
+                  </label>
+                </div>
+              )}
+              {promoKind === "free_gift" && (
+                <div className="row">
+                  <label style={{ width: 90 }}>
+                    Buy qty
+                    <input type="number" min="1" value={promoBuyQty} onChange={(e) => setPromoBuyQty(e.target.value)} />
+                  </label>
+                  <label className="grow">
+                    Free gift item
+                    <input value={promoGiftText} placeholder="Free small pack" onChange={(e) => setPromoGiftText(e.target.value)} />
+                  </label>
+                </div>
+              )}
+              {promoKind === "bundle_price" && (
+                <div className="row">
+                  <label className="grow">
+                    Buy qty (min 2)
+                    <input type="number" min="2" value={promoBuyQty} onChange={(e) => setPromoBuyQty(Math.max(2, Number(e.target.value) || 2).toString())} />
+                  </label>
+                  <label className="grow">
+                    Bundle total ₹
+                    <input type="number" min="1" step="0.01" placeholder="150" value={promoBundlePriceInr} onChange={(e) => setPromoBundlePriceInr(e.target.value)} />
+                  </label>
+                </div>
+              )}
+            </div>
+          </details>
           <div className="row">
             <label className="grow">
               Barcode (optional)
@@ -1143,6 +1472,10 @@ function BatchModal({
     initialDraft?.qty ? String(initialDraft.qty) : "",
   );
   const [newBatchMrpInr, setNewBatchMrpInr] = useState("");
+  const [packCases, setPackCases] = useState("");
+  const [packPerCase, setPackPerCase] = useState("20");
+  const [packSheetSize, setPackSheetSize] = useState("");
+  const [packTotalCostInr, setPackTotalCostInr] = useState("");
   const activeProducts = products.filter((p) => p.active);
   const selectableProducts = activeProducts.length ? activeProducts : products;
   const selected = products.find((p) => String(p.id) === productId);
@@ -1249,8 +1582,18 @@ function BatchModal({
           <select
             value={productId}
             onChange={(e) => {
-              setProductId(e.target.value);
+              const pid = e.target.value;
+              setProductId(pid);
               setNewBatchMrpInr("");
+              const nextProd = products.find((p) => String(p.id) === pid);
+              if (nextProd?.packSpec) {
+                setPackPerCase(String(nextProd.packSpec.packsPerCase));
+                setPackSheetSize(
+                  nextProd.packSpec.itemsPerPack
+                    ? String(nextProd.packSpec.itemsPerPack)
+                    : "",
+                );
+              }
             }}
           >
             {selectableProducts.map((p) => (
@@ -1260,6 +1603,105 @@ function BatchModal({
             ))}
           </select>
         </label>
+        <details className="pack-calc-box">
+          <summary>
+            Wholesale Case / Sheet Calculator
+            {selected?.packSpec ? ` · ${formatPackSpecLabel(selected.packSpec)}` : ""}
+          </summary>
+          <div className="stack" style={{ marginTop: 8 }}>
+            <small>
+              Convert bulk cartons or sheets (e.g. 1 Case × 20 pcs = 20, or 4 sheets × 10 pouches = 40) into retail stock &amp; per-piece cost.
+            </small>
+            <div className="rate-inputs-grid">
+              <label>
+                Cases / Sheets arrived
+                <input
+                  type="number"
+                  min="1"
+                  placeholder="e.g. 1 or 4"
+                  value={packCases}
+                  onChange={(e) => {
+                    const c = e.target.value;
+                    setPackCases(c);
+                    const total =
+                      (Number(c) || 0) *
+                      Math.max(1, Number(packPerCase) || 1) *
+                      Math.max(1, Number(packSheetSize) || 1);
+                    if (total > 0) {
+                      setBatchQty(String(Math.round(total)));
+                      if (Number(packTotalCostInr) > 0) {
+                        setBatchCostInr((Number(packTotalCostInr) / total).toFixed(2));
+                      }
+                    }
+                  }}
+                />
+              </label>
+              <label>
+                Packs per case / sheet
+                <input
+                  type="number"
+                  min="1"
+                  value={packPerCase}
+                  onChange={(e) => {
+                    const ppc = e.target.value;
+                    setPackPerCase(ppc);
+                    const total =
+                      (Number(packCases) || 0) *
+                      Math.max(1, Number(ppc) || 1) *
+                      Math.max(1, Number(packSheetSize) || 1);
+                    if (total > 0) {
+                      setBatchQty(String(Math.round(total)));
+                      if (Number(packTotalCostInr) > 0) {
+                        setBatchCostInr((Number(packTotalCostInr) / total).toFixed(2));
+                      }
+                    }
+                  }}
+                />
+              </label>
+              <label>
+                Pouches per sheet (opt)
+                <input
+                  type="number"
+                  min="2"
+                  placeholder="e.g. 10"
+                  value={packSheetSize}
+                  onChange={(e) => {
+                    const ss = e.target.value;
+                    setPackSheetSize(ss);
+                    const total =
+                      (Number(packCases) || 0) *
+                      Math.max(1, Number(packPerCase) || 1) *
+                      Math.max(1, Number(ss) || 1);
+                    if (total > 0) {
+                      setBatchQty(String(Math.round(total)));
+                      if (Number(packTotalCostInr) > 0) {
+                        setBatchCostInr((Number(packTotalCostInr) / total).toFixed(2));
+                      }
+                    }
+                  }}
+                />
+              </label>
+              <label>
+                Total bill cost ₹ (opt)
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="Auto splits / unit"
+                  value={packTotalCostInr}
+                  onChange={(e) => {
+                    const tc = e.target.value;
+                    setPackTotalCostInr(tc);
+                    const qv = Number(batchQty) || 0;
+                    if (qv > 0 && Number(tc) > 0) {
+                      setBatchCostInr((Number(tc) / qv).toFixed(2));
+                    }
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+        </details>
         <label>
           Batch code
           <input name="batchCode" required placeholder="B-2026-12" />
@@ -3347,12 +3789,23 @@ export default function Merchant() {
     [product, B] = useState<Product & { reserved?: number }>(),
     [modalName, setModalName] = useState(""),
     [modalNameTe, setModalNameTe] = useState(""),
+    [modalProductType, setModalProductType] = useState(""),
     [modalAliases, setModalAliases] = useState(""),
     [modalUnit, setModalUnit] = useState("1 pack"),
     [modalStock, setModalStock] = useState(0),
     [priceDraft, setPriceDraft] = useState(0),
     [costDraft, setCostDraft] = useState(0),
     [mrpDraft, setMrpDraft] = useState(""),
+    [modalPromoKind, setModalPromoKind] = useState<PromoKind>("none"),
+    [modalPromoBuyQty, setModalPromoBuyQty] = useState("1"),
+    [modalPromoGetQty, setModalPromoGetQty] = useState("1"),
+    [modalPromoGiftText, setModalPromoGiftText] = useState("Free small pack"),
+    [modalPromoBundlePriceInr, setModalPromoBundlePriceInr] = useState(""),
+    [modalPromoLabel, setModalPromoLabel] = useState(""),
+    [modalPackName, setModalPackName] = useState("Case"),
+    [modalPacksPerCase, setModalPacksPerCase] = useState(""),
+    [modalItemsPerPack, setModalItemsPerPack] = useState(""),
+    [modalAddCases, setModalAddCases] = useState("1"),
     [mrpUnlocked, setMrpUnlocked] = useState(false),
     [newMrpOpen, setNewMrpOpen] = useState(false),
     [newMrpVal, setNewMrpVal] = useState(""),
@@ -3409,12 +3862,50 @@ export default function Merchant() {
     setRemovePhoto(false);
     setModalName(p.name);
     setModalNameTe(p.nameTe || productTeluguLabel(p) || "");
+    setModalProductType(p.productType || "");
     setModalAliases(p.aliases);
     setModalUnit(p.unit);
     setModalStock(p.stock);
     setPriceDraft(p.price / 100);
     setCostDraft((p.costPrice || 0) / 100);
     setMrpDraft(p.mrpPrice ? String(p.mrpPrice / 100) : "");
+    if (p.promo?.kind === "bogo") {
+      setModalPromoKind("bogo");
+      setModalPromoBuyQty(String(p.promo.buyQty));
+      setModalPromoGetQty(String(p.promo.getQty));
+      setModalPromoGiftText("Free small pack");
+      setModalPromoBundlePriceInr("");
+      setModalPromoLabel(p.promo.label || "");
+    } else if (p.promo?.kind === "free_gift") {
+      setModalPromoKind("free_gift");
+      setModalPromoBuyQty(String(p.promo.buyQty));
+      setModalPromoGetQty("1");
+      setModalPromoGiftText(p.promo.giftText);
+      setModalPromoBundlePriceInr("");
+      setModalPromoLabel(p.promo.label || "");
+    } else if (p.promo?.kind === "bundle_price") {
+      setModalPromoKind("bundle_price");
+      setModalPromoBuyQty(String(p.promo.buyQty));
+      setModalPromoGetQty("1");
+      setModalPromoGiftText("Free small pack");
+      setModalPromoBundlePriceInr(String(p.promo.bundlePrice / 100));
+      setModalPromoLabel(p.promo.label || "");
+    } else {
+      setModalPromoKind("none");
+      setModalPromoBuyQty("1");
+      setModalPromoGetQty("1");
+      setModalPromoGiftText("Free small pack");
+      setModalPromoBundlePriceInr("");
+      setModalPromoLabel("");
+    }
+    setModalPackName(p.packSpec?.packName || "Case");
+    setModalPacksPerCase(
+      p.packSpec?.packsPerCase ? String(p.packSpec.packsPerCase) : "",
+    );
+    setModalItemsPerPack(
+      p.packSpec?.itemsPerPack ? String(p.packSpec.itemsPerPack) : "",
+    );
+    setModalAddCases("1");
     const pr = p.pricingRule;
     setRuleMode(pr?.mode || "manual");
     setRuleTarget(
@@ -4322,6 +4813,14 @@ export default function Merchant() {
                             {teLabel && (
                               <span className="te-pill">{teLabel}</span>
                             )}
+                            {p.productType && (
+                              <span className="type-pill">{p.productType}</span>
+                            )}
+                            {p.promo && (
+                              <span className="promo-pill">
+                                {formatPromoBadge(p.promo)}
+                              </span>
+                            )}
                             {!p.active && (
                               <span className="inv-badge out">
                                 {p.supersededById !== undefined ? "Old MRP · Inactive" : "Inactive"}
@@ -4345,6 +4844,7 @@ export default function Merchant() {
                           <small>
                             {money(p.price)} / {p.unit}
                             {p.mrpPrice ? " · MRP " + money(p.mrpPrice) : ""}
+                            {p.packSpec ? " · " + formatPackSpecLabel(p.packSpec) : ""}
                             {!p.active
                               ? p.supersededById !== undefined
                                 ? ` · Replaced by #${p.supersededById}`
@@ -4499,6 +4999,22 @@ export default function Merchant() {
                         mrpPrice: mrpDraft.trim()
                           ? Math.round(Number(mrpDraft) * 100)
                           : undefined,
+                        productType: modalProductType.trim(),
+                        promo:
+                          buildPromoPayload(
+                            modalPromoKind,
+                            modalPromoBuyQty,
+                            modalPromoGetQty,
+                            modalPromoGiftText,
+                            modalPromoBundlePriceInr,
+                            modalPromoLabel,
+                          ) ?? null,
+                        packSpec:
+                          buildPackSpecPayload(
+                            modalPackName,
+                            modalPacksPerCase,
+                            modalItemsPerPack,
+                          ) ?? null,
                         pricingRule: nextRule,
                         stock: Number(f.get("stock")),
                         cat: Number(f.get("cat")),
@@ -4586,16 +5102,26 @@ export default function Merchant() {
                     onChange={(e) => setModalAliases(e.target.value)}
                   />
                 </label>
-                <label>
-                  Category
-                  <select name="cat" defaultValue={product.cat}>
-                    {cats.map((c, i) => (
-                      <option key={c} value={i}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <div className="row wrap">
+                  <label className="grow">
+                    Category
+                    <select name="cat" defaultValue={product.cat}>
+                      {cats.map((c, i) => (
+                        <option key={c} value={i}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="grow">
+                    Product type (optional)
+                    <input
+                      placeholder="e.g. Bath Soap, Dishwash Liquid, Fabric Liquid"
+                      value={modalProductType}
+                      onChange={(e) => setModalProductType(e.target.value)}
+                    />
+                  </label>
+                </div>
                 <label>
                   Unit label (pack size, e.g. 500 ml, 1 pack, or kg for loose)
                   <input
@@ -5067,6 +5593,148 @@ export default function Merchant() {
                     ))}
                   </details>
                 )}
+                <div className="pack-calc-box stack">
+                  <b>Customer offer / Combo deal (optional)</b>
+                  <label>
+                    Offer type
+                    <select
+                      value={modalPromoKind}
+                      onChange={(e) => setModalPromoKind(e.target.value as PromoKind)}
+                    >
+                      <option value="none">No offer (regular unit price)</option>
+                      <option value="bogo">Buy N Get M Free (e.g. Buy 1 Get 1)</option>
+                      <option value="free_gift">Free Gift on Purchase (e.g. Almond oil + free small pack)</option>
+                      <option value="bundle_price">Bundle Price (e.g. Soft Touch: Buy 2 at ₹150 only)</option>
+                    </select>
+                  </label>
+                  {modalPromoKind === "bogo" && (
+                    <div className="row wrap">
+                      <label className="grow">
+                        Buy qty
+                        <input type="number" min="1" value={modalPromoBuyQty} onChange={(e) => setModalPromoBuyQty(e.target.value)} />
+                      </label>
+                      <label className="grow">
+                        Free qty
+                        <input type="number" min="1" value={modalPromoGetQty} onChange={(e) => setModalPromoGetQty(e.target.value)} />
+                      </label>
+                    </div>
+                  )}
+                  {modalPromoKind === "free_gift" && (
+                    <div className="row wrap">
+                      <label style={{ width: 96 }}>
+                        Buy qty
+                        <input type="number" min="1" value={modalPromoBuyQty} onChange={(e) => setModalPromoBuyQty(e.target.value)} />
+                      </label>
+                      <label className="grow">
+                        Free gift item
+                        <input value={modalPromoGiftText} placeholder="e.g. Free small pack" onChange={(e) => setModalPromoGiftText(e.target.value)} />
+                      </label>
+                    </div>
+                  )}
+                  {modalPromoKind === "bundle_price" && (
+                    <div className="row wrap">
+                      <label className="grow">
+                        Buy qty (min 2)
+                        <input
+                          type="number"
+                          min="2"
+                          value={modalPromoBuyQty}
+                          onChange={(e) => setModalPromoBuyQty(String(Math.max(2, Number(e.target.value) || 2)))}
+                        />
+                      </label>
+                      <label className="grow">
+                        Bundle price ₹
+                        <input
+                          type="number"
+                          min="1"
+                          step="0.01"
+                          placeholder="e.g. 150"
+                          value={modalPromoBundlePriceInr}
+                          onChange={(e) => setModalPromoBundlePriceInr(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                  )}
+                  {modalPromoKind !== "none" && (
+                    <label>
+                      Custom offer badge (optional)
+                      <input
+                        placeholder="e.g. Buy 2 at ₹150 only"
+                        value={modalPromoLabel}
+                        onChange={(e) => setModalPromoLabel(e.target.value)}
+                      />
+                    </label>
+                  )}
+                </div>
+                <div className="pack-calc-box stack">
+                  <b>Wholesale case / Sheet hierarchy (optional)</b>
+                  <small>
+                    Example: ₹7.50 item in <b>1 Case = 20 pcs</b>, or Jeera pouches in <b>4 sheets × 10 pcs = 40 packets</b>.
+                  </small>
+                  <div className="rate-inputs-grid">
+                    <label>
+                      Pack label
+                      <input
+                        value={modalPackName}
+                        placeholder="Case / Carton / Sheet"
+                        onChange={(e) => setModalPackName(e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Sheets or pcs per case
+                      <input
+                        type="number"
+                        min="1"
+                        placeholder="e.g. 20 or 4"
+                        value={modalPacksPerCase}
+                        onChange={(e) => setModalPacksPerCase(e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Pouches per sheet (opt)
+                      <input
+                        type="number"
+                        min="2"
+                        placeholder="e.g. 10"
+                        value={modalItemsPerPack}
+                        onChange={(e) => setModalItemsPerPack(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                  {Number(modalPacksPerCase) > 0 && (() => {
+                    const ppc = Math.max(1, Math.round(Number(modalPacksPerCase) || 1));
+                    const ipp = Math.max(1, Math.round(Number(modalItemsPerPack) || 1));
+                    const unitsPerCase = ppc * ipp;
+                    const casesNum = Math.max(1, Math.round(Number(modalAddCases) || 1));
+                    return (
+                      <div className="row between wrap" style={{ gap: 8 }}>
+                        <small>
+                          1 {modalPackName || "Case"} = <b>{unitsPerCase} retail units</b>
+                          {priceDraft > 0 && ` (retail value ₹${(unitsPerCase * priceDraft).toFixed(2)})`}
+                        </small>
+                        <div className="row" style={{ gap: 6 }}>
+                          <input
+                            type="number"
+                            min="1"
+                            aria-label="Cases to add"
+                            style={{ width: 64 }}
+                            value={modalAddCases}
+                            onChange={(e) => setModalAddCases(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="outline enter-btn"
+                            onClick={() =>
+                              setModalStock((s) => s + casesNum * unitsPerCase)
+                            }
+                          >
+                            +{casesNum} {modalPackName || "Case"} (+{casesNum * unitsPerCase} pcs)
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
                 <label>
                   <input
                     type="checkbox"

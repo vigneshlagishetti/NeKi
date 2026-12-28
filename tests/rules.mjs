@@ -96,12 +96,16 @@ import {
   autoEnrichProductAliases,
   computeBatchWac,
   computeDynamicPrice,
+  cost,
+  formatPackSpecLabel,
+  formatPromoBadge,
   grossMarginPercent,
   priceMarkupPercent,
   productTeluguLabel,
   scoreProductSearch,
   stockSeed,
 } from "../build/src/model.js";
+import { scanProductInput } from "../build/server/scanner.js";
 const user = { phone: "9000000018", name: "Test" };
 function setup() {
   const s = {
@@ -2490,4 +2494,133 @@ test("Admin Control Tower AI Ops Copilot scores health, detects anomalies, and v
   assert.equal(adminRes.pendingVetting[0].score, 100);
   assert.equal(adminRes.pendingVetting[0].recommendation, "Approve");
   assert.ok(adminRes.answer && adminRes.answer.includes("TKT901"));
+});
+
+test("promotions (BOGO, free gift, Buy 2 at ₹150), decimal prices, wholesale Case/Sheet hierarchy, and product type scanning", async () => {
+  const { s } = setup();
+
+  // 1. Soft Touch Fabric Liquid: ₹90 single, Buy 2 at ₹150 bundle pricing
+  const softRes = command(
+    s,
+    {
+      op: "product",
+      previous: 0,
+      product: {
+        id: -1,
+        name: "Soft Touch Fabric Liquid",
+        productType: "Fabric Liquid",
+        unit: "500 ml",
+        price: 9000,
+        costPrice: 6800,
+        mrpPrice: 9500,
+        stock: 20,
+        cat: 5,
+        aliases: "soft touch fabric conditioner",
+        active: true,
+        promo: { kind: "bundle_price", buyQty: 2, bundlePrice: 15000 },
+      },
+    },
+    true,
+  );
+  const softProd = s.products[softRes.id];
+  assert.equal(softProd.productType, "Fabric Liquid");
+  assert.equal(formatPromoBadge(softProd.promo), "Buy 2 for ₹150");
+  assert.equal(cost(softProd, 1), 9000);
+  assert.equal(cost(softProd, 2), 15000);
+  assert.equal(cost(softProd, 3), 24000);
+  assert.equal(cost(softProd, 4), 30000);
+
+  // Customer view sees promo & productType, never costPrice
+  const custSoft = view(s, false, user).products.find((p) => p.id === softRes.id);
+  assert.equal(custSoft.promo?.kind, "bundle_price");
+  assert.equal(custSoft.productType, "Fabric Liquid");
+  assert.equal(custSoft.costPrice, undefined);
+
+  // 2. Almond oil with free small pack + Item X at ₹7.50 (1 Case = 20 pcs) + Jeera 4 sheets x 10 = 40 packets
+  const almondRes = command(
+    s,
+    {
+      op: "product",
+      previous: 0,
+      product: {
+        id: -1,
+        name: "Bajaj Almond Drops Hair Oil",
+        productType: "Hair Oil",
+        unit: "200 ml",
+        price: 12000,
+        stock: 15,
+        cat: 5,
+        aliases: "almond oil hair oil",
+        active: true,
+        promo: { kind: "free_gift", buyQty: 1, giftText: "Free small pack" },
+      },
+    },
+    true,
+  );
+  assert.equal(formatPromoBadge(s.products[almondRes.id].promo), "Free small pack");
+
+  const itemXRes = command(
+    s,
+    {
+      op: "product",
+      previous: 0,
+      product: {
+        id: -1,
+        name: "Snack Bar X",
+        productType: "Snacks & Biscuits",
+        unit: "1 piece",
+        price: 750,
+        costPrice: 600,
+        mrpPrice: 750,
+        stock: 40,
+        cat: 3,
+        aliases: "item x",
+        active: true,
+        packSpec: { packName: "Case", packsPerCase: 20 },
+      },
+    },
+    true,
+  );
+  assert.equal(s.products[itemXRes.id].price, 750);
+  assert.equal(formatPackSpecLabel(s.products[itemXRes.id].packSpec), "1 Case = 20 pcs");
+
+  const jeeraRes = command(
+    s,
+    {
+      op: "product",
+      previous: 0,
+      product: {
+        id: -1,
+        name: "Jeera Pouch",
+        productType: "Spices / Masala Pack",
+        unit: "1 packet",
+        price: 1000,
+        costPrice: 800,
+        stock: 40,
+        cat: 2,
+        aliases: "jeera jelakara",
+        active: true,
+        packSpec: { packName: "sheets", packsPerCase: 4, itemsPerPack: 10 },
+      },
+    },
+    true,
+  );
+  assert.equal(
+    formatPackSpecLabel(s.products[jeeraRes.id].packSpec),
+    "4 sheets × 10 = 40 pcs",
+  );
+
+  // 3. Scanner productType differentiation + promo extraction
+  const [bath, dishLiq, hairOil, fabric] = await Promise.all([
+    scanProductInput({ text: "Lux Bath Soap 100 g MRP Rs 38" }, s.products),
+    scanProductInput({ text: "Pril Dishwash Liquid 500 ml MRP Rs 110" }, s.products),
+    scanProductInput({ text: "Bajaj Almond Oil 200 ml Free small pack MRP Rs 120" }, s.products),
+    scanProductInput({ text: "Comfort Fabric Liquid 500 ml Buy 2 at Rs 150" }, s.products),
+  ]);
+  assert.equal(bath.productType, "Bath Soap");
+  assert.equal(dishLiq.productType, "Dishwash Liquid");
+  assert.equal(hairOil.productType, "Hair Oil");
+  assert.match(hairOil.promoText || "", /free small pack/i);
+  assert.equal(fabric.productType, "Fabric Liquid");
+  assert.match(fabric.promoText || "", /buy 2 at rs 150/i);
 });

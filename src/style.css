@@ -2151,6 +2151,11 @@ video {
   width: 100%;
   max-height: 280px;
   object-fit: contain;
+  border-radius: 12px;
+}
+
+video {
+  background: #0f172a;
 }
 .photo-picker .photo {
   width: 72px;
@@ -4836,6 +4841,41 @@ body:has(.shop-dock):not(:has(dialog[open])) #notice {
   border: 1px solid #cce3d5;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.type-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.promo-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #fed7aa;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pack-calc-box {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid #dbe6df;
+  background: #f8fbf9;
 }
 
 .te-sub {

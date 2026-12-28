@@ -30,10 +30,20 @@ export type PriceHistoryEntry = {
   reason: string;
   at: number;
 };
+export type ProductPromo =
+  | { kind: "bogo"; buyQty: number; getQty: number; label?: string }
+  | { kind: "free_gift"; buyQty: number; giftText: string; label?: string }
+  | { kind: "bundle_price"; buyQty: number; bundlePrice: number; label?: string };
+export type ProductPackSpec = {
+  packName: string;
+  packsPerCase: number;
+  itemsPerPack?: number;
+};
 export type Product = {
   id: number;
   name: string;
   nameTe?: string;
+  productType?: string;
   unit: string;
   price: number;
   stock: number;
@@ -46,6 +56,8 @@ export type Product = {
   mrpHistory?: { price: number; active: false; changedAt: number }[];
   pricingRule?: PricingRule;
   priceHistory?: PriceHistoryEntry[];
+  promo?: ProductPromo;
+  packSpec?: ProductPackSpec;
   lowStockThreshold?: number;
   photo?: number;
   mediaId?: number;
@@ -280,12 +292,49 @@ export type RestockAlert = {
   notifiedAt?: number;
 };
 export const loose = (p: Product) => p.unit === "kg";
-export const cost = (p: Product, q: number) =>
-  Math.round((p.price * q) / (loose(p) ? 1000 : 1));
+export const cost = (p: Product, q: number) => {
+  if (
+    !loose(p) &&
+    p.promo?.kind === "bundle_price" &&
+    p.promo.buyQty >= 2 &&
+    p.promo.bundlePrice > 0
+  ) {
+    const qty = Math.max(0, Math.round(q));
+    const sets = Math.floor(qty / p.promo.buyQty);
+    const rem = qty % p.promo.buyQty;
+    return sets * p.promo.bundlePrice + rem * p.price;
+  }
+  return Math.round((p.price * q) / (loose(p) ? 1000 : 1));
+};
 export const bill = (ls: Line[]) => ls.reduce((a, l) => a + cost(l, l.qty), 0);
 export const money = (p: number) =>
   "₹" +
   (p / 100).toLocaleString("en-IN", { minimumFractionDigits: p % 100 ? 2 : 0 });
+
+export function formatPromoBadge(promo?: ProductPromo): string {
+  if (!promo) return "";
+  if (promo.label?.trim()) return promo.label.trim();
+  if (promo.kind === "bogo") {
+    return promo.buyQty === 1 && promo.getQty === 1
+      ? "Buy 1 Get 1 Free"
+      : `Buy ${promo.buyQty} Get ${promo.getQty} Free`;
+  }
+  if (promo.kind === "free_gift") {
+    return promo.buyQty > 1
+      ? `Buy ${promo.buyQty} · ${promo.giftText}`
+      : promo.giftText;
+  }
+  return `Buy ${promo.buyQty} for ${money(promo.bundlePrice)}`;
+}
+
+export function formatPackSpecLabel(spec?: ProductPackSpec): string {
+  if (!spec || spec.packsPerCase <= 0) return "";
+  if (spec.itemsPerPack && spec.itemsPerPack > 1) {
+    const total = spec.packsPerCase * spec.itemsPerPack;
+    return `${spec.packsPerCase} ${spec.packName} × ${spec.itemsPerPack} = ${total} pcs`;
+  }
+  return `1 ${spec.packName} = ${spec.packsPerCase} pcs`;
+}
 export const priceMarkupPercent = (costPrice: number, sellingPrice: number) =>
   costPrice > 0 ? ((sellingPrice - costPrice) / costPrice) * 100 : undefined;
 export const grossMarginPercent = (costPrice: number, sellingPrice: number) =>

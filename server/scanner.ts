@@ -12,11 +12,13 @@ const execFileAsync = promisify(execFile);
 
 export type ScannedProductDraft = {
   name: string;
+  productType: string;
   unit: string;
   price: number;
   cat: number;
   aliases: string;
   barcode?: string;
+  promoText?: string;
   qty: number;
   rawText: string;
   engine: string;
@@ -27,6 +29,7 @@ export type ScannedProductDraft = {
 type BrandRule = {
   keywords: RegExp;
   canonical?: string;
+  productType?: string;
   cat: number;
   aliases: string;
   defaultUnit?: string;
@@ -36,6 +39,7 @@ const BRAND_RULES: BrandRule[] = [
   {
     keywords: /\b(aashirvaad|ashirvad)\b.*\b(atta|wheat|chakki)\b|\b(aashirvaad|ashirvad)\b/i,
     canonical: "Aashirvaad whole wheat atta",
+    productType: "Flour / Atta",
     cat: 1,
     aliases: "atta pindi flour wheat గోధుమ",
     defaultUnit: "5 kg",
@@ -43,57 +47,101 @@ const BRAND_RULES: BrandRule[] = [
   {
     keywords: /\b(micron|micro\s*micron)\b|\bdishwash\s*bar\b.*\bleo\b|\bproduct\s+of\s+leo\b|\bleo\b/i,
     canonical: "Micron Dishwash Bar",
+    productType: "Dishwash Bar",
     cat: 5,
     aliases: "micron leo dishwash bar soap",
     defaultUnit: "1 pack",
   },
   {
-    keywords: /\bvim\b.*\b(bar|soap|gel|dish|liquid)\b|\bvim\b/i,
+    keywords: /\bvim\b.*\b(liquid|gel)\b|\bdish\s*wash(ing)?\s*(liquid|gel)\b|\bpril\b|\bexo\b.*\b(liquid|gel)\b/i,
+    productType: "Dishwash Liquid",
+    cat: 5,
+    aliases: "dishwash liquid gel vessel cleaner",
+    defaultUnit: "500 ml",
+  },
+  {
+    keywords: /\bvim\b.*\b(bar|soap|dish)\b|\bvim\b/i,
     canonical: "Vim soap",
+    productType: "Dishwash Bar",
     cat: 5,
     aliases: "vim bar dishwash soap",
     defaultUnit: "75 g",
   },
   {
-    keywords: /\b(lux|lifebuoy|dettol|santoor|dove|pears|medimix|cinthol)\b/i,
+    keywords: /\b(soft\s*touch|comfort|ezee)\b|\bfabric\s*(conditioner|liquid|softener|wash)\b|\bafter\s*wash\b/i,
+    productType: "Fabric Liquid",
     cat: 5,
-    aliases: "soap bath body",
+    aliases: "fabric conditioner liquid wash soft touch comfort",
+    defaultUnit: "500 ml",
+  },
+  {
+    keywords: /\b(bajaj\s*almond|almond\s*(drops?|oil)|parachute|navratna|indulekha|kesh\s*king|hair\s*oil)\b/i,
+    productType: "Hair Oil",
+    cat: 5,
+    aliases: "hair oil almond coconut తల నూనె",
+    defaultUnit: "200 ml",
+  },
+  {
+    keywords: /\b(lux|lifebuoy|dettol|santoor|dove|pears|medimix|cinthol|mysore\s*sandal|hamam|fiama|rexona)\b|\b(bath|toilet)\s*soap\b/i,
+    productType: "Bath Soap",
+    cat: 5,
+    aliases: "soap bath body సబ్బు",
     defaultUnit: "100 g",
   },
   {
-    keywords: /\b(surf\s*excel|rin|tide|wheel|ariel|ghadi|harpic|lizol|colin)\b/i,
+    keywords: /\b(surf\s*excel|rin|tide|wheel|ariel|ghadi)\b.*\b(liquid|matic\s*liquid)\b|\bliquid\s*detergent\b/i,
+    productType: "Liquid Detergent",
+    cat: 5,
+    aliases: "detergent liquid washing",
+    defaultUnit: "1 L",
+  },
+  {
+    keywords: /\b(harpic|lizol|colin|domex)\b/i,
+    productType: "Surface Cleaner",
+    cat: 5,
+    aliases: "toilet floor glass cleaner",
+    defaultUnit: "500 ml",
+  },
+  {
+    keywords: /\b(surf\s*excel|rin|tide|wheel|ariel|ghadi)\b/i,
+    productType: "Washing Powder",
     cat: 5,
     aliases: "detergent cleaner washing powder",
     defaultUnit: "1 kg",
   },
   {
     keywords: /\b(amul|nandini|heritage|vijaya|mother\s*dairy)\b/i,
+    productType: "Dairy",
     cat: 0,
-    aliases: "dairy milk butter ghee",
+    aliases: "dairy milk butter ghee పాలు",
     defaultUnit: "500 ml",
   },
   {
     keywords: /\b(fortune|freedom|saffola|gold\s*drop|sundrop|dhara)\b/i,
+    productType: "Cooking Oil",
     cat: 2,
     aliases: "oil cooking nune నూనె",
     defaultUnit: "1 L",
   },
   {
     keywords: /\b(india\s*gate|daawat|kohinoor|basmati|sona\s*masoori)\b/i,
+    productType: "Rice & Grains",
     cat: 1,
     aliases: "rice biyyam బియ్యం",
     defaultUnit: "1 kg",
   },
   {
     keywords: /\b(maggi|yippee|lays|kurkure|parle|britannia|good\s*day|marie|oreo|hide\s*&\s*seek|bingo|haldiram)\b/i,
+    productType: "Snacks & Biscuits",
     cat: 3,
     aliases: "snacks biscuits noodles",
     defaultUnit: "1 pack",
   },
   {
-    keywords: /\b(tata\s*salt|tata\s*sampann|everest|mdh|mtr|catch)\b/i,
+    keywords: /\b(tata\s*salt|tata\s*sampann|everest|mdh|mtr|catch|jeera|cumin|jelakara|aavalu|menthulu)\b/i,
+    productType: "Spices / Masala Pack",
     cat: 2,
-    aliases: "masala spices salt",
+    aliases: "masala spices salt jeera జీలకర్ర",
     defaultUnit: "100 g",
   },
   {
@@ -275,6 +323,56 @@ function matchExistingProduct(
   return best?.product;
 }
 
+export function inferProductType(text: string, cat?: number): string {
+  const s = text.toLowerCase();
+  const rule = BRAND_RULES.find((r) => r.keywords.test(text));
+  if (rule?.productType) return rule.productType;
+  if (/\bdish\s*wash(ing)?\s*(liquid|gel)\b|\b(vessel|utensil)\s*(liquid|gel)\b/.test(s))
+    return "Dishwash Liquid";
+  if (/\bdish\s*wash(ing)?\s*bar\b|\bscrub\s*bar\b/.test(s)) return "Dishwash Bar";
+  if (/\bfabric\s*(conditioner|liquid|softener)\b|\bsoft\s*touch\b/.test(s))
+    return "Fabric Liquid";
+  if (/\bliquid\s*detergent\b|\bwash(ing)?\s*liquid\b/.test(s))
+    return "Liquid Detergent";
+  if (/\b(bath|toilet|beauty|hand)\s*soap\b|\bsoap\b/.test(s)) return "Bath Soap";
+  if (/\b(hair\s*oil|almond\s*oil|coconut\s*oil)\b/.test(s)) return "Hair Oil";
+  if (/\b(sunflower|groundnut|mustard|cooking|edible)\s*oil\b|\boil\b/.test(s))
+    return "Cooking Oil";
+  if (/\b(shampoo|conditioner|face\s*wash|lotion|cream|paste|tooth\s*paste)\b/.test(s))
+    return "Personal Care";
+  if (/\b(detergent|surf|washing\s*powder)\b/.test(s)) return "Washing Powder";
+  if (/\b(cleaner|harpic|lizol|phenyl|disinfectant)\b/.test(s))
+    return "Surface Cleaner";
+  if (/\b(atta|maida|besan|flour|pindi|rava)\b/.test(s)) return "Flour / Atta";
+  if (/\b(jeera|masala|spice|turmeric|chilli|mirchi|pepper|salt)\b/.test(s))
+    return "Spices / Masala Pack";
+  if (/\b(milk|curd|paneer|butter|ghee|cheese)\b/.test(s)) return "Dairy";
+  if (/\b(biscuit|chips|namkeen|noodles|snack|chocolate)\b/.test(s))
+    return "Snacks & Biscuits";
+  if (/\b(tea|coffee|juice|cola|drink|beverage)\b/.test(s)) return "Beverage";
+  if (/\b(rice|biyyam|dal|pappu|sugar|jaggery|bellam)\b/.test(s))
+    return "Grains & Staples";
+  const byCat = [
+    "Dairy",
+    "Atta & Rice",
+    "Oil & Masala",
+    "Snacks & Biscuits",
+    "Beverage",
+    "Home & Personal Care",
+    "Fresh Produce",
+    "Bakery",
+    "Pulses & Staples",
+  ];
+  return (cat !== undefined && byCat[cat]) || "Grocery Pack";
+}
+
+function extractPromoText(text: string): string | undefined {
+  const m = text.match(
+    /\b(buy\s*\d+\s*get\s*\d+(?:\s*free)?|buy\s*\d+\s*(?:at|for)\s*(?:rs\.?|inr|₹)?\s*\d+|bogo|free\s+[a-z0-9 ]{3,24}\s*pack|\d+%\s*extra)\b/i,
+  );
+  return m ? m[0].replace(/\s+/g, " ").trim() : undefined;
+}
+
 export function analyzePacketText(
   rawText: string,
   products: Product[],
@@ -289,6 +387,11 @@ export function analyzePacketText(
   const barcode = barcodeHint?.trim() || extractBarcode(text);
   const name = cleanProductName(nameSourceText || text, rule);
   const cat = rule ? rule.cat : inferCategory(text);
+  const productType = inferProductType(
+    [nameSourceText || "", name, text].join(" "),
+    cat,
+  );
+  const promoText = extractPromoText(text);
   const matched = matchExistingProduct(name, barcode, products);
   const wordCount =
     name && name !== "Scanned Item" ? name.split(/\s+/).length : 0;
@@ -306,6 +409,7 @@ export function analyzePacketText(
 
   return {
     name: matched ? matched.name : name === "Scanned Item" ? "" : name,
+    productType: matched?.productType || productType,
     unit: matched ? matched.unit : unit,
     price: price > 0 ? price : matched?.price || 0,
     cat: matched ? matched.cat : cat,
@@ -316,6 +420,7 @@ export function analyzePacketText(
         .join(" ")
         .slice(0, 140),
     ...(barcode ? { barcode } : matched?.barcode ? { barcode: matched.barcode } : {}),
+    ...(promoText ? { promoText } : {}),
     qty: 1,
     rawText: text,
     engine,
@@ -467,13 +572,22 @@ function draftFromAiJson(
       ? rawBarcode
       : undefined;
   const matched = matchExistingProduct(name, barcode, products);
+  const rawType = String(parsed.productType || "").trim();
+  const productType =
+    matched?.productType ||
+    rawType ||
+    inferProductType([name, rawText].join(" "), catIdx);
+  const promoText =
+    String(parsed.promoText || "").trim() || extractPromoText(rawText);
   return {
     name: matched ? matched.name : name,
+    productType,
     unit: matched ? matched.unit : validUnit,
     price: price > 0 ? price : matched?.price || 0,
     cat: matched ? matched.cat : catIdx,
     aliases: String(parsed.aliases || name.toLowerCase()).slice(0, 140),
     ...(barcode ? { barcode } : {}),
+    ...(promoText ? { promoText } : {}),
     qty: 1,
     rawText,
     engine,
@@ -484,7 +598,7 @@ function draftFromAiJson(
 
 function visionPrompt() {
   return `Read this grocery product packet or label (even if rotated, tilted, upside down, or stylized brand art) and return JSON only:
-{"name": string (brand + product name e.g. "Micron Dishwash Bar", "Vim soap", "Aashirvaad whole wheat atta"), "unit": string (use "kg" only for loose items, else e.g. "75 g", "5 kg", "500 ml", "1 L", "1 pack"), "priceInr": number (0 if MRP is not visible), "category": one of ${JSON.stringify(cats)}, "barcode": string or "", "aliases": string, "rawText": string}.`;
+{"name": string (brand + product name e.g. "Micron Dishwash Bar", "Vim Dishwash Liquid", "Soft Touch Fabric Liquid", "Bajaj Almond Drops Hair Oil", "Aashirvaad whole wheat atta"), "productType": string (precise kind e.g. "Bath Soap", "Dishwash Bar", "Dishwash Liquid", "Fabric Liquid", "Hair Oil", "Cooking Oil", "Liquid Detergent", "Washing Powder", "Spices / Masala Pack", "Flour / Atta", "Dairy", "Snacks & Biscuits"), "unit": string (use "kg" only for loose items, else e.g. "75 g", "5 kg", "500 ml", "1 L", "1 pack"), "priceInr": number (0 if MRP is not visible), "category": one of ${JSON.stringify(cats)}, "barcode": string or "", "promoText": string (any printed promo like "Buy 1 Get 1", "Buy 2 at Rs 150", "Free small pack", else ""), "aliases": string, "rawText": string}.`;
 }
 
 async function runGeminiVision(
@@ -644,10 +758,10 @@ async function runOllamaVision(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       model,
-      prompt: `Read the brand, product name, weight/unit, and MRP Rs on this grocery packet. Reply JSON only: {"name":string,"unit":string,"priceInr":number,"category":string,"barcode":string,"aliases":string,"rawText":string}`,
+      prompt: visionPrompt(),
       images: [compact.toString("base64")],
       format: "json",
-      options: { num_ctx: 1024, num_predict: 120 },
+      options: { num_ctx: 2048, num_predict: 220 },
       keep_alive: "30m",
       stream: false,
     }),
@@ -679,9 +793,24 @@ export async function scanProductInput(
     const buf = Buffer.from(base64, "base64");
 
     // 1. Try fast Cloud Vision AI first if configured in .env
+    let visionMime = mimeType;
+    let visionBase64 = base64;
+    if (buf.length > 350_000 || mimeType !== "image/jpeg") {
+      try {
+        const normalized = await sharp(buf)
+          .rotate()
+          .resize({ width: input.fast ? 1024 : 1400, withoutEnlargement: true })
+          .jpeg({ quality: 86 })
+          .toBuffer();
+        visionMime = "image/jpeg";
+        visionBase64 = normalized.toString("base64");
+      } catch {
+        // Keep original payload if sharp fails
+      }
+    }
     for (const run of [
-      () => runGeminiVision(base64, mimeType, products),
-      () => runOpenAiVision(input.image!, products),
+      () => runGeminiVision(visionBase64, visionMime, products),
+      () => runOpenAiVision(`data:${visionMime};base64,${visionBase64}`, products),
     ]) {
       try {
         const aiResult = await run();
@@ -843,6 +972,7 @@ export async function scanProductInput(
     if (!combined || !initialDraft.name) {
       return {
         name: "",
+        productType: inferProductType(combined || "", initialDraft.cat || 0),
         unit: "1 pack",
         price: initialDraft.price || 0,
         cat: initialDraft.cat || 0,

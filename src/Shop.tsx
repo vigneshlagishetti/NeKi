@@ -59,6 +59,7 @@ import {
 import {
   Basket,
   Product,
+  formatPromoBadge,
   productTeluguLabel,
   scoreProductSearch,
   Line,
@@ -685,7 +686,13 @@ export default function Shop() {
           {productTeluguLabel(p) && (
             <small className="te-sub">{productTeluguLabel(p)}</small>
           )}
-          <small>{loose(p) ? "1 kg · Loose" : p.unit}</small>
+          <small>
+            {loose(p) ? "1 kg · Loose" : p.unit}
+            {p.productType ? ` · ${p.productType}` : ""}
+          </small>
+          {p.promo && (
+            <span className="promo-pill">{formatPromoBadge(p.promo)}</span>
+          )}
           {p.stock > 0 && p.stock <= (loose(p) ? 1000 : 5) && (
             <small className="low-stock-note">
               Only {loose(p) ? amount(p, p.stock) : p.stock} left
@@ -1749,9 +1756,17 @@ export default function Shop() {
                 <Photo p={p} />
               </div>
               <h2>{p.name}</h2>
-              {productTeluguLabel(p) && (
-                <small className="te-sub">{productTeluguLabel(p)}</small>
-              )}
+              <div className="row wrap" style={{ gap: 6 }}>
+                {productTeluguLabel(p) && (
+                  <span className="te-pill">{productTeluguLabel(p)}</span>
+                )}
+                {p.productType && (
+                  <span className="type-pill">{p.productType}</span>
+                )}
+                {p.promo && (
+                  <span className="promo-pill">{formatPromoBadge(p.promo)}</span>
+                )}
+              </div>
               <span>
                 {money(p.price)} / {p.unit} · {amount(p, p.stock)} available
               </span>
@@ -2155,6 +2170,11 @@ export default function Shop() {
                         <b>{l.name}</b>
                         <small>
                           {amount(l, l.qty)} · {money(cost(l, l.qty))}
+                          {l.promo?.kind === "bundle_price" && l.qty >= l.promo.buyQty
+                            ? ` (${formatPromoBadge(l.promo)} applied)`
+                            : l.promo
+                              ? ` · ${formatPromoBadge(l.promo)}`
+                              : ""}
                         </small>
                         {l.qty > l.stock && (
                           <small className="low-stock-note">

@@ -742,26 +742,41 @@ export async function evaluateAllAiAgents(): Promise<AiEvaluationReport> {
     },
   );
 
-  // 13. Packet OCR / Brand Classifier
+  // 13. Packet OCR / Brand & Product Type Classifier
   measure(
     "packet_scanner",
-    "Packet Brand, MRP & Unit Classifier",
+    "Packet Brand, Type, MRP & Promo Classifier",
     "POST /api/scan-product",
-    "Classify grocery packet label text (VIM BAR SOAP MRP Rs 5 75 g) cleanly",
-    "gemini-2.5-flash / Windows OCR + Rules",
+    "Distinguish Soap vs Dishwash Liquid vs Fabric Liquid, extract MRP, unit & bundle offers",
+    "gemini-2.5-flash / Ollama Vision / Windows OCR + Rules",
     async () => {
       const products = makeSeedCatalog();
-      const draft = await scanProductInput(
-        { text: "VIM BAR SOAP MRP Rs 5 75 g" },
-        products,
-      );
+      const [vimBar, vimLiq, softTouch, bathSoap] = await Promise.all([
+        scanProductInput({ text: "VIM BAR SOAP MRP Rs 5 75 g" }, products),
+        scanProductInput({ text: "Vim Dishwash Gel Liquid 500 ml MRP Rs 105" }, products),
+        scanProductInput({ text: "Soft Touch Fabric Liquid 500 ml Buy 2 at Rs 150" }, products),
+        scanProductInput({ text: "Lux Bath Soap 100 g MRP Rs 38" }, products),
+      ]);
       return {
-        engineUsed: draft.engine || "Brand Rule & Unit Parser",
+        engineUsed: vimBar.engine || "Brand Rule & Unit Parser",
         checks: [
           {
             label: "Classified brand & price (₹5 / 75 g)",
-            ok: /vim/i.test(draft.name) && draft.price === 500 && /75\s*g/i.test(draft.unit),
-            detail: `${draft.name} · ₹${draft.price / 100} · ${draft.unit}`,
+            ok: /vim/i.test(vimBar.name) && vimBar.price === 500 && /75\s*g/i.test(vimBar.unit),
+            detail: `${vimBar.name} [${vimBar.productType}] · ₹${vimBar.price / 100} · ${vimBar.unit}`,
+          },
+          {
+            label: "Distinguished Bath Soap vs Dishwash Liquid vs Fabric Liquid",
+            ok:
+              vimLiq.productType === "Dishwash Liquid" &&
+              softTouch.productType === "Fabric Liquid" &&
+              bathSoap.productType === "Bath Soap",
+            detail: `${vimLiq.productType}, ${softTouch.productType}, ${bathSoap.productType}`,
+          },
+          {
+            label: "Detected packet bundle offer (Buy 2 at Rs 150)",
+            ok: /buy\s*2\s*at\s*rs\s*150/i.test(softTouch.promoText || ""),
+            detail: softTouch.promoText || "none",
           },
         ],
       };
