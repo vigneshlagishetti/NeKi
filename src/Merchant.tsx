@@ -76,6 +76,7 @@ function UnifiedInventoryBar({
   const [status, setStatus] = useState("");
   const [aiNote, setAiNote] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
+  const [visionBusy, setVisionBusy] = useState(false);
 
   const availableProducts = s.products
     .filter((p) => p.active)
@@ -90,9 +91,9 @@ function UnifiedInventoryBar({
       ? entryChecks[0]
       : undefined;
 
-  async function runAiSearch() {
+  async function runAiSearch(manual = false) {
     const q = (searchTerm || query).trim();
-    if (!q) return;
+    if (q.length < 2) return;
     setAiBusy(true);
     try {
       const res = await fetch("/api/ai/smart-search", {
@@ -101,20 +102,78 @@ function UnifiedInventoryBar({
         body: JSON.stringify({ query: q, store: s.store?.id }),
       });
       if (res.status === 404) {
-        throw new Error(
-          "Restart the NeKi server (Ctrl+C then npm run dev) to activate AI search.",
-        );
+        if (manual) {
+          notice(
+            "Restart the NeKi server (Ctrl+C then npm run dev) to activate AI search.",
+            true,
+          );
+        }
+        return;
       }
       const data = await res.json();
-      if (!res.ok) throw new Error(data.message || "Search failed");
+      if (!res.ok) {
+        if (manual) notice(data.message || "Search failed", true);
+        return;
+      }
       const ids = Array.isArray(data.productIds) ? data.productIds : [];
       onAiIds(ids);
-      setAiNote(`${data.engine}: ${data.explanation}`);
-    } catch (err: any) {
-      notice(err?.message || "Could not run AI search", true);
+      if (manual || ids.length > 0) {
+        setAiNote(`${data.engine}: ${data.explanation}`);
+      }
+    } catch {
+      if (manual) notice("Could not run AI search", true);
     } finally {
       setAiBusy(false);
     }
+  }
+
+  useEffect(() => {
+    const clean = (searchTerm || query).trim();
+    if (clean.length < 2) return;
+    const t = setTimeout(() => {
+      void runAiSearch(false);
+    }, 280);
+    return () => clearTimeout(t);
+  }, [query, searchTerm, s.store?.id]);
+
+  function runVisionSearch(file?: File) {
+    readImageFile(file, 3000000, notice, async (dataUrl) => {
+      setVisionBusy(true);
+      try {
+        const res = await fetch("/api/scan-product", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-neki": "merchant" },
+          body: JSON.stringify({ image: dataUrl }),
+        });
+        const d = await res.json();
+        if (!res.ok) {
+          notice(d.message || "Could not recognize packet", true);
+          return;
+        }
+        const matched =
+          d.matchedProductId !== undefined
+            ? s.products.find((p) => p.id === Number(d.matchedProductId))
+            : undefined;
+        const term = matched?.name || d.barcode || d.name || "";
+        if (!term || term === "Scanned Item") {
+          notice("Could not read product text or barcode from photo", true);
+          return;
+        }
+        setQuery(term);
+        setStatus("");
+        if (matched) {
+          onAiIds([matched.id]);
+          setAiNote(`AI Vision (${d.engine}): matched ${matched.name}`);
+        } else {
+          onAiIds(undefined);
+          setAiNote(`AI Vision (${d.engine}): searched "${term}"`);
+        }
+      } catch {
+        notice("Vision search failed", true);
+      } finally {
+        setVisionBusy(false);
+      }
+    });
   }
 
   function submit(product: Product, qty: number) {
@@ -145,7 +204,7 @@ function UnifiedInventoryBar({
         onSubmit={(e) => {
           e.preventDefault();
           if (ready?.required) submit(ready.product, ready.required);
-          else if (query.trim().length >= 2) void runAiSearch();
+          else if (query.trim().length >= 2) void runAiSearch(true);
         }}
       >
         <input
@@ -159,6 +218,25 @@ function UnifiedInventoryBar({
             setAiNote("");
           }}
         />
+        <label
+          className="outline blue-tint enter-btn inv-vision-btn"
+          title="AI Vision Search: snap or upload a packet photo to find product"
+          style={{ cursor: "pointer" }}
+        >
+          <Camera size={15} />
+          <span>{visionBusy ? "Vision..." : "Vision"}</span>
+          <input
+            type="file"
+            accept="image/*"
+            capture="environment"
+            style={{ display: "none" }}
+            disabled={visionBusy}
+            onChange={(e) => {
+              runVisionSearch(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
+        </label>
         {ready?.required && (
           <button type="submit" className="primary enter-btn">
             Deduct {amount(ready.product, ready.required)}
@@ -169,7 +247,7 @@ function UnifiedInventoryBar({
             type="button"
             className="outline blue-tint enter-btn"
             disabled={aiBusy}
-            onClick={runAiSearch}
+            onClick={() => void runAiSearch(true)}
           >
             <Sparkles size={14} />
             <span>{aiBusy ? "AI..." : "AI Search"}</span>
@@ -3802,13 +3880,6 @@ export default function Merchant() {
               }}
             />
           )}
-          {page === "Inventory" && (
-            <UnifiedInventoryBar
-              query={q}
-              setQuery={Q}
-              onAiIds={setInvAiIds}
-            />
-          )}
           {page === "Queue" && (
             <>
               <div className="row tabs order-status-pills">
@@ -4084,6 +4155,12 @@ export default function Merchant() {
                   )}
                 </div>
               )}
+
+              <UnifiedInventoryBar
+                query={q}
+                setQuery={Q}
+                onAiIds={setInvAiIds}
+              />
 
               <div className="inv-toolbar">
                 <div className="inv-filter-pills">
