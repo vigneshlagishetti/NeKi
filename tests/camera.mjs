@@ -404,13 +404,13 @@ test("Real-time AI Camera, 360 Sweep, ProductPhotoPicker, Vision Search, Dealer 
     const luxPhoto = luxCard.locator("img[src*='/api/product-photo/']");
     await luxPhoto.waitFor();
 
-    // B. 360° Multi-Side Sweep & Winsor Person Telemetry Detection in Chrome
+    // B. 360° Multi-Side Sweep & Vinsa Person Telemetry Detection in Chrome
     await page.getByRole("button", { name: /Scan packet \/ Photo/i }).click();
     const dialog360 = page.getByRole("dialog", { name: /Scan packet to add stock/i });
     await dialog360.waitFor();
-    // Toggle Winsor voice announcements on & verify accessible toggle
+    // Toggle Vinsa voice announcements on & verify accessible toggle
     await page.evaluate(() => {
-      // Simulate blank scene with a face detected for Winsor Person HUD test
+      // Simulate blank scene with a face detected for Vinsa Person HUD test
       const origGUM = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
       (window).FaceDetector = class {
         async detect() {
@@ -433,12 +433,12 @@ test("Real-time AI Camera, 360 Sweep, ProductPhotoPicker, Vision Search, Dealer 
       };
     });
     await dialog360.getByRole("button", { name: "Use live camera" }).click();
-    await dialog360.getByRole("button", { name: /Enable Winsor voice/i }).click();
-    await dialog360.locator(".ai-cam-live-card .winsor-badge.kind-person").waitFor({ timeout: 10000 });
+    await dialog360.getByRole("button", { name: /Enable Vinsa voice/i }).click();
+    await dialog360.locator(".ai-cam-live-card .vinsa-badge.kind-person").waitFor({ timeout: 10000 });
     await dialog360.getByRole("button", { name: /360° Multi-Side/i }).click();
-    // 4 angles captured & thumbnails rendered
+    // 4 human-paced angles captured & thumbnails rendered (can also tap Snap Side Now / Finish)
     await dialog360.locator('img[alt="Side 2"]').waitFor({ timeout: 8000 });
-    await dialog360.locator('img[alt="Side 4"]').waitFor({ timeout: 8000 });
+    await dialog360.locator('img[alt="Side 4"]').waitFor({ timeout: 12000 });
     // Closes camera cleanly after sweep finishes and scans all 4 sides
     await dialog360.locator('img[alt="Scanned packet"]').waitFor();
     await dialog360.getByRole("button", { name: "Close" }).click();

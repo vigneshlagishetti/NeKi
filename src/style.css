@@ -2223,12 +2223,12 @@ video {
   box-shadow: 0 0 0 999px rgba(15, 23, 42, 0.22);
 }
 
-@keyframes winsorSweep {
+@keyframes vinsaSweep {
   0% { transform: translateY(-100%); }
   100% { transform: translateY(420%); }
 }
 
-.winsor-scanline {
+.vinsa-scanline {
   width: 100%;
   height: 22%;
   background: linear-gradient(
@@ -2237,7 +2237,7 @@ video {
     rgba(52, 211, 153, 0.35),
     rgba(16, 185, 129, 0)
   );
-  animation: winsorSweep 1.8s ease-in-out infinite;
+  animation: vinsaSweep 1.8s ease-in-out infinite;
 }
 
 .ai-cam-controls {
@@ -2268,7 +2268,7 @@ video {
   border-color: rgba(251, 191, 36, 0.85);
 }
 
-.winsor-badge {
+.vinsa-badge {
   display: inline-block;
   padding: 2px 7px;
   border-radius: 999px;
@@ -2279,23 +2279,23 @@ video {
   color: #d1fae5;
 }
 
-.winsor-badge.kind-person {
+.vinsa-badge.kind-person {
   background: #0369a1;
   color: #e0f2fe;
 }
 
-.winsor-badge.kind-receipt {
+.vinsa-badge.kind-receipt {
   background: #92400e;
   color: #fef3c7;
 }
 
-.winsor-badge.kind-object,
-.winsor-badge.kind-shelf {
+.vinsa-badge.kind-object,
+.vinsa-badge.kind-shelf {
   background: #334155;
   color: #e2e8f0;
 }
 
-.winsor-tag {
+.vinsa-tag {
   display: inline-block;
   padding: 1px 6px;
   border-radius: 6px;

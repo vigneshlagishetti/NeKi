@@ -727,6 +727,8 @@ function ScanStockModal({
   const scanningRef = useRef(false);
   const scanSeqRef = useRef(0);
   const sweepAbortRef = useRef(false);
+  const sweepFinishEarlyRef = useRef(false);
+  const sweepSnapNowRef = useRef<(() => void) | undefined>(undefined);
   const dirtyRef = useRef(false);
   const usedCameraRef = useRef(false);
   const [cameraOn, setCameraOn] = useState(false);
@@ -807,7 +809,7 @@ function ScanStockModal({
     const FaceDet = (window as any).FaceDetector;
     const faceDetector = FaceDet ? new FaceDet({ fastMode: true, maxDetectedFaces: 3 }) : undefined;
 
-    function speakWinsor(phrase: string) {
+    function speakVinsa(phrase: string) {
       if (!voiceSpeak || !phrase.trim() || !window.speechSynthesis) return;
       const now = Date.now();
       if (
@@ -910,7 +912,7 @@ function ScanStockModal({
 
       // Compact 512px JPEG (~20 KB) for near-instant real-time Vision AI inference
       const liveFrame = encodeVideoFrame(video, canvas, 512, 0.74);
-      setAutoNote("Winsor is analyzing…");
+      setAutoNote("Vinsa AI is analyzing…");
       const ok = await runScan(
         {
           image: liveFrame,
@@ -919,7 +921,7 @@ function ScanStockModal({
         },
         !force,
         faceCount,
-        speakWinsor,
+        speakVinsa,
       );
       if (ok && !cancelled && autoLock) {
         setPreview(encodeVideoFrame(video, canvas, 960, 0.86));
@@ -1038,29 +1040,29 @@ function ScanStockModal({
         d.confident && d.name && d.name !== "Scanned Item",
       );
       if (autoMode && !detected) {
-        const winsorKind =
+        const vinsaKind =
           d.sceneKind && d.sceneKind !== "blank"
             ? d.sceneKind
             : clientFaces > 0
               ? "person"
               : "blank";
-        if (winsorKind !== "blank") {
+        if (vinsaKind !== "blank") {
           const summaryText =
-            winsorKind === "person" && !d.sceneSummary?.toLowerCase().includes("person")
+            vinsaKind === "person" && !d.sceneSummary?.toLowerCase().includes("person")
               ? `Person in view (${clientFaces} face) — hold a grocery item to scan`
-              : String(d.sceneSummary || `${winsorKind} detected`);
+              : String(d.sceneSummary || `${vinsaKind} detected`);
           setLiveHit({
             name: "",
-            productType: d.productType || (winsorKind === "person" ? "Person" : "Object"),
+            productType: d.productType || (vinsaKind === "person" ? "Person" : "Object"),
             unit: d.unit || "1 pack",
             price: 0,
-            engine: String(d.engine || "Winsor AI").split(" (")[0],
-            sceneKind: winsorKind,
+            engine: String(d.engine || "Vinsa AI").split(" (")[0],
+            sceneKind: vinsaKind,
             sceneSummary: summaryText,
             visualTags:
               Array.isArray(d.visualTags) && d.visualTags.length
                 ? d.visualTags
-                : winsorKind === "person"
+                : vinsaKind === "person"
                   ? ["Person"]
                   : [],
             suggestedAction: d.suggestedAction || "show_product",
@@ -1068,12 +1070,12 @@ function ScanStockModal({
           setAutoNote(summaryText);
           onSpeak?.(summaryText);
         } else {
-          setAutoNote("Winsor is scanning — present packet, bottle, receipt, or person");
+          setAutoNote("Vinsa AI scanning — present packet, bottle, receipt, or person");
         }
         return false;
       }
       if (autoMode && detected) {
-        const engShort = String(d.engine || "Winsor AI").split(" (")[0];
+        const engShort = String(d.engine || "Vinsa AI").split(" (")[0];
         setLiveHit({
           name: d.name,
           productType: d.productType || "",
@@ -1197,28 +1199,56 @@ function ScanStockModal({
     }
     dirtyRef.current = false;
     sweepAbortRef.current = false;
+    sweepFinishEarlyRef.current = false;
     setSweepActive(true);
     const canvas = document.createElement("canvas");
     const frames: string[] = [];
-    const prompts = [
-      "Side 1/4: Front label",
-      "Side 2/4: Rotate slowly (net weight ml/g)",
-      "Side 3/4: Back (MRP & barcode)",
-      "Side 4/4: Top / remaining side",
+    const nextSideCues = [
+      "Side 1/4: Front label snapped!",
+      "Side 2/4: Turn slowly to Side (ml / g)…",
+      "Side 3/4: Turn slowly to Back (MRP & Barcode)…",
+      "Side 4/4: Turn to Top / Last side…",
     ];
     for (let i = 0; i < 4; i++) {
-      if (sweepAbortRef.current || !videoRef.current) break;
-      setAutoNote(prompts[i]);
+      if (sweepAbortRef.current || sweepFinishEarlyRef.current || !videoRef.current) break;
+      if (i > 0) {
+        if (voiceSpeak && window.speechSynthesis) {
+          try {
+            window.speechSynthesis.cancel();
+            window.speechSynthesis.speak(
+              new SpeechSynthesisUtterance(nextSideCues[i]),
+            );
+          } catch {
+            // ignore
+          }
+        }
+        for (let secs = 2; secs >= 1; secs--) {
+          if (sweepAbortRef.current || sweepFinishEarlyRef.current) break;
+          setAutoNote(`${nextSideCues[i]} (${secs}s — or tap Snap Side Now)`);
+          await new Promise<void>((resolve) => {
+            const t = window.setTimeout(resolve, 1100);
+            sweepSnapNowRef.current = () => {
+              window.clearTimeout(t);
+              resolve();
+            };
+          });
+          sweepSnapNowRef.current = undefined;
+          if (sweepAbortRef.current || sweepFinishEarlyRef.current) break;
+        }
+      }
+      if (sweepAbortRef.current || sweepFinishEarlyRef.current || !videoRef.current) break;
+      setAutoNote(`Captured Side ${i + 1}/4 ✓`);
       const frameUrl = encodeVideoFrame(video, canvas, 896, 0.84);
       frames.push(frameUrl);
       setPreview(frames[0]);
       setExtraAngles(frames.slice(1));
-      if (i < 3) {
-        await new Promise((r) => window.setTimeout(r, 700));
-      }
     }
+    sweepSnapNowRef.current = undefined;
     setSweepActive(false);
-    if (!frames.length) return;
+    if (sweepAbortRef.current || !frames.length) {
+      setAutoNote("");
+      return;
+    }
     setCameraOn(false);
     setAutoNote("");
     await runScan({
@@ -1376,14 +1406,14 @@ function ScanStockModal({
               />
               <div className="ai-cam-hud row between">
                 <span className="ai-cam-pill">
-                  <Sparkles size={12} /> Winsor AI Camera · {camRes}
+                  <Sparkles size={12} /> Vinsa AI Camera · {camRes}
                 </span>
                 <div className="row" style={{ gap: 6 }}>
                   <button
                     type="button"
                     className={"ai-cam-icon" + (voiceSpeak ? " active" : "")}
-                    title={voiceSpeak ? "Mute Winsor voice" : "Enable Winsor voice announcements"}
-                    aria-label={voiceSpeak ? "Mute Winsor voice" : "Enable Winsor voice"}
+                    title={voiceSpeak ? "Mute Vinsa voice" : "Enable Vinsa voice announcements"}
+                    aria-label={voiceSpeak ? "Mute Vinsa voice" : "Enable Vinsa voice"}
                     onClick={() => setVoiceSpeak((v) => !v)}
                   >
                     {voiceSpeak ? <Volume2 size={14} /> : <VolumeX size={14} />}
@@ -1425,7 +1455,7 @@ function ScanStockModal({
                 </div>
               </div>
               <div className="ai-cam-reticle" aria-hidden="true">
-                {autoAiScan && <div className="winsor-scanline" />}
+                {autoAiScan && <div className="vinsa-scanline" />}
               </div>
               {liveHit && (
                 <div
@@ -1438,7 +1468,7 @@ function ScanStockModal({
                     <div className="row wrap" style={{ gap: 6 }}>
                       <span
                         className={
-                          "winsor-badge kind-" + (liveHit.sceneKind || "product")
+                          "vinsa-badge kind-" + (liveHit.sceneKind || "product")
                         }
                       >
                         {liveHit.sceneKind === "person"
@@ -1465,7 +1495,7 @@ function ScanStockModal({
                     {liveHit.visualTags && liveHit.visualTags.length > 0 && (
                       <div className="row wrap" style={{ gap: 4, marginTop: 2 }}>
                         {liveHit.visualTags.slice(0, 4).map((t) => (
-                          <span key={t} className="winsor-tag">
+                          <span key={t} className="vinsa-tag">
                             {t}
                           </span>
                         ))}
@@ -1525,25 +1555,55 @@ function ScanStockModal({
               </div>
               {autoNote && <small className="grow">{autoNote}</small>}
             </div>
-            <div className="row" style={{ gap: 8 }}>
-              <button
-                type="button"
-                className="primary grow"
-                disabled={sweepActive}
-                onClick={captureFrame}
-              >
-                <Camera size={16} /> Capture manually now
-              </button>
-              <button
-                type="button"
-                className="outline blue-tint"
-                disabled={sweepActive}
-                title="Rotate bottle/box slowly to capture 4 sides and combine with AI Vision"
-                onClick={() => void capture360Sweep()}
-              >
-                <Sparkles size={15} /> {sweepActive ? "Scanning 4 sides..." : "360° Multi-Side"}
-              </button>
-            </div>
+            {sweepActive ? (
+              <div className="row wrap" style={{ gap: 8 }}>
+                <button
+                  type="button"
+                  className="primary grow"
+                  onClick={() => sweepSnapNowRef.current?.()}
+                >
+                  Snap Side Now
+                </button>
+                <button
+                  type="button"
+                  className="outline blue-tint"
+                  onClick={() => {
+                    sweepFinishEarlyRef.current = true;
+                    sweepSnapNowRef.current?.();
+                  }}
+                >
+                  Done → Analyze ({1 + extraAngles.length})
+                </button>
+                <button
+                  type="button"
+                  className="outline"
+                  onClick={() => {
+                    sweepAbortRef.current = true;
+                    sweepSnapNowRef.current?.();
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <div className="row" style={{ gap: 8 }}>
+                <button
+                  type="button"
+                  className="primary grow"
+                  onClick={captureFrame}
+                >
+                  <Camera size={16} /> Capture manually now
+                </button>
+                <button
+                  type="button"
+                  className="outline blue-tint"
+                  title="Guided 360° slow rotation scan (2.2s per side)"
+                  onClick={() => void capture360Sweep()}
+                >
+                  <Sparkles size={15} /> 360° Multi-Side
+                </button>
+              </div>
+            )}
           </div>
         )}
         {preview && (
@@ -1601,7 +1661,7 @@ function ScanStockModal({
             </div>
           </div>
         )}
-        {scanning && <aside>Winsor is analyzing product shape, label &amp; net weight…</aside>}
+        {scanning && <aside>Vinsa AI is analyzing product shape, label &amp; net weight…</aside>}
         {engine && (
           <aside className="stack">
             <div className="row between">
@@ -4969,30 +5029,16 @@ export default function Merchant() {
           )}
           {page === "Inventory" && (
             <>
+              <UnifiedInventoryBar
+                query={q}
+                setQuery={Q}
+                onAiIds={setInvAiIds}
+              />
+
               <div className="inv-actions-bar">
                 <button
                   type="button"
                   className="primary"
-                  onClick={() => {
-                    setRateDeskTab("sheet");
-                    setShowRateDesk(true);
-                  }}
-                >
-                  <TrendingUp size={16} /> Daily Rate &amp; Margin Desk
-                </button>
-                <button
-                  type="button"
-                  className="outline blue-tint"
-                  onClick={() => {
-                    setRateDeskTab("copilot");
-                    setShowRateDesk(true);
-                  }}
-                >
-                  <FileText size={16} /> Scan Dealer Receipt (+Stock)
-                </button>
-                <button
-                  type="button"
-                  className="outline"
                   onClick={() => setShowScan(true)}
                 >
                   <Camera size={16} /> Scan packet / Photo
@@ -5018,58 +5064,23 @@ export default function Merchant() {
                   type="button"
                   className="outline"
                   onClick={() => {
-                    setBatchDraft(undefined);
-                    setShowBatch(true);
+                    setRateDeskTab("sheet");
+                    setShowRateDesk(true);
                   }}
                 >
-                  Add supplier batch
+                  <TrendingUp size={16} /> Daily Rate &amp; Margin Desk
                 </button>
                 <button
                   type="button"
-                  className="outline"
-                  onClick={() => setShowImport(true)}
+                  className="outline blue-tint"
+                  onClick={() => {
+                    setRateDeskTab("copilot");
+                    setShowRateDesk(true);
+                  }}
                 >
-                  Import CSV
+                  <FileText size={16} /> Scan Dealer Receipt (+Stock)
                 </button>
               </div>
-              {(() => {
-                const activeProds = s.products.filter((p) => p.active);
-                const costEntered = activeProds.filter((p) => (p.costPrice || 0) > 0);
-                const belowOrThin = costEntered.filter((p) => {
-                  const m = grossMarginPercent(p.costPrice || 0, p.price) ?? 0;
-                  return p.price < (p.costPrice || 0) || m < (p.pricingRule?.minMarginPct ?? 3);
-                });
-                const avgMarkup = costEntered.length
-                  ? costEntered.reduce(
-                      (acc, p) => acc + (priceMarkupPercent(p.costPrice || 0, p.price) || 0),
-                      0,
-                    ) / costEntered.length
-                  : undefined;
-                return (
-                  <div className="inv-pulse-strip">
-                    <button
-                      type="button"
-                      className="pulse-chip"
-                      onClick={() => setShowRateDesk(true)}
-                    >
-                      <span>Dealer costs filled</span>
-                      <b>{costEntered.length} / {activeProds.length}</b>
-                    </button>
-                    <button
-                      type="button"
-                      className={"pulse-chip" + (belowOrThin.length > 0 ? " warn" : "")}
-                      onClick={() => setShowRateDesk(true)}
-                    >
-                      <span>Margin alerts</span>
-                      <b>{belowOrThin.length}</b>
-                    </button>
-                    <div className="pulse-chip">
-                      <span>Avg markup</span>
-                      <b>{avgMarkup !== undefined ? `${avgMarkup.toFixed(1)}%` : "Set costs"}</b>
-                    </div>
-                  </div>
-                );
-              })()}
 
               <button
                 type="button"
@@ -5086,123 +5097,172 @@ export default function Merchant() {
               >
                 <Sparkles size={15} />
                 <span>
-                  Smart Tools · Low-Stock Buy List · Expiring · Telugu Names
+                  Smart Tools · Batches · CSV · AI Restock &amp; Telugu
                   {lowStockItems.length + expiringBatches.length > 0
                     ? ` (${lowStockItems.length + expiringBatches.length})`
                     : ""}
                 </span>
               </button>
 
-              {invToolTab === "assistants" && (
-                <div className="card stack inv-assistant-drawer">
-                  <div className="auth-segmented" role="tablist" aria-label="Smart inventory tools">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={invAiSubTab === "restock"}
-                      className={
-                        "auth-seg-btn" +
-                        (invAiSubTab === "restock" ? " active" : "")
-                      }
-                      onClick={() => setInvAiSubTab("restock")}
-                    >
-                      Low-Stock Buy List
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={invAiSubTab === "expiry"}
-                      className={
-                        "auth-seg-btn" +
-                        (invAiSubTab === "expiry" ? " active" : "")
-                      }
-                      onClick={() => setInvAiSubTab("expiry")}
-                    >
-                      Expiring Discounts
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={invAiSubTab === "telugu"}
-                      className={
-                        "auth-seg-btn" +
-                        (invAiSubTab === "telugu" ? " active" : "")
-                      }
-                      onClick={() => setInvAiSubTab("telugu")}
-                    >
-                      Telugu Names
-                    </button>
-                  </div>
-                  {invAiSubTab === "restock" && (
-                    <MerchantRestockPlanner
-                      onOpenBatch={(draft) => {
-                        setBatchDraft(draft);
-                        setShowBatch(true);
-                      }}
-                    />
-                  )}
-                  {invAiSubTab === "expiry" && <MerchantClearanceAgent />}
-                  {invAiSubTab === "telugu" && (
-                    <div className="stack" style={{ gap: 8 }}>
-                      <b>Auto-Add Telugu &amp; Romanized Search Names</b>
-                      <small>
-                        Helps customers and staff search items in Telugu (పాలు, పిండి, బెల్లం, నూనె) or phonetic English (aavalu, mentlulu, jelakara).
-                      </small>
+              {invToolTab === "assistants" && (() => {
+                const activeProds = s.products.filter((p) => p.active);
+                const costEntered = activeProds.filter((p) => (p.costPrice || 0) > 0);
+                const belowOrThin = costEntered.filter((p) => {
+                  const m = grossMarginPercent(p.costPrice || 0, p.price) ?? 0;
+                  return p.price < (p.costPrice || 0) || m < (p.pricingRule?.minMarginPct ?? 3);
+                });
+                const avgMarkup = costEntered.length
+                  ? costEntered.reduce(
+                      (acc, p) => acc + (priceMarkupPercent(p.costPrice || 0, p.price) || 0),
+                      0,
+                    ) / costEntered.length
+                  : undefined;
+                return (
+                  <div className="card stack inv-assistant-drawer">
+                    <div className="inv-pulse-strip">
                       <button
                         type="button"
-                        className="primary"
-                        disabled={indexBusy}
-                        onClick={async () => {
-                          setIndexBusy(true);
-                          try {
-                            const res = await fetch("/api/ai/index-catalog", {
-                              method: "POST",
-                              headers: {
-                                "Content-Type": "application/json",
-                                "x-neki": "merchant",
-                              },
-                              body: JSON.stringify({ store: s.store?.id }),
-                            });
-                            if (res.status === 404) {
-                              throw new Error(
-                                "Restart the NeKi server (Ctrl+C then npm run dev) to activate new AI routes.",
-                              );
-                            }
-                            const data = await res.json();
-                            if (!res.ok) throw new Error(data.message || "Indexing failed");
-                            if (Array.isArray(data.items) && data.items.length) {
-                              await act(
-                                { op: "index_catalog", items: data.items },
-                                () =>
-                                  notice(
-                                    `Added Telugu & English search names to ${data.items.length} products (${data.engine})`,
-                                  ),
-                              );
-                            }
-                          } catch (err: any) {
-                            notice(err?.message || "Could not index catalog", true);
-                          } finally {
-                            setIndexBusy(false);
-                          }
+                        className="pulse-chip"
+                        onClick={() => setShowRateDesk(true)}
+                      >
+                        <span>Dealer costs</span>
+                        <b>{costEntered.length} / {activeProds.length}</b>
+                      </button>
+                      <button
+                        type="button"
+                        className={"pulse-chip" + (belowOrThin.length > 0 ? " warn" : "")}
+                        onClick={() => setShowRateDesk(true)}
+                      >
+                        <span>Margin alerts</span>
+                        <b>{belowOrThin.length}</b>
+                      </button>
+                      <div className="pulse-chip">
+                        <span>Avg markup</span>
+                        <b>{avgMarkup !== undefined ? `${avgMarkup.toFixed(1)}%` : "Set costs"}</b>
+                      </div>
+                    </div>
+                    <div className="row wrap" style={{ gap: 8 }}>
+                      <button
+                        type="button"
+                        className="outline"
+                        onClick={() => {
+                          setBatchDraft(undefined);
+                          setShowBatch(true);
                         }}
                       >
-                        <Sparkles size={15} />
-                        <span>
-                          {indexBusy
-                            ? "Adding Telugu names..."
-                            : "Update Telugu & English Names for All Products"}
-                        </span>
+                        Add supplier batch
+                      </button>
+                      <button
+                        type="button"
+                        className="outline"
+                        onClick={() => setShowImport(true)}
+                      >
+                        Import CSV
                       </button>
                     </div>
-                  )}
-                </div>
-              )}
-
-              <UnifiedInventoryBar
-                query={q}
-                setQuery={Q}
-                onAiIds={setInvAiIds}
-              />
+                    <div className="auth-segmented" role="tablist" aria-label="Smart inventory tools">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={invAiSubTab === "restock"}
+                        className={
+                          "auth-seg-btn" +
+                          (invAiSubTab === "restock" ? " active" : "")
+                        }
+                        onClick={() => setInvAiSubTab("restock")}
+                      >
+                        Low-Stock Buy List
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={invAiSubTab === "expiry"}
+                        className={
+                          "auth-seg-btn" +
+                          (invAiSubTab === "expiry" ? " active" : "")
+                        }
+                        onClick={() => setInvAiSubTab("expiry")}
+                      >
+                        Expiring Discounts
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={invAiSubTab === "telugu"}
+                        className={
+                          "auth-seg-btn" +
+                          (invAiSubTab === "telugu" ? " active" : "")
+                        }
+                        onClick={() => setInvAiSubTab("telugu")}
+                      >
+                        Telugu Names
+                      </button>
+                    </div>
+                    {invAiSubTab === "restock" && (
+                      <MerchantRestockPlanner
+                        onOpenBatch={(draft) => {
+                          setBatchDraft(draft);
+                          setShowBatch(true);
+                        }}
+                      />
+                    )}
+                    {invAiSubTab === "expiry" && <MerchantClearanceAgent />}
+                    {invAiSubTab === "telugu" && (
+                      <div className="stack" style={{ gap: 8 }}>
+                        <b>Auto-Add Telugu &amp; Romanized Search Names</b>
+                        <small>
+                          Helps customers and staff search items in Telugu (పాలు, పిండి, బెల్లం, నూనె) or phonetic English (aavalu, mentlulu, jelakara).
+                        </small>
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={indexBusy}
+                          onClick={async () => {
+                            setIndexBusy(true);
+                            try {
+                              const res = await fetch("/api/ai/index-catalog", {
+                                method: "POST",
+                                headers: {
+                                  "Content-Type": "application/json",
+                                  "x-neki": "merchant",
+                                },
+                                body: JSON.stringify({ store: s.store?.id }),
+                              });
+                              if (res.status === 404) {
+                                throw new Error(
+                                  "Restart the NeKi server (Ctrl+C then npm run dev) to activate new AI routes.",
+                                );
+                              }
+                              const data = await res.json();
+                              if (!res.ok) throw new Error(data.message || "Indexing failed");
+                              if (Array.isArray(data.items) && data.items.length) {
+                                await act(
+                                  { op: "index_catalog", items: data.items },
+                                  () =>
+                                    notice(
+                                      `Added Telugu & English search names to ${data.items.length} products (${data.engine})`,
+                                    ),
+                                );
+                              }
+                            } catch (err: any) {
+                              notice(err?.message || "Could not index catalog", true);
+                            } finally {
+                              setIndexBusy(false);
+                            }
+                          }}
+                        >
+                          <Sparkles size={15} />
+                          <span>
+                            {indexBusy
+                              ? "Adding Telugu names..."
+                              : "Update Telugu & English Names for All Products"}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="inv-toolbar">
                 <div className="inv-filter-pills">
@@ -5256,20 +5316,10 @@ export default function Merchant() {
                   ))}
                 </select>
               </div>
-              {lowStockItems.length > 0 && (
+              {lowStockItems.length > 0 && invFilter === "LowStock" && (
                 <small className="workflow-help">
                   Out / low stock: {lowStockItems.map((p) => p.name).join(", ")}
                 </small>
-              )}
-              {expiringBatches.length > 0 && (
-                <aside className="stock-warning">
-                  <span>
-                    Batches expiring soon:{" "}
-                    {expiringBatches
-                      .map((b) => b.batchCode + " (" + b.expiryDate + ")")
-                      .join(", ")}
-                  </span>
-                </aside>
               )}
               {showScan && (
                 <ScanStockModal

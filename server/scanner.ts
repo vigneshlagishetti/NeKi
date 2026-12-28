@@ -11,7 +11,7 @@ import { cats, Product } from "../src/model";
 
 const execFileAsync = promisify(execFile);
 
-export type WinsorSceneKind =
+export type VinsaSceneKind =
   | "product"
   | "hand_with_product"
   | "loose_grocery"
@@ -35,7 +35,7 @@ export type ScannedProductDraft = {
   engine: string;
   matchedProductId?: number;
   confident?: boolean;
-  sceneKind?: WinsorSceneKind;
+  sceneKind?: VinsaSceneKind;
   sceneSummary?: string;
   visualTags?: string[];
   suggestedAction?:
@@ -451,7 +451,7 @@ export function analyzePacketText(
     : name === "Scanned Item"
       ? ""
       : name;
-  const sceneKind: WinsorSceneKind = looksLikeInvoice
+  const sceneKind: VinsaSceneKind = looksLikeInvoice
     ? "receipt"
     : confident && resolvedName
       ? "product"
@@ -813,7 +813,7 @@ if ($engine) {
   return buckets.map((b) => b.join(preserveLines ? "\n" : " ").trim());
 }
 
-const VALID_SCENE_KINDS = new Set<WinsorSceneKind>([
+const VALID_SCENE_KINDS = new Set<VinsaSceneKind>([
   "product",
   "hand_with_product",
   "loose_grocery",
@@ -846,20 +846,20 @@ function draftFromAiJson(
   products: Product[],
   engine: string,
 ): ScannedProductDraft | undefined {
-  const rawScene = String(parsed?.sceneKind || "").trim().toLowerCase() as WinsorSceneKind;
+  const rawScene = String(parsed?.sceneKind || "").trim().toLowerCase() as VinsaSceneKind;
   const sceneSummaryRaw = String(parsed?.sceneSummary || "").trim();
   const visualTags = Array.isArray(parsed?.visualTags)
     ? parsed.visualTags.map((x: any) => String(x || "").trim()).filter(Boolean).slice(0, 5)
     : [];
   const name = String(parsed?.name || "").trim();
 
-  // Handle Winsor AI non-grocery or scene-only frames cleanly (Person, Receipt, Shelf, Everyday Object)
+  // Handle Vinsa AI non-grocery or scene-only frames cleanly (Person, Receipt, Shelf, Everyday Object)
   if (!name) {
     if (
       sceneSummaryRaw ||
       ["person", "receipt", "shelf", "object"].includes(rawScene)
     ) {
-      const kind: WinsorSceneKind = VALID_SCENE_KINDS.has(rawScene)
+      const kind: VinsaSceneKind = VALID_SCENE_KINDS.has(rawScene)
         ? rawScene
         : "object";
       const suggestedAction: ScannedProductDraft["suggestedAction"] =
@@ -932,7 +932,7 @@ function draftFromAiJson(
     inferProductType([name, rawText].join(" "), catIdx);
   const promoText =
     String(parsed.promoText || "").trim() || extractPromoText(rawText);
-  const sceneKind: WinsorSceneKind = VALID_SCENE_KINDS.has(rawScene)
+  const sceneKind: VinsaSceneKind = VALID_SCENE_KINDS.has(rawScene)
     ? rawScene
     : validUnit === "kg"
       ? "loose_grocery"
@@ -966,8 +966,8 @@ function draftFromAiJson(
 function visionPrompt(angleCount = 1, products: Product[] = []) {
   const multiNote =
     angleCount > 1
-      ? `You are Winsor AI analyzing ${angleCount} angled photos of the SAME scene/product (front, rotated side with ml/g, back MRP/barcode). Combine details across all angles.`
-      : `You are Winsor AI, an intelligent fast kirana vision camera that identifies people, hands holding items, grocery packs, loose grains/dal, soap bars, receipts, or non-grocery objects.`;
+      ? `You are Vinsa AI analyzing ${angleCount} angled photos of the SAME scene/product (front, rotated side with ml/g, back MRP/barcode). Combine details across all angles.`
+      : `You are Vinsa AI, an intelligent fast kirana vision camera that identifies people, hands holding items, grocery packs, loose grains/dal, soap bars, receipts, or non-grocery objects.`;
   const catalogHint = products.length
     ? `\nStore SKUs (prefer exact match if same brand & size): ${products
         .filter((p) => p.active)
@@ -985,7 +985,7 @@ Return compact JSON only (keep rawText under 60 chars):
 {"sceneKind":"product"|"hand_with_product"|"loose_grocery"|"person"|"receipt"|"shelf"|"object","sceneSummary":string,"visualTags":string[],"name":string,"productType":string,"unit":string,"priceInr":number,"category":one of ${JSON.stringify(cats)},"barcode":string,"promoText":string,"aliases":string,"rawText":string}`;
 }
 
-const WINSOR_VISION_SCHEMA = {
+const VINSA_VISION_SCHEMA = {
   type: "object",
   properties: {
     sceneKind: {
@@ -1045,7 +1045,7 @@ async function runGeminiVision(
         response_format: {
           type: "text",
           mime_type: "application/json",
-          schema: WINSOR_VISION_SCHEMA,
+          schema: VINSA_VISION_SCHEMA,
         },
       }),
       new Promise<never>((_, rej) =>
@@ -1057,7 +1057,7 @@ async function runGeminiVision(
       return draftFromAiJson(
         safeParseAiJson(interaction.output_text),
         products,
-        `Winsor AI Vision (${primaryModel})`,
+        `Vinsa AI Vision (${primaryModel})`,
       );
     }
   } catch (err: any) {
@@ -1103,7 +1103,7 @@ async function runGeminiVision(
   return draftFromAiJson(
     safeParseAiJson(text),
     products,
-    `Winsor AI Vision (${fallbackModel})`,
+    `Vinsa AI Vision (${fallbackModel})`,
   );
 }
 
@@ -1329,7 +1329,7 @@ async function runOllamaVision(
   return draftFromAiJson(
     safeParseAiJson(data.response),
     products,
-    "Winsor Local Vision (" + model + ")",
+    "Vinsa Local Vision (" + model + ")",
   );
 }
 
