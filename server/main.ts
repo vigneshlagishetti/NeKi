@@ -3462,7 +3462,7 @@ async function main() {
     res.setHeader("X-Permitted-Cross-Domain-Policies", "none");
     res.setHeader(
       "Permissions-Policy",
-      "geolocation=(self), camera=(self), microphone=()",
+      "geolocation=(self), camera=(self), microphone=(self)",
     );
     if (isHttps) {
       res.setHeader(

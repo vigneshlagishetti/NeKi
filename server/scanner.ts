@@ -622,9 +622,12 @@ async function runGeminiVision(
             ],
           },
         ],
-        generationConfig: { responseMimeType: "application/json" },
+        generationConfig: {
+          responseMimeType: "application/json",
+          thinkingConfig: { thinkingBudget: 0 },
+        },
       }),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(7000),
     },
   );
   if (!res.ok) return undefined;
@@ -681,7 +684,7 @@ async function resolveOllamaVisionModel(host: string): Promise<string | undefine
   }
   try {
     const res = await fetch(host + "/api/tags", {
-      signal: AbortSignal.timeout(1200),
+      signal: AbortSignal.timeout(250),
     });
     if (!res.ok) {
       cachedOllamaModel = { value: undefined, until: Date.now() + 15000 };
@@ -765,7 +768,7 @@ async function runOllamaVision(
       keep_alive: "30m",
       stream: false,
     }),
-    signal: AbortSignal.timeout(90000),
+    signal: AbortSignal.timeout(20000),
   });
   if (!res.ok) return undefined;
   const data: any = await res.json();
@@ -792,15 +795,53 @@ export async function scanProductInput(
     const base64 = match[2];
     const buf = Buffer.from(base64, "base64");
 
-    // 1. Try fast Cloud Vision AI first if configured in .env
+    // 1. Decode any QR / barcode synchronously inside ~10ms first
+    let qrValue: string | undefined;
+    try {
+      const { data, info } = await sharp(buf)
+        .rotate()
+        .resize({ width: 960, withoutEnlargement: true })
+        .ensureAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      const qr = jsQR(new Uint8ClampedArray(data), info.width, info.height);
+      if (qr?.data) qrValue = qr.data;
+    } catch {
+      // ignore QR decode error
+    }
+
+    // Immediate match if QR or caller-supplied barcode is already in catalog
+    const immediateBarcode = input.barcode || qrValue;
+    if (immediateBarcode) {
+      const directHit = matchExistingProduct("", immediateBarcode, products);
+      if (directHit) {
+        return {
+          name: directHit.name,
+          productType:
+            directHit.productType || inferProductType(directHit.name, directHit.cat),
+          unit: directHit.unit,
+          price: directHit.price,
+          cat: directHit.cat,
+          aliases: directHit.aliases,
+          barcode: immediateBarcode,
+          qty: 1,
+          rawText: immediateBarcode,
+          engine: "Instant Barcode AI Match",
+          confident: true,
+          matchedProductId: directHit.id,
+        };
+      }
+    }
+
+    // 2. Try fast Cloud Vision AI (768px/896px compact JPEG + thinkingBudget=0 -> ~0.6-1.3s)
     let visionMime = mimeType;
     let visionBase64 = base64;
-    if (buf.length > 350_000 || mimeType !== "image/jpeg") {
+    if (buf.length > 120_000 || mimeType !== "image/jpeg") {
       try {
         const normalized = await sharp(buf)
           .rotate()
-          .resize({ width: input.fast ? 1024 : 1400, withoutEnlargement: true })
-          .jpeg({ quality: 86 })
+          .resize({ width: input.fast ? 768 : 960, withoutEnlargement: true })
+          .jpeg({ quality: 80 })
           .toBuffer();
         visionMime = "image/jpeg";
         visionBase64 = normalized.toString("base64");
@@ -820,75 +861,94 @@ export async function scanProductInput(
       }
     }
 
-    // 2. Check QR / barcode inside the image via jsQR
-    let qrValue: string | undefined;
-    try {
-      const { data, info } = await sharp(buf)
-        .rotate()
-        .resize({ width: 1200, withoutEnlargement: true })
-        .ensureAlpha()
-        .raw()
-        .toBuffer({ resolveWithObject: true });
-      const qr = jsQR(new Uint8ClampedArray(data), info.width, info.height);
-      if (qr?.data) qrValue = qr.data;
-    } catch {
-      // ignore QR decode error
-    }
-
-    // 3. Fast Local Multi-Angle + Center-Crop OCR (single batch in fast/live mode)
+    // 3. Fast Two-Stage Local Multi-Angle + Center-Crop OCR
+    // Stage 0 scans just 0-deg full + 0-deg center (~250-400ms) and returns early if confident!
     const id = randomUUID();
-    const cardinalAngles = [0, 90, 180, 270];
-    const centerFiles = [
-      join(tmpdir(), `neki-scan-${id}-ctr0.png`),
-      join(tmpdir(), `neki-scan-${id}-ctrhi.png`),
-      join(tmpdir(), `neki-scan-${id}-ctrneg.png`),
+    const uprightFiles = [
+      join(tmpdir(), `neki-scan-${id}-u0.png`),
+      join(tmpdir(), `neki-scan-${id}-uctr.png`),
     ];
-    const stage1Files = [
-      ...cardinalAngles.map((a) => join(tmpdir(), `neki-scan-${id}-c${a}.png`)),
-      ...centerFiles,
+    const extraAngles = [90, 180, 270];
+    const extraFiles = [
+      ...extraAngles.map((a) => join(tmpdir(), `neki-scan-${id}-e${a}.png`)),
+      join(tmpdir(), `neki-scan-${id}-ctrhi.png`),
     ];
     const stage2Files = input.fast
       ? []
       : [
           join(tmpdir(), `neki-scan-${id}-m15.png`),
           join(tmpdir(), `neki-scan-${id}-p15.png`),
-          join(tmpdir(), `neki-scan-${id}-hi.png`),
           join(tmpdir(), `neki-scan-${id}-neg.png`),
-          join(tmpdir(), `neki-scan-${id}-blue.png`),
         ];
     let ocrText = "";
     let bestPassText = "";
     try {
       const baseImg = await sharp(buf)
         .rotate()
-        .resize({ width: input.fast ? 1100 : 1600, withoutEnlargement: true })
+        .resize({ width: input.fast ? 960 : 1280, withoutEnlargement: true })
         .normalize()
         .png()
         .toBuffer();
-      const centerImg = await prepareCenterCrop(buf, 1400);
+      const centerImg = await prepareCenterCrop(buf, input.fast ? 960 : 1200);
 
+      // Stage 0: fast upright + center OCR check
       await Promise.all([
-        ...cardinalAngles.map((angle, i) =>
-          (angle ? sharp(baseImg).rotate(angle) : sharp(baseImg)).toFile(
-            stage1Files[i],
-          ),
+        sharp(baseImg).toFile(uprightFiles[0]),
+        sharp(centerImg || baseImg).sharpen().toFile(uprightFiles[1]),
+      ]);
+      const stage0Outputs = await runWindowsOcrTagged(uprightFiles);
+      const stage0Scores = stage0Outputs.map((txt) => ({
+        txt,
+        score: scoreOcrText(txt),
+      }));
+      stage0Scores.sort((a, b) => b.score - a.score);
+      const fastBest = stage0Scores[0];
+      const fastCombined = [
+        ...stage0Scores.filter((s) => s.score >= 4).map((s) => s.txt),
+        qrValue,
+        input.text,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .trim();
+      const fastDraft = analyzePacketText(
+        fastCombined || input.barcode || "",
+        products,
+        immediateBarcode,
+        "Fast OCR + Stock Agent",
+        fastBest?.score >= 4 ? fastBest.txt : undefined,
+      );
+      if (fastDraft.confident) {
+        return fastDraft;
+      }
+
+      // Escalate to rotated & high-contrast passes only when upright wasn't confident
+      await Promise.all([
+        ...extraAngles.map((angle, i) =>
+          sharp(baseImg).rotate(angle).toFile(extraFiles[i]),
         ),
         ...(centerImg
           ? [
-              sharp(centerImg).sharpen().toFile(centerFiles[0]),
-              sharp(centerImg).greyscale().normalize().sharpen().toFile(centerFiles[1]),
-              sharp(centerImg).greyscale().negate().normalize().sharpen().toFile(centerFiles[2]),
+              sharp(centerImg).greyscale().normalize().sharpen().toFile(extraFiles[3]),
             ]
           : []),
       ]);
-      const batch1Files = centerImg
-        ? stage1Files
-        : stage1Files.slice(0, cardinalAngles.length);
-      const batch1Outputs = await runWindowsOcrTagged(batch1Files);
-      const cardinalOutputs = batch1Outputs.slice(0, cardinalAngles.length);
-      const centerOutputs = batch1Outputs
-        .slice(cardinalAngles.length)
-        .filter((t) => scoreOcrText(t) >= 4);
+      const batchExtraFiles = centerImg
+        ? extraFiles
+        : extraFiles.slice(0, extraAngles.length);
+      const extraOutputs = await runWindowsOcrTagged(batchExtraFiles);
+
+      const cardinalAngles = [0, 90, 180, 270];
+      const cardinalOutputs = [
+        stage0Outputs[0],
+        extraOutputs[0] || "",
+        extraOutputs[1] || "",
+        extraOutputs[2] || "",
+      ];
+      const centerOutputs = [
+        stage0Outputs[1],
+        ...extraOutputs.slice(extraAngles.length),
+      ].filter((t) => scoreOcrText(t) >= 4);
 
       const scored = cardinalOutputs.map((txt, idx) => ({
         angle: cardinalAngles[idx],
@@ -898,8 +958,12 @@ export async function scanProductInput(
       scored.sort((a, b) => b.score - a.score);
       const best = scored[0];
 
+      // Skip skewed Stage 2 entirely when no readable characters appeared at all across 0/90/180/270
+      const anyReadable = [...stage0Outputs, ...extraOutputs].some(
+        (t) => t.replace(/[^a-zA-Z0-9]/g, "").length >= 2,
+      );
       let validStage2: string[] = [];
-      if (!input.fast) {
+      if (!input.fast && anyReadable) {
         const focusBase = centerImg || baseImg;
         const upright = best.angle
           ? await sharp(focusBase).rotate(best.angle).png().toBuffer()
@@ -907,9 +971,7 @@ export async function scanProductInput(
         await Promise.all([
           sharp(upright).rotate(-15, { background: "#ffffff" }).toFile(stage2Files[0]),
           sharp(upright).rotate(15, { background: "#ffffff" }).toFile(stage2Files[1]),
-          sharp(upright).greyscale().normalize().sharpen().toFile(stage2Files[2]),
-          sharp(upright).greyscale().negate().normalize().toFile(stage2Files[3]),
-          sharp(upright).extractChannel("blue").normalize().toFile(stage2Files[4]),
+          sharp(upright).greyscale().negate().normalize().toFile(stage2Files[2]),
         ]);
         const stage2Outputs = await runWindowsOcrTagged(stage2Files);
         validStage2 = stage2Outputs.filter((t) => scoreOcrText(t) >= 4);
@@ -939,7 +1001,9 @@ export async function scanProductInput(
       ]);
     } finally {
       await Promise.all(
-        [...stage1Files, ...stage2Files].map((f) => unlink(f).catch(() => {})),
+        [...uprightFiles, ...extraFiles, ...stage2Files].map((f) =>
+          unlink(f).catch(() => {}),
+        ),
       );
     }
 
@@ -1031,8 +1095,11 @@ export async function scanListPhoto(
                 ],
               },
             ],
+            generationConfig: {
+              thinkingConfig: { thinkingBudget: 0 },
+            },
           }),
-          signal: AbortSignal.timeout(15000),
+          signal: AbortSignal.timeout(10000),
         },
       );
       if (res.ok) {

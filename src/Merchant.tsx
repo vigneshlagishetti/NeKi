@@ -7,21 +7,27 @@ import {
   ClipboardList,
   FileText,
   LifeBuoy,
+  Mic,
   Package,
   Settings,
   ShieldCheck,
   Sparkles,
+  SwitchCamera,
   TrendingUp,
   Users,
+  Zap,
 } from "lucide-react";
 import {
   AccountMenu,
   Auth,
   Brand,
+  HighResCameraHandle,
+  openHighResCamera,
   PasswordStrength,
   Photo,
   Pop,
   QR,
+  requestMicPermissionForVoice,
   SiteFooter,
   WeightInput,
   cache,
@@ -81,6 +87,7 @@ function UnifiedInventoryBar({
   const [aiNote, setAiNote] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
   const [visionBusy, setVisionBusy] = useState(false);
+  const [voiceBusy, setVoiceBusy] = useState(false);
 
   const availableProducts = s.products
     .filter((p) => p.active)
@@ -180,6 +187,45 @@ function UnifiedInventoryBar({
     });
   }
 
+  async function startVoiceSearch() {
+    const SpeechRec =
+      (window as any).SpeechRecognition ||
+      (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      notice("Voice search works in Chrome/Android; type item or tap Vision.", true);
+      return;
+    }
+    const perm = await requestMicPermissionForVoice();
+    if (perm === "denied") {
+      notice("Microphone permission blocked — allow Microphone in browser site settings.", true);
+      return;
+    }
+    try {
+      const rec = new SpeechRec();
+      rec.lang = "en-IN";
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      setVoiceBusy(true);
+      rec.onresult = (ev: any) => {
+        const res = ev?.results?.[ev.results.length - 1];
+        const spoken = String(res?.[0]?.transcript || "").trim();
+        if (spoken) {
+          setQuery(spoken);
+          setStatus("");
+        }
+        if (res?.isFinal && spoken) {
+          setVoiceBusy(false);
+          void runAiSearch(true);
+        }
+      };
+      rec.onerror = () => setVoiceBusy(false);
+      rec.onend = () => setVoiceBusy(false);
+      rec.start();
+    } catch {
+      setVoiceBusy(false);
+    }
+  }
+
   function submit(product: Product, qty: number) {
     act(
       { op: "deduct", id: product.id, qty },
@@ -222,6 +268,15 @@ function UnifiedInventoryBar({
             setAiNote("");
           }}
         />
+        <button
+          type="button"
+          className={"outline enter-btn" + (voiceBusy ? " blue-tint" : "")}
+          title="Speak item name in English or తెలుగు"
+          aria-label="Voice search inventory"
+          onClick={() => void startVoiceSearch()}
+        >
+          <Mic size={15} />
+        </button>
         <label
           className="outline blue-tint enter-btn inv-vision-btn"
           title="AI Vision Search: snap or upload a packet photo to find product"
@@ -424,27 +479,6 @@ function encodeVideoFrame(
   return canvas.toDataURL("image/jpeg", quality);
 }
 
-async function openCameraStream(): Promise<MediaStream> {
-  if (!navigator.mediaDevices?.getUserMedia) {
-    throw new Error("Camera API unavailable");
-  }
-  try {
-    return await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: { ideal: "environment" },
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-      },
-      audio: false,
-    });
-  } catch {
-    return await navigator.mediaDevices.getUserMedia({
-      video: true,
-      audio: false,
-    });
-  }
-}
-
 async function waitForVideoFrame(video: HTMLVideoElement): Promise<boolean> {
   if (video.readyState >= 2 && video.videoWidth > 0) return true;
   await new Promise<void>((resolve) => {
@@ -530,7 +564,8 @@ function ProductPhotoPicker({
     let stream: MediaStream | undefined;
     (async () => {
       try {
-        stream = await openCameraStream();
+        const cam = await openHighResCamera({ facingMode: "environment" });
+        stream = cam.stream;
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
           return;
@@ -681,10 +716,18 @@ function ScanStockModal({
 }) {
   const { act, notice } = useApp();
   const videoRef = useRef<HTMLVideoElement>(null);
+  const camHandleRef = useRef<HighResCameraHandle | undefined>(undefined);
   const scanningRef = useRef(false);
   const scanSeqRef = useRef(0);
+  const dirtyRef = useRef(false);
   const usedCameraRef = useRef(false);
   const [cameraOn, setCameraOn] = useState(false);
+  const [autoAiScan, setAutoAiScan] = useState(true);
+  const [camRes, setCamRes] = useState("HD");
+  const [hasTorch, setHasTorch] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState("");
   const [scanning, setScanning] = useState(false);
   const [autoNote, setAutoNote] = useState("");
   const [preview, setPreview] = useState("");
@@ -748,7 +791,7 @@ function ScanStockModal({
         diff += Math.abs(data[i] - prevSample[i]);
       }
       prevSample = new Uint8ClampedArray(data);
-      return diff / (32 * 32) < 16;
+      return diff / (32 * 32) < 24;
     }
 
     let steadyMisses = 0;
@@ -772,23 +815,48 @@ function ScanStockModal({
           // ignore BarcodeDetector frame errors
         }
       }
+      if (detectedBarcode) {
+        const localHit = products.find(
+          (p) => p.barcode && p.barcode.toLowerCase() === detectedBarcode.toLowerCase(),
+        );
+        if (localHit) {
+          const snap = encodeVideoFrame(video, canvas, 768, 0.84);
+          setPreview(snap);
+          setEngine("Instant Barcode AI Match");
+          setRawText(detectedBarcode);
+          setMatchedId(localHit.id);
+          setAddNew(false);
+          setName(localHit.name);
+          setProductType(localHit.productType || "");
+          setUnit(localHit.unit);
+          setPriceInr(String(localHit.price / 100));
+          setMrpInr(localHit.mrpPrice ? String(localHit.mrpPrice / 100) : String(localHit.price / 100));
+          setCat(localHit.cat);
+          setBarcode(detectedBarcode);
+          setAliases(localHit.aliases);
+          setQty("1");
+          setCameraOn(false);
+          return;
+        }
+      }
+      if (!force && !autoAiScan && !detectedBarcode) return;
       if (!force && !detectedBarcode && !isFrameSteady(video)) {
         steadyMisses = 0;
-        setAutoNote("Hold packet inside frame & keep steady…");
+        setAutoNote("AI Camera focusing… hold packet steady inside brackets");
         return;
       }
       const deepRetry = steadyMisses >= 2;
       const dataUrl = encodeVideoFrame(
         video,
         canvas,
-        deepRetry ? 1280 : 960,
-        deepRetry ? 0.9 : 0.82,
+        deepRetry ? 960 : 768,
+        deepRetry ? 0.86 : 0.80,
       );
       setPreview(dataUrl);
       setAutoNote(
         deepRetry
-          ? "Running deep scan / Vision AI on packet…"
-          : "Packet captured — scanning…",
+          ? "AI Vision analyzing packet…"
+          : "AI Camera reading packet…",
       );
       const ok = await runScan(
         {
@@ -807,21 +875,41 @@ function ScanStockModal({
 
     async function start() {
       try {
-        stream = await openCameraStream();
+        const cam = await openHighResCamera({
+          deviceId: selectedDeviceId || undefined,
+          facingMode: "environment",
+        });
+        camHandleRef.current = cam;
+        stream = cam.stream;
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
+        setCamRes(cam.resolution);
+        setHasTorch(cam.hasTorch);
+        setTorchOn(false);
+        navigator.mediaDevices
+          ?.enumerateDevices?.()
+          .then((devs) => {
+            if (!cancelled) {
+              setVideoDevices(devs.filter((d) => d.kind === "videoinput"));
+            }
+          })
+          .catch(() => {});
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play().catch(() => {});
         }
-        setAutoNote("Auto-scanning… hold packet steady in front of camera");
+        setAutoNote(
+          autoAiScan
+            ? "AI Camera ready — point at packet or barcode"
+            : "Camera ready — tap Capture & AI Scan",
+        );
         timer = window.setTimeout(async function loop() {
           if (cancelled) return;
           await grabAndScan(false);
-          if (!cancelled) timer = window.setTimeout(loop, 750);
-        }, 550);
+          if (!cancelled) timer = window.setTimeout(loop, 420);
+        }, 180);
       } catch {
         notice("Camera unavailable — upload a packet photo instead", true);
         setCameraOn(false);
@@ -830,10 +918,12 @@ function ScanStockModal({
     start();
     return () => {
       cancelled = true;
+      camHandleRef.current = undefined;
+      setTorchOn(false);
       if (timer) clearTimeout(timer);
       stream?.getTracks().forEach((t) => t.stop());
     };
-  }, [cameraOn]);
+  }, [cameraOn, selectedDeviceId, autoAiScan]);
 
   async function runScan(
     payload: {
@@ -885,6 +975,9 @@ function ScanStockModal({
       setAppendBack(false);
       setEngine(d.engine || "");
       setRawText(d.rawText || "");
+      if (dirtyRef.current) {
+        return false;
+      }
       setMatchedId(d.matchedProductId);
       setAddNew(d.matchedProductId === undefined);
       setName(d.name || "");
@@ -929,6 +1022,7 @@ function ScanStockModal({
   }
 
   function onFile(file?: File) {
+    dirtyRef.current = false;
     readImageFile(file, 15000000, notice, (dataUrl) => {
       setPreview(dataUrl);
       setCameraOn(false);
@@ -937,13 +1031,14 @@ function ScanStockModal({
   }
 
   async function captureFrame() {
+    dirtyRef.current = false;
     const video = videoRef.current;
     if (!video || !(await waitForVideoFrame(video))) {
       notice("Camera frame not ready yet — hold steady and tap again", true);
       return;
     }
     const canvas = document.createElement("canvas");
-    const dataUrl = encodeVideoFrame(video, canvas, 1280, 0.88);
+    const dataUrl = encodeVideoFrame(video, canvas, 960, 0.86);
     let detectedBarcode = "";
     try {
       const Detector = (window as any).BarcodeDetector;
@@ -970,6 +1065,9 @@ function ScanStockModal({
       : undefined;
 
   function saveScanned(keepOpen: boolean) {
+    scanSeqRef.current += 1;
+    scanningRef.current = false;
+    setScanning(false);
     const addQty = Math.max(1, Math.round(Number(qty || 1)));
     const pricePaise = Math.max(1, Math.round(Number(priceInr) * 100));
     const afterSave = () => {
@@ -977,6 +1075,7 @@ function ScanStockModal({
         close();
         return;
       }
+      dirtyRef.current = false;
       setPreview("");
       setEngine("");
       setRawText("");
@@ -1097,26 +1196,68 @@ function ScanStockModal({
         </div>
         {cameraOn && (
           <div className="stack">
-            <div style={{ position: "relative" }}>
+            <div className="ai-cam-frame">
               <video autoPlay muted playsInline ref={videoRef} />
-              <div
-                style={{
-                  position: "absolute",
-                  inset: "12% 16%",
-                  border: "2px dashed rgba(255,255,255,.78)",
-                  borderRadius: 12,
-                  pointerEvents: "none",
-                  boxShadow: "0 0 0 999px rgba(0,0,0,.18)",
-                }}
-              />
+              <div className="ai-cam-hud row between">
+                <span className="ai-cam-pill">
+                  <Sparkles size={12} /> AI Camera · {camRes}
+                </span>
+                <div className="row" style={{ gap: 6 }}>
+                  {hasTorch && (
+                    <button
+                      type="button"
+                      className="ai-cam-icon"
+                      title={torchOn ? "Turn flash off" : "Turn flash on"}
+                      aria-label={torchOn ? "Turn flash off" : "Turn flash on"}
+                      onClick={async () => {
+                        const next = !torchOn;
+                        if (await camHandleRef.current?.setTorch(next)) {
+                          setTorchOn(next);
+                        }
+                      }}
+                    >
+                      <Zap size={14} />
+                    </button>
+                  )}
+                  {videoDevices.length > 1 && (
+                    <button
+                      type="button"
+                      className="ai-cam-icon"
+                      title="Switch camera lens"
+                      aria-label="Switch camera lens"
+                      onClick={() => {
+                        const idx = videoDevices.findIndex(
+                          (d) => d.deviceId === selectedDeviceId,
+                        );
+                        const next =
+                          videoDevices[(idx + 1) % videoDevices.length];
+                        if (next?.deviceId) setSelectedDeviceId(next.deviceId);
+                      }}
+                    >
+                      <SwitchCamera size={14} />
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="ai-cam-reticle" aria-hidden="true" />
             </div>
-            {autoNote && <aside>{autoNote}</aside>}
+            <div className="row between wrap ai-cam-controls">
+              <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
+                <input
+                  type="checkbox"
+                  checked={autoAiScan}
+                  onChange={(e) => setAutoAiScan(e.target.checked)}
+                />
+                <span>Auto AI detect</span>
+              </label>
+              {autoNote && <small className="grow">{autoNote}</small>}
+            </div>
             <button
               type="button"
               className="primary"
               onClick={captureFrame}
             >
-              Capture manually now
+              <Camera size={16} /> Capture manually now
             </button>
           </div>
         )}
@@ -1212,7 +1353,10 @@ function ScanStockModal({
               value={name}
               readOnly={Boolean(matched && !addNew)}
               placeholder="e.g. Vim soap"
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                dirtyRef.current = true;
+                setName(e.target.value);
+              }}
             />
           </label>
           <div className="row">
@@ -1222,7 +1366,10 @@ function ScanStockModal({
                 required
                 value={unit}
                 readOnly={Boolean(matched && !addNew)}
-                onChange={(e) => setUnit(e.target.value)}
+                onChange={(e) => {
+                  dirtyRef.current = true;
+                  setUnit(e.target.value);
+                }}
               />
             </label>
             <label className="grow">
@@ -1234,7 +1381,10 @@ function ScanStockModal({
                 step="0.01"
                 placeholder="Enter Sell / MRP ₹"
                 value={priceInr}
-                onChange={(e) => setPriceInr(e.target.value)}
+                onChange={(e) => {
+                  dirtyRef.current = true;
+                  setPriceInr(e.target.value);
+                }}
               />
             </label>
           </div>
@@ -1429,14 +1579,14 @@ function ScanStockModal({
           <div className="row">
             <button
               className="primary grow"
-              disabled={scanning || !name || !priceInr}
+              disabled={!name || !priceInr}
             >
               {matched && !addNew ? "Add to existing stock" : "Add to stock"}
             </button>
             <button
               type="button"
               className="outline"
-              disabled={scanning || !name || !priceInr}
+              disabled={!name || !priceInr}
               onClick={() => saveScanned(true)}
             >
               Add &amp; scan next

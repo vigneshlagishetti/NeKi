@@ -2157,6 +2157,70 @@ video {
 video {
   background: #0f172a;
 }
+
+.ai-cam-frame {
+  position: relative;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #0f172a;
+}
+
+.ai-cam-frame video {
+  display: block;
+  width: 100%;
+  max-height: 300px;
+  object-fit: cover;
+  border-radius: 0;
+}
+
+.ai-cam-hud {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  z-index: 2;
+  align-items: center;
+}
+
+.ai-cam-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #f8fafc;
+  font-size: 11.5px;
+  font-weight: 700;
+  backdrop-filter: blur(6px);
+}
+
+.ai-cam-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+}
+
+.ai-cam-reticle {
+  position: absolute;
+  inset: 16% 14%;
+  border: 2px solid rgba(16, 185, 129, 0.9);
+  border-radius: 14px;
+  pointer-events: none;
+  box-shadow: 0 0 0 999px rgba(15, 23, 42, 0.22);
+}
+
+.ai-cam-controls {
+  gap: 8px;
+  align-items: center;
+}
 .photo-picker .photo {
   width: 72px;
   height: 72px;

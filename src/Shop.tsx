@@ -36,6 +36,7 @@ import {
   UpiLogo,
   openRazorpayCheckout,
   portalLinkProps,
+  requestMicPermissionForVoice,
   useApp,
   Photo,
   Step,
@@ -247,7 +248,7 @@ export default function Shop() {
     }
   }
 
-  function startVoiceSearch() {
+  async function startVoiceSearch() {
     const SpeechRec =
       (window as any).SpeechRecognition ||
       (window as any).webkitSpeechRecognition;
@@ -255,29 +256,51 @@ export default function Shop() {
       notice("Voice input works in Chrome/Android; type English or తెలుగు or click ✨ AI.", true);
       return;
     }
+    const perm = await requestMicPermissionForVoice();
+    if (perm === "denied") {
+      notice(
+        "Microphone permission blocked. Tap the lock/tune icon in your address bar → Allow Microphone.",
+        true,
+      );
+      return;
+    }
     try {
       const rec = new SpeechRec();
       rec.lang = te ? "te-IN" : "en-IN";
-      rec.interimResults = false;
+      rec.interimResults = true;
       rec.maxAlternatives = 1;
       setVoiceBusy(true);
       rec.onresult = (ev: any) => {
-        const spoken = String(ev?.results?.[0]?.[0]?.transcript || "").trim();
-        setVoiceBusy(false);
+        const res = ev?.results?.[ev.results.length - 1];
+        const spoken = String(res?.[0]?.transcript || "").trim();
         if (spoken) {
           Q(spoken);
           C(-1);
-          void triggerCustomerAiSearch(spoken);
+        }
+        if (res?.isFinal) {
+          setVoiceBusy(false);
+          if (spoken) void triggerCustomerAiSearch(spoken);
         }
       };
-      rec.onerror = () => {
+      rec.onerror = (ev: any) => {
         setVoiceBusy(false);
-        notice("Voice capture cancelled or mic permission blocked", true);
+        const code = String(ev?.error || "");
+        if (code === "not-allowed" || code === "service-not-allowed") {
+          notice(
+            "Microphone permission needed. Tap Allow when browser asks or enable Mic in site settings.",
+            true,
+          );
+        } else if (code === "no-speech") {
+          notice("No speech heard — tap mic and speak closer", true);
+        } else if (code !== "aborted") {
+          notice("Voice input interrupted — try again", true);
+        }
       };
       rec.onend = () => setVoiceBusy(false);
       rec.start();
     } catch {
       setVoiceBusy(false);
+      notice("Could not start microphone right now", true);
     }
   }
 

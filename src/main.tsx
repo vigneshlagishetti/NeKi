@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  AutoMediaPermissionRequester,
   Context,
   customerPath,
   isAdmin,
@@ -487,6 +488,7 @@ function App() {
                 <Shop />
               )}
               <AutoNotificationRequester />
+              <AutoMediaPermissionRequester />
               {confirmation && (
                 <Pop
                   title={confirmation.title}

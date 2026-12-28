@@ -2599,6 +2599,224 @@ export function EditItems({
     </div>
   );
 }
+async function queryPermState(
+  name: "camera" | "microphone",
+): Promise<"granted" | "denied" | "prompt" | "unknown"> {
+  try {
+    const res = await navigator.permissions?.query({
+      name: name as PermissionName,
+    });
+    return (res?.state as any) || "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+export type HighResCameraHandle = {
+  stream: MediaStream;
+  track?: MediaStreamTrack;
+  hasTorch: boolean;
+  setTorch: (on: boolean) => Promise<boolean>;
+  resolution: string;
+};
+
+/**
+ * Opens a high-resolution camera stream (1080p ideal + continuous autofocus) with safe fallbacks.
+ */
+export async function openHighResCamera(opts?: {
+  deviceId?: string;
+  facingMode?: "environment" | "user";
+}): Promise<HighResCameraHandle> {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error("Camera API unavailable");
+  }
+  const primaryVideo: MediaTrackConstraints = opts?.deviceId
+    ? {
+        deviceId: { exact: opts.deviceId },
+        width: { ideal: 1920, min: 640 },
+        height: { ideal: 1080, min: 480 },
+      }
+    : {
+        facingMode: { ideal: opts?.facingMode || "environment" },
+        width: { ideal: 1920, min: 640 },
+        height: { ideal: 1080, min: 480 },
+      };
+
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: primaryVideo,
+      audio: false,
+    });
+  } catch {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: opts?.facingMode || "environment" },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: false,
+      });
+    } catch {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: true,
+        audio: false,
+      });
+    }
+  }
+
+  const track = stream.getVideoTracks()[0];
+  let hasTorch = false;
+  let resolution = "HD";
+  if (track) {
+    const caps: any = track.getCapabilities?.() || {};
+    hasTorch = Boolean(caps.torch);
+    const adv: any[] = [];
+    if (Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
+      adv.push({ focusMode: "continuous" });
+    }
+    if (Array.isArray(caps.exposureMode) && caps.exposureMode.includes("continuous")) {
+      adv.push({ exposureMode: "continuous" });
+    }
+    if (
+      Array.isArray(caps.whiteBalanceMode) &&
+      caps.whiteBalanceMode.includes("continuous")
+    ) {
+      adv.push({ whiteBalanceMode: "continuous" });
+    }
+    if (adv.length && track.applyConstraints) {
+      await track.applyConstraints({ advanced: adv } as any).catch(() => {});
+    }
+    const settings = track.getSettings?.() || {};
+    if (settings.width && settings.height) {
+      resolution = `${settings.width}×${settings.height}`;
+    }
+  }
+
+  return {
+    stream,
+    track,
+    hasTorch,
+    resolution,
+    setTorch: async (on: boolean) => {
+      if (!track || !hasTorch || !track.applyConstraints) return false;
+      try {
+        await track.applyConstraints({ advanced: [{ torch: on }] } as any);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+/**
+ * Ensures microphone permission is granted before invoking SpeechRecognition.
+ */
+export async function requestMicPermissionForVoice(): Promise<
+  "granted" | "denied" | "error"
+> {
+  if (!navigator.mediaDevices?.getUserMedia) return "granted";
+  const st = await queryPermState("microphone");
+  if (st === "granted") return "granted";
+  if (st === "denied") return "denied";
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({
+      audio: true,
+      video: false,
+    });
+    s.getTracks().forEach((t) => t.stop());
+    return "granted";
+  } catch (err: any) {
+    if (
+      err?.name === "NotAllowedError" ||
+      err?.name === "PermissionDeniedError" ||
+      err?.name === "SecurityError"
+    ) {
+      return "denied";
+    }
+    return "error";
+  }
+}
+
+/**
+ * Requests Camera + Mic permission proactively once on app/web startup
+ * (or on first tap if browser blocks non-gesture startup requests) and releases streams immediately.
+ */
+export function AutoMediaPermissionRequester() {
+  useEffect(() => {
+    if (!navigator.mediaDevices?.getUserMedia) return;
+    let cancelled = false;
+    let removeGesture: (() => void) | undefined;
+
+    const unlockOnce = async () => {
+      if (cancelled) return;
+      const [cam, mic] = await Promise.all([
+        queryPermState("camera"),
+        queryPermState("microphone"),
+      ]);
+      const wantCam = cam === "prompt" || cam === "unknown";
+      const wantMic = mic === "prompt" || mic === "unknown";
+      if (!wantCam && !wantMic) return;
+      try {
+        const s = await navigator.mediaDevices.getUserMedia({
+          video: wantCam,
+          audio: wantMic,
+        });
+        s.getTracks().forEach((t) => t.stop());
+      } catch {
+        // Fallback: try asking independently if device lacks either hardware piece
+        for (const constraint of [
+          ...(wantMic ? [{ audio: true, video: false }] : []),
+          ...(wantCam ? [{ video: true, audio: false }] : []),
+        ]) {
+          try {
+            const s = await navigator.mediaDevices.getUserMedia(constraint);
+            s.getTracks().forEach((t) => t.stop());
+          } catch {
+            // Attach one-shot gesture unlock if blocked before interaction
+            if (!cancelled && !removeGesture) {
+              const onTap = () => {
+                cleanup();
+                void unlockOnce();
+              };
+              const cleanup = () => {
+                window.removeEventListener("pointerdown", onTap, true);
+                removeGesture = undefined;
+              };
+              removeGesture = cleanup;
+              window.addEventListener("pointerdown", onTap, {
+                capture: true,
+                passive: true,
+                once: true,
+              });
+            }
+          }
+        }
+      }
+    };
+
+    const askedKey = "neki:auto-media-asked";
+    let timer: number | undefined;
+    if (sessionStorage.getItem(askedKey) !== "1") {
+      timer = window.setTimeout(() => {
+        if (cancelled) return;
+        sessionStorage.setItem(askedKey, "1");
+        void unlockOnce();
+      }, 950);
+    }
+
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+      removeGesture?.();
+    };
+  }, []);
+
+  return null;
+}
+
 export function Scanner({ read }: { read: (s: string) => void }) {
   const ref = useRef<HTMLVideoElement>(null);
   const [error, E] = useState("");
@@ -2607,27 +2825,33 @@ export function Scanner({ read }: { read: (s: string) => void }) {
       stream: MediaStream | undefined;
     async function start() {
       try {
-        const { default: scan } = await import("jsqr");
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: "environment" },
-        });
+        const [{ default: scan }, cam] = await Promise.all([
+          import("jsqr"),
+          openHighResCamera({ facingMode: "environment" }),
+        ]);
+        stream = cam.stream;
         if (stop) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
         const v = ref.current!;
         v.srcObject = stream;
-        await v.play();
+        await v.play().catch(() => {});
         const canvas = document.createElement("canvas");
         canvas.width = 480;
         canvas.height = 360;
         const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
         function tick() {
           if (stop) return;
-          ctx.drawImage(v, 0, 0, 480, 360);
-          const code = scan(ctx.getImageData(0, 0, 480, 360).data, 480, 360);
-          if (code) read(code.data);
-          else setTimeout(tick, 220);
+          if (v.readyState >= 2 && v.videoWidth > 0) {
+            ctx.drawImage(v, 0, 0, 480, 360);
+            const code = scan(ctx.getImageData(0, 0, 480, 360).data, 480, 360);
+            if (code) {
+              read(code.data);
+              return;
+            }
+          }
+          setTimeout(tick, 180);
         }
         tick();
       } catch {
@@ -2644,7 +2868,7 @@ export function Scanner({ read }: { read: (s: string) => void }) {
     <>
       {error || (
         <>
-          <ScanLine /> <video muted playsInline ref={ref} />
+          <ScanLine /> <video autoPlay muted playsInline ref={ref} />
         </>
       )}
     </>
