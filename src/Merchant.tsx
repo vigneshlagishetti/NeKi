@@ -15,6 +15,8 @@ import {
   SwitchCamera,
   TrendingUp,
   Users,
+  Volume2,
+  VolumeX,
   Zap,
 } from "lucide-react";
 import {
@@ -709,9 +711,11 @@ function buildPackSpecPayload(
 
 function ScanStockModal({
   products,
+  onOpenReceipt,
   close,
 }: {
   products: Product[];
+  onOpenReceipt?: () => void;
   close: () => void;
 }) {
   const { act, notice } = useApp();
@@ -719,6 +723,7 @@ function ScanStockModal({
   const camHandleRef = useRef<HighResCameraHandle | undefined>(undefined);
   const liveAbortRef = useRef<AbortController | undefined>(undefined);
   const liveTriggerRef = useRef<(() => void) | undefined>(undefined);
+  const lastSpokenRef = useRef<{ text: string; at: number }>({ text: "", at: 0 });
   const scanningRef = useRef(false);
   const scanSeqRef = useRef(0);
   const sweepAbortRef = useRef(false);
@@ -726,12 +731,17 @@ function ScanStockModal({
   const usedCameraRef = useRef(false);
   const [cameraOn, setCameraOn] = useState(false);
   const [autoLock, setAutoLock] = useState(false);
+  const [voiceSpeak, setVoiceSpeak] = useState(false);
   const [liveHit, setLiveHit] = useState<{
     name: string;
     productType: string;
     unit: string;
     price: number;
     engine: string;
+    sceneKind?: string;
+    sceneSummary?: string;
+    visualTags?: string[];
+    suggestedAction?: string;
   }>();
   const [sweepActive, setSweepActive] = useState(false);
   const [extraAngles, setExtraAngles] = useState<string[]>([]);
@@ -794,6 +804,28 @@ function ScanStockModal({
     });
     const Detector = (window as any).BarcodeDetector;
     const detector = Detector ? new Detector() : undefined;
+    const FaceDet = (window as any).FaceDetector;
+    const faceDetector = FaceDet ? new FaceDet({ fastMode: true, maxDetectedFaces: 3 }) : undefined;
+
+    function speakJarvis(phrase: string) {
+      if (!voiceSpeak || !phrase.trim() || !window.speechSynthesis) return;
+      const now = Date.now();
+      if (
+        lastSpokenRef.current.text === phrase &&
+        now - lastSpokenRef.current.at < 4800
+      ) {
+        return;
+      }
+      lastSpokenRef.current = { text: phrase, at: now };
+      try {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(phrase);
+        u.rate = 1.05;
+        window.speechSynthesis.speak(u);
+      } catch {
+        // ignore speech synthesis errors
+      }
+    }
 
     function frameDelta(video: HTMLVideoElement): { sample?: Uint8ClampedArray; diff: number } {
       if (!sampleCtx) return { diff: 99 };
@@ -861,6 +893,15 @@ function ScanStockModal({
       }
 
       if (!force && (sweepActive || !autoAiScan) && !detectedBarcode) return;
+      let faceCount = 0;
+      if (faceDetector) {
+        try {
+          const faces = await faceDetector.detect(video);
+          faceCount = Array.isArray(faces) ? faces.length : 0;
+        } catch {
+          // ignore FaceDetector runtime errors
+        }
+      }
       const { sample, diff } = frameDelta(video);
       if (!force && !detectedBarcode && diff < 2.2) {
         return;
@@ -869,7 +910,7 @@ function ScanStockModal({
 
       // Compact 512px JPEG (~20 KB) for near-instant real-time Vision AI inference
       const liveFrame = encodeVideoFrame(video, canvas, 512, 0.74);
-      setAutoNote("Live AI scanning…");
+      setAutoNote("Jarvis Vision analyzing…");
       const ok = await runScan(
         {
           image: liveFrame,
@@ -877,6 +918,8 @@ function ScanStockModal({
           fast: true,
         },
         !force,
+        faceCount,
+        speakJarvis,
       );
       if (ok && !cancelled && autoLock) {
         setPreview(encodeVideoFrame(video, canvas, 960, 0.86));
@@ -940,8 +983,13 @@ function ScanStockModal({
       setTorchOn(false);
       if (timer) clearTimeout(timer);
       stream?.getTracks().forEach((t) => t.stop());
+      try {
+        window.speechSynthesis?.cancel();
+      } catch {
+        // ignore
+      }
     };
-  }, [cameraOn, selectedDeviceId, autoAiScan, autoLock]);
+  }, [cameraOn, selectedDeviceId, autoAiScan, autoLock, voiceSpeak]);
 
   async function runScan(
     payload: {
@@ -952,6 +1000,8 @@ function ScanStockModal({
       fast?: boolean;
     },
     autoMode = false,
+    clientFaces = 0,
+    onSpeak?: (text: string) => void,
   ): Promise<boolean> {
     if (autoMode && scanningRef.current) return false;
     if (!autoMode) liveAbortRef.current?.abort();
@@ -988,18 +1038,57 @@ function ScanStockModal({
         d.confident && d.name && d.name !== "Scanned Item",
       );
       if (autoMode && !detected) {
-        setAutoNote("Live scanning — show label or item clearly");
+        const jarvisKind =
+          d.sceneKind && d.sceneKind !== "blank"
+            ? d.sceneKind
+            : clientFaces > 0
+              ? "person"
+              : "blank";
+        if (jarvisKind !== "blank") {
+          const summaryText =
+            jarvisKind === "person" && !d.sceneSummary?.toLowerCase().includes("person")
+              ? `Person in view (${clientFaces} face) — hold a grocery item to scan`
+              : String(d.sceneSummary || `${jarvisKind} detected`);
+          setLiveHit({
+            name: "",
+            productType: d.productType || (jarvisKind === "person" ? "Person" : "Object"),
+            unit: d.unit || "1 pack",
+            price: 0,
+            engine: String(d.engine || "Jarvis Vision").split(" (")[0],
+            sceneKind: jarvisKind,
+            sceneSummary: summaryText,
+            visualTags:
+              Array.isArray(d.visualTags) && d.visualTags.length
+                ? d.visualTags
+                : jarvisKind === "person"
+                  ? ["Person"]
+                  : [],
+            suggestedAction: d.suggestedAction || "show_product",
+          });
+          setAutoNote(summaryText);
+          onSpeak?.(summaryText);
+        } else {
+          setAutoNote("Jarvis scanning — present packet, bottle, receipt, or person");
+        }
         return false;
       }
       if (autoMode && detected) {
+        const engShort = String(d.engine || "Jarvis AI").split(" (")[0];
         setLiveHit({
           name: d.name,
           productType: d.productType || "",
           unit: d.unit || "1 pack",
           price: Number(d.price || 0),
-          engine: String(d.engine || "AI Vision").split(" (")[0],
+          engine: engShort,
+          sceneKind: d.sceneKind || "product",
+          sceneSummary: d.sceneSummary || `${d.name} · ${d.productType || "Product"}`,
+          visualTags: Array.isArray(d.visualTags) ? d.visualTags : undefined,
+          suggestedAction: d.suggestedAction || "add_product",
         });
         setAutoNote("Detected! Tap Use & Lock or aim at another item");
+        onSpeak?.(
+          `Detected ${d.name}, ${d.productType || ""}, ${d.unit || ""}${d.price ? `, ${Math.round(d.price / 100)} rupees` : ""}`,
+        );
       }
       setAppendBack(false);
       setEngine(d.engine || "");
@@ -1286,9 +1375,18 @@ function ScanStockModal({
               />
               <div className="ai-cam-hud row between">
                 <span className="ai-cam-pill">
-                  <Sparkles size={12} /> AI Camera · {camRes}
+                  <Sparkles size={12} /> JARVIS AI Camera · {camRes}
                 </span>
                 <div className="row" style={{ gap: 6 }}>
+                  <button
+                    type="button"
+                    className={"ai-cam-icon" + (voiceSpeak ? " active" : "")}
+                    title={voiceSpeak ? "Mute Jarvis voice" : "Enable Jarvis voice announcements"}
+                    aria-label={voiceSpeak ? "Mute Jarvis voice" : "Enable Jarvis voice"}
+                    onClick={() => setVoiceSpeak((v) => !v)}
+                  >
+                    {voiceSpeak ? <Volume2 size={14} /> : <VolumeX size={14} />}
+                  </button>
                   {hasTorch && (
                     <button
                       type="button"
@@ -1325,24 +1423,83 @@ function ScanStockModal({
                   )}
                 </div>
               </div>
-              <div className="ai-cam-reticle" aria-hidden="true" />
+              <div className="ai-cam-reticle" aria-hidden="true">
+                {autoAiScan && <div className="jarvis-scanline" />}
+              </div>
               {liveHit && (
-                <div className="ai-cam-live-card row between wrap">
+                <div
+                  className={
+                    "ai-cam-live-card row between wrap kind-" +
+                    (liveHit.sceneKind || "product")
+                  }
+                >
                   <div className="stack-tight grow" style={{ minWidth: 0 }}>
-                    <b style={{ fontSize: 13 }}>{liveHit.name}</b>
+                    <div className="row wrap" style={{ gap: 6 }}>
+                      <span
+                        className={
+                          "jarvis-badge kind-" + (liveHit.sceneKind || "product")
+                        }
+                      >
+                        {liveHit.sceneKind === "person"
+                          ? "PERSON"
+                          : liveHit.sceneKind === "receipt"
+                            ? "RECEIPT"
+                            : liveHit.sceneKind === "hand_with_product"
+                              ? "HOLDING PRODUCT"
+                              : liveHit.sceneKind === "loose_grocery"
+                                ? "LOOSE GROCERY"
+                                : liveHit.sceneKind === "object" || liveHit.sceneKind === "shelf"
+                                  ? "OBJECT"
+                                  : "PRODUCT"}
+                      </span>
+                      <b style={{ fontSize: 13 }}>
+                        {liveHit.name || liveHit.sceneSummary || liveHit.productType}
+                      </b>
+                    </div>
                     <small style={{ color: "#e2e8f0" }}>
-                      {liveHit.productType} · {liveHit.unit}
-                      {liveHit.price > 0 ? ` · ${money(liveHit.price)}` : ""} · {liveHit.engine}
+                      {liveHit.name
+                        ? `${liveHit.productType} · ${liveHit.unit}${liveHit.price > 0 ? ` · ${money(liveHit.price)}` : ""} · ${liveHit.engine}`
+                        : liveHit.engine}
                     </small>
+                    {liveHit.visualTags && liveHit.visualTags.length > 0 && (
+                      <div className="row wrap" style={{ gap: 4, marginTop: 2 }}>
+                        {liveHit.visualTags.slice(0, 4).map((t) => (
+                          <span key={t} className="jarvis-tag">
+                            {t}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    className="primary"
-                    style={{ minHeight: 32, padding: "4px 10px", fontSize: 12 }}
-                    onClick={captureFrame}
-                  >
-                    Use &amp; Lock ✓
-                  </button>
+                  {liveHit.name ? (
+                    <button
+                      type="button"
+                      className="primary"
+                      style={{ minHeight: 32, padding: "4px 10px", fontSize: 12 }}
+                      onClick={captureFrame}
+                    >
+                      Use &amp; Lock ✓
+                    </button>
+                  ) : liveHit.suggestedAction === "scan_receipt" && onOpenReceipt ? (
+                    <button
+                      type="button"
+                      className="outline"
+                      style={{
+                        minHeight: 32,
+                        padding: "4px 10px",
+                        fontSize: 12,
+                        background: "#fef3c7",
+                        color: "#92400e",
+                      }}
+                      onClick={() => {
+                        setCameraOn(false);
+                        close();
+                        onOpenReceipt();
+                      }}
+                    >
+                      Open Dealer Receipt →
+                    </button>
+                  ) : null}
                 </div>
               )}
             </div>
@@ -5116,6 +5273,10 @@ export default function Merchant() {
               {showScan && (
                 <ScanStockModal
                   products={s.products}
+                  onOpenReceipt={() => {
+                    setRateDeskTab("copilot");
+                    setShowRateDesk(true);
+                  }}
                   close={() => setShowScan(false)}
                 />
               )}

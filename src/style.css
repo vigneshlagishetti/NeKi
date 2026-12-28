@@ -2208,13 +2208,36 @@ video {
   border: 1px solid rgba(255, 255, 255, 0.28);
 }
 
+.ai-cam-icon.active {
+  background: rgba(16, 185, 129, 0.85);
+  border-color: #34d399;
+}
+
 .ai-cam-reticle {
   position: absolute;
   inset: 16% 14%;
   border: 2px solid rgba(16, 185, 129, 0.9);
   border-radius: 14px;
   pointer-events: none;
+  overflow: hidden;
   box-shadow: 0 0 0 999px rgba(15, 23, 42, 0.22);
+}
+
+@keyframes jarvisSweep {
+  0% { transform: translateY(-100%); }
+  100% { transform: translateY(420%); }
+}
+
+.jarvis-scanline {
+  width: 100%;
+  height: 22%;
+  background: linear-gradient(
+    to bottom,
+    rgba(16, 185, 129, 0),
+    rgba(52, 211, 153, 0.35),
+    rgba(16, 185, 129, 0)
+  );
+  animation: jarvisSweep 1.8s ease-in-out infinite;
 }
 
 .ai-cam-controls {
@@ -2231,10 +2254,55 @@ video {
   gap: 8px;
   padding: 8px 10px;
   border-radius: 12px;
-  background: rgba(15, 23, 42, 0.84);
+  background: rgba(15, 23, 42, 0.86);
   color: #f8fafc;
   backdrop-filter: blur(8px);
-  border: 1px solid rgba(16, 185, 129, 0.55);
+  border: 1px solid rgba(16, 185, 129, 0.65);
+}
+
+.ai-cam-live-card.kind-person {
+  border-color: rgba(56, 189, 248, 0.8);
+}
+
+.ai-cam-live-card.kind-receipt {
+  border-color: rgba(251, 191, 36, 0.85);
+}
+
+.jarvis-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  background: #065f46;
+  color: #d1fae5;
+}
+
+.jarvis-badge.kind-person {
+  background: #0369a1;
+  color: #e0f2fe;
+}
+
+.jarvis-badge.kind-receipt {
+  background: #92400e;
+  color: #fef3c7;
+}
+
+.jarvis-badge.kind-object,
+.jarvis-badge.kind-shelf {
+  background: #334155;
+  color: #e2e8f0;
+}
+
+.jarvis-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.14);
+  color: #f1f5f9;
 }
 .photo-picker .photo {
   width: 72px;

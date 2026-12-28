@@ -248,6 +248,14 @@ test("All camera & scanner routes: headers, RBAC guards, multi-angle 360, QR, pr
     });
     assert.equal(softRes.json.productType, "Fabric Liquid");
     assert.match(softRes.json.promoText || "", /buy 2 at rs 150/i);
+    assert.equal(softRes.json.sceneKind, "product");
+
+    // Invoice / Tax Bill detection suggests Dealer Receipt workflow
+    const invScene = await owner.call("/api/scan-product", {
+      text: "TAX INVOICE GSTIN 36AABCU9603R1ZM GRAND TOTAL 4500",
+    });
+    assert.equal(invScene.json.sceneKind, "receipt");
+    assert.equal(invScene.json.suggestedAction, "scan_receipt");
 
     // 360-degree multi-side fusion (3 separate side angles)
     const pFront = await renderPacketPng({ line1: "PARACHUTE HAIR OIL", line2: "100% Pure" });
@@ -378,11 +386,37 @@ test("Real-time AI Camera, 360 Sweep, ProductPhotoPicker, Vision Search, Dealer 
     const luxPhoto = luxCard.locator("img[src*='/api/product-photo/']");
     await luxPhoto.waitFor();
 
-    // B. 360° Multi-Side Burst Scan in Chrome
+    // B. 360° Multi-Side Sweep & Jarvis Person Telemetry Detection in Chrome
     await page.getByRole("button", { name: /Scan packet \/ Photo/i }).click();
     const dialog360 = page.getByRole("dialog", { name: /Scan packet to add stock/i });
     await dialog360.waitFor();
+    // Toggle Jarvis voice announcements on & verify accessible toggle
+    await page.evaluate(() => {
+      // Simulate blank scene with a face detected for Jarvis Person HUD test
+      const origGUM = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      (window).FaceDetector = class {
+        async detect() {
+          return [{ boundingBox: { x: 100, y: 100, width: 120, height: 120 } }];
+        }
+      };
+      navigator.mediaDevices.getUserMedia = async (c) => {
+        if (c?.video) {
+          const cv = document.createElement("canvas");
+          cv.width = 320;
+          cv.height = 240;
+          const cx = cv.getContext("2d");
+          if (cx) {
+            cx.fillStyle = "#e2e8f0";
+            cx.fillRect(0, 0, 320, 240);
+          }
+          return cv.captureStream(15);
+        }
+        return origGUM(c);
+      };
+    });
     await dialog360.getByRole("button", { name: "Use live camera" }).click();
+    await dialog360.getByRole("button", { name: /Enable Jarvis voice/i }).click();
+    await dialog360.locator(".ai-cam-live-card .jarvis-badge.kind-person").waitFor({ timeout: 10000 });
     await dialog360.getByRole("button", { name: /360° Multi-Side/i }).click();
     // 4 angles captured & thumbnails rendered
     await dialog360.locator('img[alt="Side 2"]').waitFor({ timeout: 8000 });
