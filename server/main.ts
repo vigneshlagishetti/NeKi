@@ -63,6 +63,7 @@ import {
   runSubstitutionAgent,
   runSupportTriageAgent,
 } from "./agents";
+import { evaluateAllAiAgents } from "./ai-eval";
 import {
   assertNotLocked,
   assertStrongPassword,
@@ -965,6 +966,16 @@ class Api {
       audits,
       admins,
     });
+  }
+
+  @Post("ai/evaluate") async aiEvaluate(@Req() req: Request) {
+    limit((req.ip || "local") + "ai_eval", 15);
+    const id = await identity(req);
+    check(
+      id.admin || (id.staff && (id.staffRole === "Owner" || id.staffRole === "Manager")),
+      "Admin or Store Owner/Manager login required",
+    );
+    return evaluateAllAiAgents();
   }
 
   @Post("scan-list") async scanList(@Req() req: Request, @Body() body: any) {
@@ -3139,6 +3150,90 @@ class Api {
           );
         }
         await saveStoreDoc(tx, lockedStore);
+        const variantsToBatch: {
+          oldId: number;
+          newId: number;
+          mrpPrice: number;
+          costPrice: number;
+          batchQty: number;
+          batchCode: string;
+          supplier: string;
+          expiryDate: string;
+        }[] = [];
+        const defaultExpIso = new Date(Date.now() + 180 * 86400000)
+          .toISOString()
+          .slice(0, 10);
+        if (
+          a.op === "launch_mrp_variant" &&
+          result &&
+          "id" in result &&
+          typeof result.id === "number" &&
+          Number((result as any).batchQty) > 0
+        ) {
+          variantsToBatch.push({
+            oldId: Number(a.oldProductId),
+            newId: result.id,
+            mrpPrice: Number((result as any).mrpPrice || a.mrpPrice),
+            costPrice: Number((result as any).costPrice ?? a.costPrice ?? 0),
+            batchQty: Number((result as any).batchQty),
+            batchCode: String(
+              a.batchCode || `MRP-${Math.round(Number(a.mrpPrice || 0) / 100)}`,
+            )
+              .trim()
+              .slice(0, 40),
+            supplier: String(a.supplier || "Wholesale Bill")
+              .trim()
+              .slice(0, 80),
+            expiryDate: String(a.expiryDate || defaultExpIso)
+              .trim()
+              .slice(0, 20),
+          });
+        } else if (
+          a.op === "bulk_reprice" &&
+          result &&
+          "launchedVariants" in result &&
+          Array.isArray((result as any).launchedVariants)
+        ) {
+          for (const lv of (result as any).launchedVariants) {
+            if (Number(lv.batchQty) > 0) {
+              variantsToBatch.push({
+                oldId: Number(lv.oldId),
+                newId: Number(lv.newId),
+                mrpPrice: Number(lv.mrpPrice),
+                costPrice: Number(lv.costPrice ?? 0),
+                batchQty: Number(lv.batchQty),
+                batchCode: String(
+                  lv.batchCode || `MRP-${Math.round(Number(lv.mrpPrice) / 100)}`,
+                )
+                  .trim()
+                  .slice(0, 40),
+                supplier: String(lv.supplier || "Wholesale Bill")
+                  .trim()
+                  .slice(0, 80),
+                expiryDate: String(lv.expiryDate || defaultExpIso)
+                  .trim()
+                  .slice(0, 20),
+              });
+            }
+          }
+        }
+        for (const vb of variantsToBatch) {
+          await tx.query(
+            `insert into inventory_batches(id, store_id, product_id, batch_code, supplier, cost_price, qty, remaining_qty, expiry_date, created_at)
+             values($1,$2,$3,$4,$5,$6,$7,$7,$8,$9)`,
+            [
+              "bat_" + token().slice(0, 10),
+              lockedStore.id,
+              vb.newId,
+              vb.batchCode,
+              vb.supplier,
+              vb.costPrice,
+              vb.batchQty,
+              vb.expiryDate,
+              Date.now(),
+            ],
+          );
+        }
         if (a.op === "collect" && a.id) {
           const collectedOrder = lockedStore.doc.orders.find(
             (o) => o.id === String(a.id) && o.status === "Collected",
@@ -3154,6 +3249,7 @@ class Api {
         return { result, mediaAction, txLedgerQueue, pushEvents };
       })
       .then(async ({ result, mediaAction, txLedgerQueue, pushEvents }) => {
+        const photoCopyPairs: { oldId: number; newId: number }[] = [];
         if (
           a.op === "launch_mrp_variant" &&
           result &&
@@ -3161,9 +3257,26 @@ class Api {
           typeof result.id === "number" &&
           a.oldProductId !== undefined
         ) {
-          const newVariantId = result.id;
+          photoCopyPairs.push({
+            oldId: Number(a.oldProductId),
+            newId: result.id,
+          });
+        } else if (
+          a.op === "bulk_reprice" &&
+          result &&
+          "launchedVariants" in result &&
+          Array.isArray((result as any).launchedVariants)
+        ) {
+          for (const lv of (result as any).launchedVariants) {
+            photoCopyPairs.push({
+              oldId: Number(lv.oldId),
+              newId: Number(lv.newId),
+            });
+          }
+        }
+        for (const pair of photoCopyPairs) {
           const oldProd = targetStore.doc.products.find(
-            (x) => x.id === Number(a.oldProductId),
+            (x) => x.id === pair.oldId,
           );
           if (oldProd?.photo) {
             const copied = await getMedia(
@@ -3177,12 +3290,13 @@ class Api {
                 db,
                 "product",
                 targetStore.id,
-                String(newVariantId),
+                String(pair.newId),
                 copied,
               );
             }
           }
-        } else if (mediaAction?.kind === "put" && image) {
+        }
+        if (mediaAction?.kind === "put" && image) {
           await putMedia(
             db,
             mediaAction.media,

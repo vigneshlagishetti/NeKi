@@ -66,6 +66,29 @@ type AdminOpsClientResult = {
   }[];
 };
 
+type AiEvaluationReportClient = {
+  evaluatedAt: number;
+  configuredModel: string;
+  visionModel: string;
+  liveGeminiKeyConfigured: boolean;
+  totalAgents: number;
+  passedAgents: number;
+  overallScore: number;
+  totalLatencyMs: number;
+  results: {
+    id: string;
+    agentName: string;
+    endpoint: string;
+    configuredModel: string;
+    engineUsed: string;
+    useCase: string;
+    passed: boolean;
+    score: number;
+    latencyMs: number;
+    checks: { label: string; ok: boolean; detail: string }[];
+  }[];
+};
+
 function complianceAdvice(category: string): string {
   switch (category) {
     case "lockout":
@@ -128,6 +151,8 @@ export default function Admin() {
   const [aiBusy, setAiBusy] = useState(false);
   const [aiQuestion, setAiQuestion] = useState("");
   const [aiData, setAiData] = useState<AdminOpsClientResult>();
+  const [evalBusy, setEvalBusy] = useState(false);
+  const [evalData, setEvalData] = useState<AiEvaluationReportClient>();
 
   useNotificationDeepLink((url) => {
     const nextTab = url.searchParams.get("tab");
@@ -294,6 +319,28 @@ export default function Admin() {
       notice("Network error running Admin AI Copilot", true);
     } finally {
       setAiBusy(false);
+    }
+  }
+
+  async function runAiEvaluation() {
+    setEvalBusy(true);
+    try {
+      const res = await fetch("/api/ai/evaluate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-neki": "admin" },
+        body: "{}",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notice(data?.message || "Could not evaluate AI agents", true);
+        return;
+      }
+      setEvalData(data);
+      notice(`AI Benchmark complete: ${data.passedAgents}/${data.totalAgents} passed (${data.overallScore}%)`);
+    } catch {
+      notice("Network error evaluating AI agents", true);
+    } finally {
+      setEvalBusy(false);
     }
   }
 
@@ -708,6 +755,15 @@ export default function Admin() {
                   <button
                     type="button"
                     className="outline"
+                    disabled={evalBusy}
+                    onClick={() => void runAiEvaluation()}
+                  >
+                    <Bot size={13} />
+                    <span>{evalBusy ? "Evaluating..." : "Evaluate AI Agents (13)"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="outline"
                     onClick={() => setAiOpen(false)}
                   >
                     Close
@@ -827,6 +883,51 @@ export default function Admin() {
                 <small>
                   Tap <b>Refresh Brief</b> or ask a question above to analyze stores, disputes, lockouts, and ledger exceptions.
                 </small>
+              )}
+
+              {evalData && (
+                <div className="stack admin-eval-section">
+                  <div className="row between wrap" style={{ gap: 8 }}>
+                    <div>
+                      <b>AI Models &amp; Agents Evaluation Benchmark</b>
+                      <small style={{ display: "block" }}>
+                        Model: <b>{evalData.configuredModel}</b> · Vision:{" "}
+                        <b>{evalData.visionModel}</b> · Gemini Key:{" "}
+                        <b>{evalData.liveGeminiKeyConfigured ? "Live API Active" : "Deterministic Fallback Mode"}</b>
+                      </small>
+                    </div>
+                    <span
+                      className={
+                        "inv-badge " + (evalData.passedAgents === evalData.totalAgents ? "ok" : "low")
+                      }
+                    >
+                      {evalData.passedAgents}/{evalData.totalAgents} Passed · {evalData.overallScore}% ({evalData.totalLatencyMs} ms)
+                    </span>
+                  </div>
+                  <div className="admin-eval-grid">
+                    {evalData.results.map((r) => (
+                      <div key={r.id} className="admin-eval-card">
+                        <div className="row between wrap" style={{ gap: 6 }}>
+                          <b style={{ fontSize: 13 }}>{r.agentName}</b>
+                          <span className={"inv-badge " + (r.passed ? "ok" : "out")}>
+                            {r.passed ? `PASS · ${r.score}%` : `FAIL · ${r.score}%`}
+                          </span>
+                        </div>
+                        <small>
+                          <code>{r.endpoint}</code> · {r.engineUsed} ({r.latencyMs} ms)
+                        </small>
+                        <small>{r.useCase}</small>
+                        <div className="admin-vet-checks">
+                          {r.checks.map((ch) => (
+                            <small key={ch.label} className={ch.ok ? "vet-ok" : "vet-warn"}>
+                              {ch.ok ? "✓" : "✗"} {ch.label}: {ch.detail}
+                            </small>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
             </section>
           )}

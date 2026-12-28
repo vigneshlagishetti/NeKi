@@ -366,6 +366,71 @@ function sanitizePricingRule(raw: any): PricingRule | undefined {
   };
 }
 
+function launchMrpVariantRecord(
+  s: Shop,
+  prev: Product,
+  params: {
+    nextMrp: number;
+    nextPrice: number;
+    nextCost?: number;
+    nextStock: number;
+    nextRule?: PricingRule;
+    deactivateOld: boolean;
+    reasonText: string;
+    now: number;
+    hooks?: { onRestock?: (productId: number) => void };
+  },
+) {
+  const newId = s.products.length;
+  const mrpHistory = [...(prev.mrpHistory || [])];
+  if (prev.mrpPrice) {
+    mrpHistory.unshift({
+      price: prev.mrpPrice,
+      active: false,
+      changedAt: params.now,
+    });
+  }
+  const priceHistory: PriceHistoryEntry[] = [
+    {
+      price: params.nextPrice,
+      ...(params.nextCost !== undefined ? { costPrice: params.nextCost } : {}),
+      mrpPrice: params.nextMrp,
+      reason: params.reasonText,
+      at: params.now,
+    },
+  ];
+  const nextMediaId = prev.mediaId ?? (prev.id < 16 ? prev.id : undefined);
+  s.products.push({
+    id: newId,
+    name: prev.name,
+    ...(prev.nameTe ? { nameTe: prev.nameTe } : {}),
+    unit: prev.unit,
+    cat: prev.cat,
+    aliases: prev.aliases,
+    price: params.nextPrice,
+    stock: params.nextStock,
+    active: true,
+    mrpPrice: params.nextMrp,
+    ...(params.nextCost !== undefined ? { costPrice: params.nextCost } : {}),
+    ...(prev.barcode ? { barcode: prev.barcode } : {}),
+    ...(prev.lowStockThreshold !== undefined
+      ? { lowStockThreshold: prev.lowStockThreshold }
+      : {}),
+    ...(params.nextRule ? { pricingRule: { ...params.nextRule } } : {}),
+    ...(prev.photo ? { photo: prev.photo } : {}),
+    ...(nextMediaId !== undefined ? { mediaId: nextMediaId } : {}),
+    supersedesProductId: prev.id,
+    ...(mrpHistory.length ? { mrpHistory: mrpHistory.slice(0, 20) } : {}),
+    priceHistory,
+  });
+  if (params.deactivateOld) {
+    prev.active = false;
+  }
+  prev.supersededById = newId;
+  if (params.nextStock > 0) params.hooks?.onRestock?.(newId);
+  return newId;
+}
+
 export function command(
   s: Shop,
   a: any,
@@ -500,6 +565,17 @@ export function command(
       );
       const now = Date.now();
       let updated = 0;
+      const launchedVariants: {
+        oldId: number;
+        newId: number;
+        mrpPrice: number;
+        costPrice?: number;
+        batchQty: number;
+        batchCode?: string;
+        supplier?: string;
+        expiryDate?: string;
+      }[] = [];
+
       for (const row of a.updates) {
         const pid = Number(row?.id);
         const prev = s.products.find((p) => p.id === pid);
@@ -527,6 +603,52 @@ export function command(
           row.pricingRule !== undefined
             ? sanitizePricingRule(row.pricingRule)
             : prev.pricingRule;
+
+        if (
+          row.launchNewMrp === true &&
+          prev.mrpPrice !== undefined &&
+          nextMrp !== undefined &&
+          nextMrp !== prev.mrpPrice
+        ) {
+          const batchQty =
+            row.batchQty !== undefined && row.batchQty !== ""
+              ? int(Math.round(Number(row.batchQty)), 0, 10000000)
+              : 0;
+          const nextStock =
+            row.stock !== undefined && row.stock !== ""
+              ? int(Math.round(Number(row.stock)), 0, 10000000)
+              : batchQty;
+          const reason = String(
+            row.reason ||
+              `Launched new MRP ${money(nextMrp)} (replaced #${prev.id} @ MRP ${money(prev.mrpPrice)})`,
+          )
+            .trim()
+            .slice(0, 120);
+          const newId = launchMrpVariantRecord(s, prev, {
+            nextMrp,
+            nextPrice,
+            nextCost,
+            nextStock,
+            nextRule,
+            deactivateOld: row.deactivateOld !== false,
+            reasonText: reason,
+            now,
+            hooks,
+          });
+          launchedVariants.push({
+            oldId: prev.id,
+            newId,
+            mrpPrice: nextMrp,
+            costPrice: nextCost,
+            batchQty,
+            batchCode: row.batchCode,
+            supplier: row.supplier,
+            expiryDate: row.expiryDate,
+          });
+          updated++;
+          continue;
+        }
+
         const mrpHistory = [...(prev.mrpHistory || [])];
         if (prev.mrpPrice && prev.mrpPrice !== nextMrp) {
           mrpHistory.unshift({
@@ -557,7 +679,12 @@ export function command(
         if (priceHistory.length) prev.priceHistory = priceHistory.slice(0, 20);
         updated++;
       }
-      return { updated };
+      return {
+        updated,
+        ...(launchedVariants.length
+          ? { launchedCount: launchedVariants.length, launchedVariants }
+          : {}),
+      };
     } else if (op === "launch_mrp_variant") {
       const oldId = int(Number(a.oldProductId), 0, s.products.length - 1);
       const oldProd = s.products[oldId];
@@ -582,66 +709,39 @@ export function command(
         Number(a.costPrice) >= 0
           ? int(Math.round(Number(a.costPrice)), 0, 1000000)
           : oldProd.costPrice;
+      const batchQty =
+        a.batchQty !== undefined && a.batchQty !== ""
+          ? int(Math.round(Number(a.batchQty)), 0, 10000000)
+          : 0;
       const nextStock =
         a.stock !== undefined && a.stock !== ""
           ? int(Math.round(Number(a.stock)), 0, 10000000)
-          : 0;
+          : batchQty;
       const now = Date.now();
-      const newId = s.products.length;
-      const mrpHistory = [...(oldProd.mrpHistory || [])];
-      if (oldProd.mrpPrice) {
-        mrpHistory.unshift({
-          price: oldProd.mrpPrice,
-          active: false,
-          changedAt: now,
-        });
-      }
       const reason = String(
         a.reason ||
           `Launched new MRP ${money(nextMrp)} (replaced #${oldProd.id}${oldProd.mrpPrice ? " @ MRP " + money(oldProd.mrpPrice) : ""})`,
       )
         .trim()
         .slice(0, 120);
-      const priceHistory: PriceHistoryEntry[] = [
-        {
-          price: nextPrice,
-          ...(nextCost !== undefined ? { costPrice: nextCost } : {}),
-          mrpPrice: nextMrp,
-          reason,
-          at: now,
-        },
-      ];
-      const nextMediaId =
-        oldProd.mediaId ?? (oldProd.id < 16 ? oldProd.id : undefined);
-      s.products.push({
+      const newId = launchMrpVariantRecord(s, oldProd, {
+        nextMrp,
+        nextPrice,
+        nextCost,
+        nextStock,
+        nextRule: oldProd.pricingRule,
+        deactivateOld: a.deactivateOld !== false,
+        reasonText: reason,
+        now,
+        hooks,
+      });
+      return {
         id: newId,
-        name: oldProd.name,
-        ...(oldProd.nameTe ? { nameTe: oldProd.nameTe } : {}),
-        unit: oldProd.unit,
-        cat: oldProd.cat,
-        aliases: oldProd.aliases,
-        price: nextPrice,
-        stock: nextStock,
-        active: true,
+        retiredId: oldProd.id,
         mrpPrice: nextMrp,
         ...(nextCost !== undefined ? { costPrice: nextCost } : {}),
-        ...(oldProd.barcode ? { barcode: oldProd.barcode } : {}),
-        ...(oldProd.lowStockThreshold !== undefined
-          ? { lowStockThreshold: oldProd.lowStockThreshold }
-          : {}),
-        ...(oldProd.pricingRule ? { pricingRule: { ...oldProd.pricingRule } } : {}),
-        ...(oldProd.photo ? { photo: oldProd.photo } : {}),
-        ...(nextMediaId !== undefined ? { mediaId: nextMediaId } : {}),
-        supersedesProductId: oldProd.id,
-        ...(mrpHistory.length ? { mrpHistory: mrpHistory.slice(0, 20) } : {}),
-        priceHistory,
-      });
-      if (a.deactivateOld !== false) {
-        oldProd.active = false;
-      }
-      oldProd.supersededById = newId;
-      if (nextStock > 0) hooks?.onRestock?.(newId);
-      return { id: newId, retiredId: oldProd.id, mrpPrice: nextMrp };
+        batchQty,
+      };
     } else if (op === "index_catalog") {
       check(
         Array.isArray(a.items) && a.items.length > 0 && a.items.length <= 200,

@@ -27,7 +27,7 @@ import {
 } from "../src/model";
 import { str } from "./shop";
 
-const AGENT_MODEL = process.env.GEMINI_AGENT_MODEL || "gemini-helium";
+export const AGENT_MODEL = process.env.GEMINI_AGENT_MODEL || "gemini-helium";
 
 function getClient(): GoogleGenAI | undefined {
   const apiKey = (process.env.GEMINI_API_KEY || "").trim();
@@ -469,7 +469,11 @@ export type PricingCopilotProposal = {
   currentPrice: number;
   proposedPrice: number;
   competitivePrice: number;
+  currentMrp?: number;
   mrpPrice?: number;
+  mrpChanged: boolean;
+  mrpChangeDirection?: "increase" | "decrease";
+  parsedQty?: number;
   profitPaise: number;
   markupPct?: number;
   marginPct?: number;
@@ -517,7 +521,7 @@ function matchProductByLine(
   products: Product[],
 ): Product | undefined {
   const cleaned = line
-    .replace(/\b(?:mrp|rate|cost|price|rs|inr|new|old)\b/gi, " ")
+    .replace(/\b(?:mrp|rate|cost|price|rs|inr|new|old|qty|pcs|packs?|pkts?|units?|box(?:es)?|bottles?|btls?|bags?|kg|kgs|gms?|grams?|ltr|ml)\b/gi, " ")
     .replace(/₹\s*\d+(?:\.\d+)?/g, " ")
     .replace(/\d+(?:\.\d+)?/g, " ")
     .replace(/[^a-zA-Z\u0C00-\u0C7F\s]/g, " ")
@@ -529,6 +533,7 @@ function matchProductByLine(
   let best: { p: Product; score: number } | undefined;
   const tokens = cleaned.split(/\s+/).filter((w) => w.length >= 2);
   for (const p of products) {
+    if (!p.active) continue;
     const hay = (p.name + " " + p.aliases).toLowerCase();
     if (p.name.toLowerCase() === cleaned) return p;
     let score = 0;
@@ -547,6 +552,7 @@ function buildProposalForRate(params: {
   product: Product;
   newCostPaise: number;
   newMrpPaise?: number;
+  parsedQty?: number;
   batches: InventoryBatch[];
   overrideHoldOnDrop?: boolean;
   noteSuffix?: string;
@@ -560,6 +566,16 @@ function buildProposalForRate(params: {
       : baseRule;
 
   const mrp = newMrpPaise ?? p.mrpPrice;
+  const mrpChanged =
+    p.mrpPrice !== undefined &&
+    newMrpPaise !== undefined &&
+    newMrpPaise !== p.mrpPrice;
+  const mrpChangeDirection: PricingCopilotProposal["mrpChangeDirection"] =
+    mrpChanged
+      ? newMrpPaise! > p.mrpPrice!
+        ? "increase"
+        : "decrease"
+      : undefined;
   const effectiveCost =
     rule.costBasis === "wac" && wac.wacCost !== undefined
       ? Math.round((wac.wacCost + newCostPaise) / 2)
@@ -575,12 +591,15 @@ function buildProposalForRate(params: {
 
   const prevCost = p.costPrice;
   let reason = "";
+  if (mrpChanged) {
+    reason += `Printed MRP ${mrpChangeDirection === "increase" ? "increased" : "decreased"} ${money(p.mrpPrice!)} → ${money(newMrpPaise!)}. Launch new ${money(newMrpPaise!)} SKU & mark old ${money(p.mrpPrice!)} SKU inactive. `;
+  }
   if (prevCost !== undefined && newCostPaise < prevCost && calc.heldByFloor) {
-    reason = `Cost dropped ${money(prevCost)} → ${money(newCostPaise)}. Sticky rule holds ${money(calc.finalPrice)} (+${money(calc.profitPaise)} profit); competitive price would be ${money(calc.competitivePrice)}.`;
+    reason += `Cost dropped ${money(prevCost)} → ${money(newCostPaise)}. Sticky rule holds ${money(calc.finalPrice)} (+${money(calc.profitPaise)} profit); competitive price would be ${money(calc.competitivePrice)}.`;
   } else if (prevCost !== undefined && newCostPaise > prevCost) {
-    reason = `Cost rose ${money(prevCost)} → ${money(newCostPaise)}. Target ${formatPricingRule(rule)} adjusts price ${money(p.price)} → ${money(calc.finalPrice)}.`;
+    reason += `Cost rose ${money(prevCost)} → ${money(newCostPaise)}. Target ${formatPricingRule(rule)} adjusts price ${money(p.price)} → ${money(calc.finalPrice)}.`;
   } else {
-    reason = `Cost ${money(newCostPaise)} · ${formatPricingRule(rule)} → ${money(calc.finalPrice)} (${money(calc.profitPaise)} profit).`;
+    reason += `Cost ${money(newCostPaise)} · ${formatPricingRule(rule)} → ${money(calc.finalPrice)} (${money(calc.profitPaise)} profit).`;
   }
   if (calc.clampedByMrp && mrp) {
     reason += ` Capped at MRP ${money(mrp)} (margin ${calc.marginPct?.toFixed(1) ?? "0"}%).`;
@@ -599,7 +618,11 @@ function buildProposalForRate(params: {
     currentPrice: p.price,
     proposedPrice: calc.finalPrice,
     competitivePrice: calc.competitivePrice,
+    currentMrp: p.mrpPrice,
     mrpPrice: mrp,
+    mrpChanged,
+    ...(mrpChangeDirection ? { mrpChangeDirection } : {}),
+    ...(params.parsedQty && params.parsedQty > 0 ? { parsedQty: params.parsedQty } : {}),
     profitPaise: calc.profitPaise,
     markupPct: calc.markupPct,
     marginPct: calc.marginPct,
@@ -607,7 +630,7 @@ function buildProposalForRate(params: {
     mrpSqueezed: calc.mrpSqueezed,
     belowCost: calc.belowCost,
     strategyLabel: formatPricingRule(rule),
-    reason,
+    reason: reason.trim(),
   };
 }
 
@@ -676,24 +699,27 @@ export async function runPricingCopilotAgent(params: {
       productId: number;
       costInr: number;
       mrpInr?: number;
+      qty?: number;
       note?: string;
     }[] = [];
 
     const ai = getClient();
     if (ai) {
       try {
-        const catalogSnap = params.products.map((p) => ({
-          id: p.id,
-          name: p.name,
-          unit: p.unit,
-          aliases: p.aliases,
-          currentCostRs: p.costPrice ? Number((p.costPrice / 100).toFixed(2)) : null,
-          currentSellRs: Number((p.price / 100).toFixed(2)),
-          mrpRs: p.mrpPrice ? Number((p.mrpPrice / 100).toFixed(2)) : null,
-        }));
+        const catalogSnap = params.products
+          .filter((p) => p.active)
+          .map((p) => ({
+            id: p.id,
+            name: p.name,
+            unit: p.unit,
+            aliases: p.aliases,
+            currentCostRs: p.costPrice ? Number((p.costPrice / 100).toFixed(2)) : null,
+            currentSellRs: Number((p.price / 100).toFixed(2)),
+            mrpRs: p.mrpPrice ? Number((p.mrpPrice / 100).toFixed(2)) : null,
+          }));
         const prompt = [
           `You are a kirana merchant pricing assistant for "${params.storeName}".`,
-          `Extract every dealer cost-rate update from the wholesaler message/bill below and match it to Catalog.`,
+          `Extract every dealer cost-rate update (plus printed packet MRP and batch quantity if mentioned) from the wholesaler message/bill below and match it to active Catalog SKUs.`,
           `Do NOT invent prices or products not present in the message.`,
           `Catalog: ${JSON.stringify(catalogSnap)}`,
           `Dealer rate message: ${JSON.stringify(dealerText)}`,
@@ -718,6 +744,7 @@ export async function runPricingCopilotAgent(params: {
                       productId: { type: "integer" },
                       costInr: { type: "number" },
                       mrpInr: { type: "number" },
+                      qty: { type: "number" },
                       note: { type: "string" },
                     },
                     required: ["productId", "costInr"],
@@ -756,27 +783,48 @@ export async function runPricingCopilotAgent(params: {
         .filter(Boolean);
       for (const line of lines) {
         const mrpMatch = line.match(
-          /\bmrp\s*[:.\-]?\s*(?:₹|rs\.?)?\s*(\d+(?:\.\d{1,2})?)/i,
+          /\bm\.?\s*r\.?\s*p\.?\s*[:.\-]?\s*(?:₹|rs\.?)?\s*(\d+(?:\.\d{1,2})?)/i,
         );
-        const strippedForCost = mrpMatch
-          ? line.replace(mrpMatch[0], " ")
-          : line;
-        const costMatch = strippedForCost.match(
-          /(?:₹|rs\.?|rate|cost|@)?\s*(\d+(?:\.\d{1,2})?)\s*(?:\/-)?\s*$/i,
-        ) ||
+        let workingLine = mrpMatch ? line.replace(mrpMatch[0], " ") : line;
+
+        let rawQty: number | undefined;
+        let qtyUnit = "";
+        const qtyUnitMatch = workingLine.match(
+          /\b(?:x\s*)?(\d+(?:\.\d+)?)\s*(pcs?|packs?|pkts?|units?|box(?:es)?|bottles?|btls?|bags?|kgs?|gms?|grams?|g|kg)\b/i,
+        ) || workingLine.match(/\bqty\s*[:.\-]?\s*(\d+(?:\.\d+)?)\b/i);
+        if (qtyUnitMatch) {
+          rawQty = Number(qtyUnitMatch[1]);
+          qtyUnit = (qtyUnitMatch[2] || "").toLowerCase();
+          workingLine = workingLine.replace(qtyUnitMatch[0], " ");
+        }
+
+        const strippedForCost = workingLine;
+        const costMatch =
           strippedForCost.match(
-            /(?:₹|rs\.?|rate|cost|@)\s*(\d+(?:\.\d{1,2})?)/i,
+            /(?:₹|rs\.?|rate|cost|@)\s*[:.\-]?\s*(\d+(?:\.\d{1,2})?)/i,
+          ) ||
+          strippedForCost.match(
+            /(?:^|\s)(\d+(?:\.\d{1,2})?)\s*(?:\/-)?\s*$/i,
           ) ||
           strippedForCost.match(/\b(\d+(?:\.\d{1,2})?)\b/);
 
         const prod = matchProductByLine(strippedForCost, params.products);
         const costVal = costMatch ? Number(costMatch[1]) : 0;
         const mrpVal = mrpMatch ? Number(mrpMatch[1]) : undefined;
+        let parsedQty: number | undefined;
+        if (prod && rawQty && Number.isFinite(rawQty) && rawQty > 0) {
+          parsedQty = loose(prod)
+            ? /^g/i.test(qtyUnit)
+              ? Math.round(rawQty)
+              : Math.round(rawQty * 1000)
+            : Math.round(rawQty);
+        }
         if (prod && Number.isFinite(costVal) && costVal > 0) {
           parsedEntries.push({
             productId: prod.id,
             costInr: costVal,
             ...(mrpVal && mrpVal > 0 ? { mrpInr: mrpVal } : {}),
+            ...(parsedQty ? { qty: parsedQty } : {}),
           });
         } else {
           unmatched.push(line);
@@ -788,7 +836,7 @@ export async function runPricingCopilotAgent(params: {
     const seenIds = new Set<number>();
     for (const entry of parsedEntries) {
       const p = params.products.find((x) => x.id === Number(entry.productId));
-      if (!p || seenIds.has(p.id)) continue;
+      if (!p || !p.active || seenIds.has(p.id)) continue;
       seenIds.add(p.id);
       const costPaise = Math.round(Number(entry.costInr) * 100);
       if (!Number.isFinite(costPaise) || costPaise <= 0) continue;
@@ -796,11 +844,14 @@ export async function runPricingCopilotAgent(params: {
         entry.mrpInr && Number(entry.mrpInr) > 0
           ? Math.round(Number(entry.mrpInr) * 100)
           : undefined;
+      const qtyVal =
+        entry.qty && Number(entry.qty) > 0 ? Math.round(Number(entry.qty)) : undefined;
       proposals.push(
         buildProposalForRate({
           product: p,
           newCostPaise: costPaise,
           newMrpPaise: mrpPaise,
+          parsedQty: qtyVal,
           batches: params.batches,
           noteSuffix: entry.note,
         }),
@@ -810,8 +861,9 @@ export async function runPricingCopilotAgent(params: {
     if (!summary) {
       const rises = proposals.filter((x) => x.proposedPrice > x.currentPrice).length;
       const held = proposals.filter((x) => x.heldByFloor).length;
+      const mrpShifts = proposals.filter((x) => x.mrpChanged).length;
       summary = proposals.length
-        ? `Analyzed ${proposals.length} dealer rate update(s): ${rises} price hike(s), ${held} held steady on cost drop.`
+        ? `Analyzed ${proposals.length} dealer rate update(s): ${rises} price hike(s), ${held} held steady${mrpShifts ? `, ${mrpShifts} printed MRP change(s) flagged for new SKU launch` : ""}.`
         : "No matching products found in that rate text. Check product names or amounts.";
     }
   } else {
@@ -838,6 +890,7 @@ export async function runPricingCopilotAgent(params: {
             proposedPrice: clearancePrice,
             competitivePrice: clearancePrice,
             mrpPrice: p.mrpPrice,
+            mrpChanged: false,
             profitPaise: clearancePrice - expBatch.costPrice,
             markupPct: priceMarkupPercent(expBatch.costPrice, clearancePrice),
             marginPct: grossMarginPercent(expBatch.costPrice, clearancePrice),

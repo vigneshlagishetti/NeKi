@@ -555,6 +555,32 @@ test("Browser shopper denying GPS switches stores while keeping independent cart
       .getByText(/12 stock/)
       .waitFor();
 
+    // Verify streamlined product-first Inventory Smart Tools & mobile 375px layout
+    await page.getByRole("button", { name: /Smart Tools/i }).click();
+    await page.getByRole("tab", { name: "Expiring Discounts" }).click();
+    await page.getByRole("tab", { name: "Telugu Names" }).click();
+    await page.getByRole("button", { name: /Smart Tools/i }).click();
+    await page.setViewportSize({ width: 375, height: 667 });
+    const merchInvOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    );
+    assert.equal(merchInvOverflow, false);
+    await page.getByRole("button", { name: /Daily Rate & Margin Desk/i }).click();
+    const rateDialogBox = await page.getByRole("dialog").boundingBox();
+    assert.ok(rateDialogBox);
+    const leftGap = rateDialogBox.x;
+    const rightGap = 375 - (rateDialogBox.x + rateDialogBox.width);
+    assert.ok(Math.abs(leftGap - rightGap) <= 6, `Dialog off-center: left=${leftGap}, right=${rightGap}`);
+    const threeColsY = await page
+      .locator(".rate-sheet-row")
+      .first()
+      .locator(".rate-inputs-grid input")
+      .evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().y)));
+    assert.equal(threeColsY.length, 3);
+    assert.ok(Math.abs(threeColsY[0] - threeColsY[2]) <= 4, `Inputs misaligned: ${threeColsY.join(",")}`);
+    await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+    await page.setViewportSize({ width: 1280, height: 800 });
+
     // Test 90°-rotated packet image (simulating vertical phone photo) for Micron Dishwash Bar
     await page.getByRole("button", { name: /Scan packet/ }).click();
     const micronRotatedPng = await sharp(

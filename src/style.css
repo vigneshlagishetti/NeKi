@@ -1498,9 +1498,10 @@ body:has(dialog[open]) {
 dialog {
   border: none;
   padding: 0;
+  margin: auto;
   border-radius: 22px;
   color: inherit;
-  width: min(680px, 95vw);
+  width: min(680px, 94vw);
   max-width: 100%;
   max-height: 90dvh;
   overflow-x: hidden;
@@ -1508,7 +1509,8 @@ dialog {
 }
 
 dialog:has(.rate-desk-modal) {
-  width: min(900px, 96vw);
+  width: min(900px, 94vw);
+  margin: auto;
 }
 dialog::backdrop {
   background: #0a251e70;
@@ -3109,6 +3111,7 @@ body:has(.shop-dock):not(:has(dialog[open])) #notice {
     display: flex;
     overflow-x: auto;
     scrollbar-width: none;
+    max-width: 100%;
   }
   .categories button {
     min-width: 98px;
@@ -3120,13 +3123,24 @@ body:has(.shop-dock):not(:has(dialog[open])) #notice {
     background-size: 70% 100%;
   }
   .bar {
-    gap: 10px;
+    height: auto;
+    flex-wrap: wrap;
+    padding: 10px 0;
+    gap: 8px 10px;
+  }
+  .bar > .search {
+    order: 6;
+    flex: 1 0 100%;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
   }
   .shopname {
-    padding-left: 12px;
+    padding-left: 10px;
+    min-width: 0;
   }
   .brand {
-    font-size: 30px;
+    font-size: 28px;
   }
   .account {
     display: flex;
@@ -3152,13 +3166,18 @@ body:has(.shop-dock):not(:has(dialog[open])) #notice {
   }
   .bar > .search {
     order: 6;
-    flex: none;
-    min-width: 100%;
+    flex: 1 0 100%;
+    width: 100%;
+    min-width: 0;
     height: 42px;
+    padding: 0 10px;
+    gap: 6px;
     margin: 0;
   }
   .search input[type="search"] {
-    font-size: 16px;
+    font-size: 15px;
+    width: 0;
+    min-width: 0;
   }
   .brand {
     font-size: 24px;
@@ -3290,8 +3309,9 @@ body:has(.shop-dock):not(:has(dialog[open])) #notice {
     font-size: 21px;
   }
   .categories {
-    margin-right: -16px;
-    padding-right: 16px;
+    margin-right: 0;
+    padding-right: 4px;
+    max-width: 100%;
   }
   .categories button {
     min-width: 80px;
@@ -3353,9 +3373,11 @@ body:has(.shop-dock):not(:has(dialog[open])) #notice {
     font-size: 32px;
   }
   dialog {
-    width: 100%;
-    margin: auto 0 0;
-    border-radius: 22px 22px 0 0;
+    width: min(94vw, 680px);
+    margin: auto;
+    border-radius: 20px;
+    max-height: min(88dvh, 780px);
+    overflow-y: auto;
   }
   section {
     scroll-margin-top: 130px;
@@ -4659,10 +4681,9 @@ body:has(.shop-dock):not(:has(dialog[open])) #notice {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
-  max-height: min(46vh, 420px);
+  max-height: min(52vh, 460px);
   overflow-y: auto;
-  padding-right: 4px;
-  padding-bottom: 10px;
+  padding: 2px 4px 10px 2px;
 }
 
 .rate-filter-bar {
@@ -4789,11 +4810,18 @@ body:has(.shop-dock):not(:has(dialog[open])) #notice {
 
 @media (max-width: 520px) {
   .rate-inputs-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
   }
 
-  .rate-inputs-grid label:last-child {
-    grid-column: 1 / -1;
+  .rate-inputs-grid label {
+    font-size: 11px;
+  }
+
+  .rate-inputs-grid input {
+    padding: 7px 8px;
+    font-size: 13.5px;
+    min-height: 36px;
   }
 }
 
@@ -5427,18 +5455,21 @@ a.outline {
 }
 
 @media (max-width: 640px) {
-  dialog {
-    width: min(96vw, 100%);
-    max-height: 92dvh;
+  dialog,
+  dialog:has(.rate-desk-modal) {
+    width: min(94vw, 100%);
+    margin: auto;
+    max-height: min(88dvh, 780px);
     border-radius: 18px;
   }
 
   .inner {
-    padding: 0 14px 16px;
+    padding: 0 14px 20px;
   }
 
   .merchant {
-    padding-inline: 10px;
+    padding-inline: 12px;
+    margin: 14px auto 60px;
     gap: 10px;
   }
 
@@ -6000,5 +6031,207 @@ a.outline {
 
   .admin-settle-kpis.stat-strip-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.mrp-copilot-box {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  gap: 8px;
+}
+
+.admin-eval-section {
+  padding-top: 10px;
+  border-top: 1px dashed #c7d2fe;
+}
+
+.admin-eval-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 8px;
+}
+
+.admin-eval-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid #dbe3f4;
+}
+
+/* Streamlined Product-First Merchant Inventory */
+.inv-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inv-search-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.inv-search-row button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.inv-smart-bar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.inv-smart-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 12px;
+  min-height: 40px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid #d5e0da;
+  color: #1f3328;
+  font-size: 13px;
+  font-weight: 700;
+  transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.inv-smart-toggle:hover {
+  border-color: #0e6b4a;
+  box-shadow: 0 4px 12px rgba(14, 107, 74, 0.12);
+}
+
+.inv-smart-toggle.blue-tint {
+  border-color: #c7d9f7;
+  color: #1e40af;
+  background: #f8faff;
+}
+
+.inv-smart-toggle.active {
+  background: #0e6b4a;
+  border-color: #0e6b4a;
+  color: #ffffff;
+}
+
+.inv-smart-toggle.blue-tint.active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.inv-assistant-drawer {
+  border: 1px solid #c7d9f7;
+  background: #f8fbff;
+}
+
+.inv-assistant-drawer > .card {
+  margin: 0;
+  border: 1px solid #e2e8f0;
+}
+
+.inv-cat-select {
+  min-height: 36px;
+  padding: 4px 10px;
+  font-size: 13px;
+  min-width: 170px;
+}
+
+.merchant > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.inv-quick-compact {
+  padding: 10px 12px !important;
+  gap: 6px !important;
+}
+
+@media (max-width: 640px) {
+  .merchant {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .inv-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .inv-filter-pills {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+
+  .inv-filter-pills::-webkit-scrollbar {
+    display: none;
+  }
+
+  .inv-filter-pills .pill-btn {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .inv-cat-select {
+    width: 100%;
+  }
+
+  .inv-smart-toggle {
+    font-size: 12px;
+    padding: 7px 9px;
+    min-height: 36px;
+  }
+}
+
+@media (max-width: 380px) {
+  .merchant {
+    padding-inline: 8px;
+  }
+
+  .merchant .brand {
+    font-size: 20px;
+    gap: 5px;
+  }
+
+  .merchant .brand img {
+    width: 28px;
+    height: 28px;
+  }
+
+  .merchant .merchant-topbar-right {
+    gap: 4px;
+  }
+
+  .lang-toggle button {
+    padding: 3px 6px;
+    font-size: 11px;
+  }
+
+  .merchant .bell-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .account-menu-trigger {
+    padding: 3px 6px 3px 4px;
+    gap: 4px;
+  }
+
+  .pill-btn {
+    padding: 5px 9px;
+    font-size: 11.5px;
   }
 }
