@@ -736,6 +736,7 @@ function ScanStockModal({
   const [voiceSpeak, setVoiceSpeak] = useState(false);
   const [liveHit, setLiveHit] = useState<{
     name: string;
+    nameTe?: string;
     productType: string;
     unit: string;
     price: number;
@@ -1096,6 +1097,7 @@ function ScanStockModal({
         const engShort = String(d.engine || "Vinsa AI").split(" (")[0];
         setLiveHit({
           name: d.name,
+          nameTe: d.nameTe || "",
           productType: d.productType || "",
           unit: d.unit || "1 pack",
           price: Number(d.price || 0),
@@ -1518,7 +1520,7 @@ function ScanStockModal({
                     </div>
                     <small style={{ color: "#e2e8f0" }}>
                       {liveHit.name
-                        ? `${liveHit.productType} · ${liveHit.unit}${liveHit.price > 0 ? ` · ${money(liveHit.price)}` : ""} · ${liveHit.engine}`
+                        ? `${liveHit.nameTe ? `${liveHit.nameTe} · ` : ""}${liveHit.productType} · ${liveHit.unit}${liveHit.price > 0 ? ` · ${money(liveHit.price)}` : ""} · ${liveHit.engine}`
                         : liveHit.engine}
                     </small>
                     {liveHit.visualTags && liveHit.visualTags.length > 0 && (
@@ -5708,37 +5710,57 @@ export default function Merchant() {
                     type="button"
                     className="outline blue-tint enter-btn"
                     style={{ alignSelf: "flex-end" }}
+                    disabled={indexBusy || !modalName.trim()}
                     onClick={async () => {
                       if (!modalName.trim()) return;
-                      const res = await fetch("/api/ai/index-catalog", {
-                        method: "POST",
-                        headers: {
-                          "Content-Type": "application/json",
-                          "x-neki": "merchant",
-                        },
-                        body: JSON.stringify({
-                          store: s.store?.id,
-                          items: [
-                            {
-                              id: product.id,
-                              name: modalName,
-                              nameTe: modalNameTe,
-                              aliases: modalAliases,
-                            },
-                          ],
-                        }),
-                      });
-                      const data = await res.json();
-                      const first = data?.items?.[0];
-                      if (res.ok && first) {
-                        if (first.nameTe) setModalNameTe(first.nameTe);
-                        if (first.aliases) setModalAliases(first.aliases);
-                        notice(`Indexed Telugu & English via ${data.engine}`);
+                      setIndexBusy(true);
+                      try {
+                        const res = await fetch("/api/ai/index-catalog", {
+                          method: "POST",
+                          headers: {
+                            "Content-Type": "application/json",
+                            "x-neki": "merchant",
+                          },
+                          body: JSON.stringify({
+                            store: s.store?.id,
+                            items: [
+                              {
+                                id: product.id,
+                                name: modalName,
+                                nameTe: modalNameTe,
+                                aliases: modalAliases,
+                                unit: modalUnit,
+                                productType: modalProductType,
+                                ...(editPhoto ? { image: editPhoto } : {}),
+                              },
+                            ],
+                          }),
+                        });
+                        const data = await res.json();
+                        if (!res.ok) {
+                          notice(data?.message || "Could not fetch AI Telugu name", true);
+                          return;
+                        }
+                        const itemsList = Array.isArray(data?.items) ? data.items : [];
+                        const first =
+                          itemsList.find((x: any) => Number(x?.id) === product.id) ||
+                          (itemsList.length === 1 ? itemsList[0] : undefined);
+                        if (first) {
+                          if (first.nameTe) setModalNameTe(first.nameTe);
+                          if (first.aliases) setModalAliases(first.aliases);
+                          notice(`Indexed Telugu & English via ${data.engine}`);
+                        } else {
+                          notice("Could not match product row for Telugu indexing", true);
+                        }
+                      } catch {
+                        notice("Could not reach AI Telugu indexer", true);
+                      } finally {
+                        setIndexBusy(false);
                       }
                     }}
                   >
                     <Sparkles size={14} />
-                    <span>AI Telugu/English Index</span>
+                    <span>{indexBusy ? "Indexing..." : "AI Telugu/English Index"}</span>
                   </button>
                 </div>
                 <label>

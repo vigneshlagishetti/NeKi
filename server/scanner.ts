@@ -1007,14 +1007,27 @@ function draftFromAiJson(
       : "product";
   const finalName = matched ? matched.name : name;
   const rawNameTe = String(parsed.nameTe || "").trim();
+  const validAiTe =
+    rawNameTe && /[\u0C00-\u0C7F]/.test(rawNameTe)
+      ? rawNameTe
+          .replace(/[\u0C80-\u0CFF]+/g, "")
+          .replace(/\s+/g, " ")
+          .trim()
+      : "";
   const enriched = autoEnrichProductAliases(
     finalName,
     String(parsed.aliases || matched?.aliases || finalName.toLowerCase()),
-    rawNameTe || matched?.nameTe,
+    validAiTe || matched?.nameTe,
   );
+  const resolvedNameTe =
+    validAiTe && validAiTe !== "వంట నూనె"
+      ? validAiTe
+      : validAiTe === "వంట నూనె"
+        ? enriched.nameTe
+        : enriched.nameTe;
   return {
     name: finalName,
-    ...(enriched.nameTe ? { nameTe: enriched.nameTe } : {}),
+    ...(resolvedNameTe ? { nameTe: resolvedNameTe } : {}),
     productType,
     unit: matched ? matched.unit : validUnit,
     price: price > 0 ? price : matched?.price || 0,
@@ -1056,6 +1069,7 @@ Classify accurately:
 - Wholesale bill/invoice -> sceneKind:"receipt", name:"", sceneSummary:"Receipt / Dealer bill detected", visualTags:["Receipt","Bill"].
 - Non-grocery (phone/laptop/wall/counter) -> sceneKind:"object", name:"", sceneSummary:"Non-grocery: <object>", visualTags:["<object>"].
 - Holding item -> "hand_with_product"; unwrapped/bulk dal/soap/produce -> "loose_grocery"; packaged -> "product".
+- Fill nameTe in authentic Telugu script (e.g. Parachute Coconut Hair Oil -> "కొబ్బరి నూనె", Almond Hair Oil -> "తల నూనె", Yoga Bar Millet Muesli -> "యోగా బార్ మిల్లెట్ ముఎస్లీ", Sensodyne Gel -> "సెన్సోడైన్ టూత్ పేస్ట్"); NEVER use "వంట నూనె" for hair oil, toothpaste, cereal, or snacks.
 Return compact JSON only (include natural Telugu nameTe & Roman-Telugu aliases; keep rawText under 60 chars):
 {"sceneKind":"product"|"hand_with_product"|"loose_grocery"|"person"|"receipt"|"shelf"|"object","sceneSummary":string,"visualTags":string[],"name":string,"nameTe":string,"productType":string,"unit":string,"priceInr":number,"category":one of ${JSON.stringify(cats)},"barcode":string,"promoText":string,"aliases":string,"rawText":string}`;
 }

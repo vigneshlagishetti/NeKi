@@ -1070,97 +1070,174 @@ export async function runSmartSearchAgent(params: {
   };
 }
 
+export type CatalogIndexInputItem = {
+  id: number;
+  name: string;
+  nameTe?: string;
+  aliases: string;
+  unit?: string;
+  category?: string;
+  productType?: string;
+  imageDataUrl?: string;
+};
+
 export type CatalogIndexItem = {
   id: number;
   nameTe?: string;
   aliases: string;
 };
 
+function sanitizeTeluguName(raw: string): string {
+  const s = String(raw || "").trim();
+  if (!/[\u0C00-\u0C7F]/.test(s)) return "";
+  // Strip any stray Kannada characters (\u0C80-\u0CFF) or non-Telugu glyphs
+  const cleaned = s
+    .replace(/[\u0C80-\u0CFF]+/g, "")
+    .replace(/[^\u0C00-\u0C7Fa-zA-Z0-9\s/()\-·]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return /[\u0C00-\u0C7F]/.test(cleaned) ? cleaned.slice(0, 60) : "";
+}
+
+async function runCatalogIndexBatch(
+  aiBeta: GoogleGenAI,
+  batch: CatalogIndexInputItem[],
+  storeName: string,
+): Promise<{ engine: string; items: CatalogIndexItem[] } | undefined> {
+  const payloadItems = batch.map((p, idx) => ({
+    id: p.id,
+    name: p.name,
+    ...(p.unit ? { unit: p.unit } : {}),
+    ...(p.category ? { category: p.category } : {}),
+    ...(p.productType ? { productType: p.productType } : {}),
+    ...(p.nameTe ? { currentNameTe: p.nameTe } : {}),
+    ...(p.aliases ? { currentAliases: p.aliases.slice(0, 120) } : {}),
+    ...(p.imageDataUrl ? { imageRef: `image_${idx}` } : {}),
+  }));
+
+  const parts: any[] = [
+    {
+      text: [
+        `You are an expert Andhra/Telangana Telugu + English kirana catalog indexer for "${storeName}".`,
+        `Compare BOTH each product's English name/unit/category/currentNameTe AND its attached product picture (if imageRef is present).`,
+        `Rules for EVERY item:`,
+        `- Produce an authentic, product-specific Telugu kirana name in PURE Telugu script ONLY (no Kannada/Hindi characters, no plain English-only nameTe).`,
+        `- Fix ANY wrong currentNameTe after inspecting the product photo + English name (for example: if image & name show Almond Hair Oil -> "బాదం తల నూనె"; Parachute Coconut Hair Oil -> "పారాచూట్ కొబ్బరి నూనె"; Heartiva Rice Bran Oil -> "హార్టివా రైస్ బ్రాన్ వంట నూనె"; Yoga Bar Millet Muesli -> "యోగా బార్ మిల్లెట్ ముఎస్లీ"; Sensodyne Fresh Gel/Mint -> "సెన్సోడైన్ టూత్ పేస్ట్").`,
+        `- NEVER label hair oil, coconut oil, toothpaste, soaps, snacks, or muesli as "వంట నూనె" (cooking oil).`,
+        `- aliases: space-separated English synonyms, Roman-Telugu phonetic spellings (e.g. kobbari nune, badam thala nune, mentlulu/mentulu, jelakara/jeelakarra, beeyam/biyyam, aavalu/aavulu), and Telugu script.`,
+        `Items: ${JSON.stringify(payloadItems)}`,
+        `Return strict JSON ONLY matching {"items":[{"id":number,"nameTe":string,"aliases":string}]}.`,
+      ].join("\n"),
+    },
+  ];
+
+  batch.forEach((p, idx) => {
+    if (!p.imageDataUrl) return;
+    const m = p.imageDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+    if (!m) return;
+    parts.push({ text: `Image for imageRef=image_${idx} (id=${p.id}, "${p.name}"):` });
+    parts.push({ inlineData: { mimeType: m[1], data: m[2] } });
+  });
+
+  const models = process.env.GEMINI_INDEX_MODEL
+    ? [process.env.GEMINI_INDEX_MODEL, "gemini-3.1-flash-lite-preview", "gemini-3-flash-preview"]
+    : ["gemini-3.1-flash-lite-preview", "gemini-3-flash-preview", "gemini-3.5-flash-lite"];
+
+  for (const model of [...new Set(models)]) {
+    try {
+      const res = await Promise.race([
+        aiBeta.models.generateContent({
+          model,
+          contents: [{ role: "user", parts }],
+          config: {
+            responseMimeType: "application/json",
+            temperature: 0.1,
+            thinkingConfig: { thinkingLevel: "minimal" as any },
+          },
+        }),
+        new Promise<never>((_, rej) =>
+          setTimeout(() => rej(new Error("timeout")), 6500),
+        ),
+      ]);
+      const rawText = String(res?.text || "");
+      if (!rawText) continue;
+      const cleaned = rawText
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/```\s*$/, "")
+        .trim();
+      const start = cleaned.indexOf("{");
+      const end = cleaned.lastIndexOf("}");
+      const parsed = JSON.parse(
+        start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned,
+      );
+      if (!Array.isArray(parsed.items)) continue;
+      const items: CatalogIndexItem[] = batch.map((orig) => {
+        const row =
+          parsed.items.find((r: any) => Number(r?.id) === orig.id) ||
+          (batch.length === 1 ? parsed.items[0] : undefined);
+        const aiTe = row ? sanitizeTeluguName(row.nameTe) : "";
+        const mergedAliases = [
+          orig.aliases.replace(/వంట నూనె/g, "").trim(),
+          String(row?.aliases || ""),
+          aiTe,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 220);
+        // Preserve AI's nuanced product-specific Telugu name cleanly!
+        if (aiTe) {
+          return {
+            id: orig.id,
+            nameTe: aiTe,
+            aliases: mergedAliases,
+          };
+        }
+        const fallback = autoEnrichProductAliases(orig.name, orig.aliases, orig.nameTe);
+        return {
+          id: orig.id,
+          ...(fallback.nameTe ? { nameTe: fallback.nameTe } : {}),
+          aliases: fallback.aliases,
+        };
+      });
+      return { engine: `Gemini Multimodal Telugu AI (${model})`, items };
+    } catch {
+      // try next active Gemini model
+    }
+  }
+  return undefined;
+}
+
 export async function runCatalogIndexAgent(params: {
-  products: { id: number; name: string; nameTe?: string; aliases: string }[];
+  products: CatalogIndexInputItem[];
   storeName: string;
 }): Promise<{ engine: string; items: CatalogIndexItem[] }> {
-  const ai = getClient();
-  if (ai && params.products.length > 0) {
-    const modelCandidates = [
-      process.env.GEMINI_INDEX_MODEL || "gemini-3.5-flash-lite",
-      "gemini-3.1-flash-lite-preview",
-    ];
-    const prompt = [
-      `You are an expert Andhra/Telangana Telugu + English kirana catalog indexer for "${params.storeName}".`,
-      `For each product below, generate:`,
-      `- nameTe: authentic everyday Telugu kirana name:`,
-      `  • Coconut oil / Parachute -> "కొబ్బరి నూనె"; Hair / Almond oil -> "తల నూనె"; Sesame oil -> "నువ్వుల నూనె"; Groundnut oil -> "వేరుశనగ నూనె"; Sunflower/Freedom/Cooking oil -> "వంట నూనె"`,
-      `  • Spices: Mustard -> "ఆవాలు", Fenugreek -> "మెంతులు", Cumin -> "జీలకర్ర", Cardamom -> "ఏలకులు", Cloves -> "లవంగాలు", Cinnamon -> "దాల్చిన చెక్క", Pepper -> "మిరియాలు", Hing -> "ఇంగువ", Poppy seeds -> "గసగసాలు", Fennel -> "సోంపు", Ajwain -> "వాము"`,
-      `  • Flours/Grains: Atta -> "గోధుమ పిండి", Maida -> "మైదా పిండి", Rice flour -> "బియ్యం పిండి", Ragi -> "రాగి పిండి", Besan -> "శనగపిండి", Poha -> "అటుకులు", Sago -> "సగ్గుబియ్యం", Vermicelli -> "సేమియా"`,
-      `  • Household/Care: Dishwash bar/Vim soap/Micron -> "గిన్నెల సబ్బు", Dishwash liquid -> "గిన్నెల లిక్విడ్", Bath soap -> "స్నానపు సబ్బు", Fabric liquid -> "బట్టల లిక్విడ్", Agarbatti -> "అగరబత్తీలు", Camphor -> "కర్పూరం", Matchbox -> "అగ్గిపెట్టె"`,
-      `- aliases: space-separated English synonyms, Roman-Telugu spellings (including common typos like mentlulu/mentulu, jelakara/jeelakarra, beeyam/biyyam, aavalu/aavulu, kobbari nune, thala nune), and Telugu script.`,
-      `Keep existing aliases too. Products: ${JSON.stringify(params.products.slice(0, 80))}`,
-    ].join("\n");
+  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+  if (apiKey && params.products.length > 0) {
+    const aiBeta = new GoogleGenAI({
+      apiKey,
+      httpOptions: { apiVersion: "v1beta" },
+    });
+    const hasImages = params.products.some((p) => Boolean(p.imageDataUrl));
+    const chunkSize = hasImages ? 8 : 30;
+    const allItems: CatalogIndexItem[] = [];
+    let chosenEngine = "";
+    let allSucceeded = true;
 
-    const schemaObj = {
-      type: "object",
-      properties: {
-        items: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              id: { type: "integer" },
-              nameTe: { type: "string" },
-              aliases: { type: "string" },
-            },
-            required: ["id", "nameTe", "aliases"],
-          },
-        },
-      },
-      required: ["items"],
-    };
-
-    for (const model of modelCandidates) {
-      try {
-        const interaction = await Promise.race([
-          ai.interactions.create({
-            model,
-            input: prompt,
-            store: false,
-            generation_config: {
-              thinking_level: "minimal",
-              temperature: 0.1,
-            },
-            response_format: {
-              type: "text",
-              mime_type: "application/json",
-              schema: schemaObj,
-            },
-          }),
-          new Promise<never>((_, rej) =>
-            setTimeout(() => rej(new Error("timeout")), 8000),
-          ),
-        ]);
-        const raw = interaction.output_text;
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed.items)) {
-            const items = parsed.items.map((row: any) => {
-              const orig = params.products.find((x) => x.id === Number(row.id));
-              const enriched = autoEnrichProductAliases(
-                orig?.name || "",
-                `${orig?.aliases || ""} ${String(row.aliases || "")}`.trim(),
-                String(row.nameTe || orig?.nameTe || ""),
-              );
-              return {
-                id: Number(row.id),
-                ...(enriched.nameTe ? { nameTe: enriched.nameTe } : {}),
-                aliases: enriched.aliases,
-              };
-            });
-            return { engine: `Gemini Telugu-English Indexer (${model})`, items };
-          }
-        }
-      } catch {
-        // try next active model or fall back to verified Kirana lexicon
+    for (let i = 0; i < params.products.length; i += chunkSize) {
+      const slice = params.products.slice(i, i + chunkSize);
+      const res = await runCatalogIndexBatch(aiBeta, slice, params.storeName);
+      if (!res) {
+        allSucceeded = false;
+        break;
       }
+      chosenEngine = res.engine;
+      allItems.push(...res.items);
+    }
+
+    if (allSucceeded && allItems.length > 0) {
+      return { engine: chosenEngine, items: allItems };
     }
   }
 

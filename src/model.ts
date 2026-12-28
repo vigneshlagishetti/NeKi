@@ -638,7 +638,13 @@ export const KIRANA_LEXICON: {
     groups: ["oil"],
   },
   {
-    triggers: ["sunflower oil", "freedom oil", "cooking oil", "palm oil", "palmolein", "rice bran oil", "soyabean oil", "gold drop", "saffola", "fortune", "vanta nune", "nune", "noone", "oil"],
+    triggers: ["rice bran oil"],
+    te: "వంట నూనె",
+    aliases: ["rice bran oil", "vanta nune", "cooking oil", "nune", "వంట నూనె", "రైస్ బ్రాన్ నూనె"],
+    groups: ["oil", "rice"],
+  },
+  {
+    triggers: ["sunflower oil", "freedom oil", "cooking oil", "palm oil", "palmolein", "soyabean oil", "gold drop", "saffola", "fortune", "vanta nune", "nune", "noone", "oil"],
     te: "వంట నూనె",
     aliases: ["nune", "noone", "vanta nune", "cooking oil", "నూనె", "వంట నూనె"],
     groups: ["oil"],
@@ -742,6 +748,12 @@ export const KIRANA_LEXICON: {
     triggers: ["oats", "quaker oats", "saffola oats"],
     te: "ఓట్స్",
     aliases: ["oats", "ఓట్స్"],
+  },
+  {
+    triggers: ["muesli", "granola", "cornflakes", "corn flakes", "chocos"],
+    te: "ముఎస్లీ / కార్న్‌ఫ్లేక్స్",
+    aliases: ["muesli", "granola", "cornflakes", "breakfast cereal", "cereal", "ముఎస్లీ"],
+    groups: ["cereal"],
   },
   {
     triggers: ["basmati rice", "basmati"],
@@ -1311,7 +1323,6 @@ const KIRANA_FORM_TE: Record<string, string> = {
   leaves: "ఆకులు",
   leaf: "ఆకు",
   soap: "సబ్బు",
-  bar: "సబ్బు",
   liquid: "లిక్విడ్",
   gel: "జెల్",
   paste: "పేస్ట్",
@@ -1323,9 +1334,7 @@ const KIRANA_FORM_TE: Record<string, string> = {
   drink: "డ్రింక్",
   syrup: "షర్బత్",
   sharbat: "షర్బత్",
-  water: "నీళ్లు",
   chunks: "చంక్స్",
-  nuggets: "చంక్స్",
   flakes: "ఫ్లేక్స్",
   candy: "మిఠాయి",
   toffee: "మిఠాయి",
@@ -1335,6 +1344,9 @@ const KIRANA_FORM_TE: Record<string, string> = {
   lotion: "లోషన్",
   nuts: "పప్పు",
   nut: "పప్పు",
+  muesli: "ముఎస్లీ",
+  granola: "గ్రానోలా",
+  bar: "బార్",
 };
 
 const SYNTH_SKIP_WORDS = new Set([
@@ -1410,8 +1422,14 @@ const TE_MATRAS: [string, string][] = [
 ];
 
 function transliterateWordToTelugu(rawWord: string): string {
-  const w = rawWord.toLowerCase().replace(/[^a-z]/g, "");
-  if (w.length < 2) return "";
+  const collapsed = rawWord
+    .toLowerCase()
+    .replace(/[^a-z]/g, "")
+    .replace(/([bcdfghjklmnpqrstvwxz])\1+/g, "$1");
+  if (collapsed.length < 2) return "";
+  if (collapsed === "bar") return "బార్";
+  if (collapsed === "yoga") return "యోగా";
+  const w = collapsed.replace(/ar$/, "aar");
   let i = 0;
   let out = "";
   while (i < w.length) {
@@ -1518,20 +1536,22 @@ export function autoEnrichProductAliases(
     );
     if (!matched) continue;
     entry.groups?.forEach((g) => matchedGroups.add(g));
+    const existingHasTelugu = /[\u0C00-\u0C7F]/.test(rawExistingTe);
     if (!inferredTe) {
       inferredTe = entry.te;
     } else if (
       primaryNameEntry &&
       entry.te === primaryNameEntry.te &&
       rawExistingTe !== primaryNameEntry.te &&
-      (LEGACY_GENERIC_TELUGU.has(rawExistingTe) ||
+      (!existingHasTelugu ||
+        LEGACY_GENERIC_TELUGU.has(rawExistingTe) ||
         KIRANA_LEXICON.some(
           (other) =>
             other.te === rawExistingTe &&
             other.groups?.some((g) => primaryNameEntry.groups?.includes(g)),
         ))
     ) {
-      // Repair stale/conflicting Telugu label (e.g. Coconut oil previously saved as "వంట నూనె")
+      // Repair non-Telugu or stale/conflicting Telugu label (e.g. "Hair oil" or "వంట నూనె")
       inferredTe = primaryNameEntry.te;
     }
     for (const a of entry.aliases) {
@@ -1591,10 +1611,12 @@ export function autoEnrichProductAliases(
 
 export function productTeluguLabel(p: Product): string | undefined {
   const rawTe = p.nameTe?.trim() || "";
+  const hasTeChars = /[\u0C00-\u0C7F]/.test(rawTe);
   const primary = findPrimaryLexiconEntry(p.name);
   if (
     primary &&
     (!rawTe ||
+      !hasTeChars ||
       (rawTe !== primary.te &&
         (LEGACY_GENERIC_TELUGU.has(rawTe) ||
           KIRANA_LEXICON.some(
@@ -1607,7 +1629,6 @@ export function productTeluguLabel(p: Product): string | undefined {
   }
   if (rawTe) return rawTe;
   const matches = p.aliases.match(/[\u0C00-\u0C7F]+(?:\s+[\u0C00-\u0C7F]+)*/g);
-  return matches?.[0]?.trim() || undefined;
   if (matches?.[0]?.trim()) return matches[0].trim();
   return synthesizeUnknownKiranaTelugu(p.name).nameTe;
 }
@@ -1736,5 +1757,4 @@ export const stockSeed = (): Product[] => {
     active: true,
     stock: unit === "kg" ? 12000 : id === 14 ? 0 : 30,
   }));
-};
 };

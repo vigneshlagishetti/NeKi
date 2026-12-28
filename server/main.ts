@@ -21,7 +21,7 @@ import { resolve } from "node:path";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import sharp from "sharp";
-import { hasCuratedLexiconMatch, StaffRole, StoreStatus, User } from "../src/model";
+import { cats, hasCuratedLexiconMatch, StaffRole, StoreStatus, User } from "../src/model";
 import { DbClient } from "./pg-adapter";
 import {
   deleteMedia,
@@ -748,19 +748,90 @@ class Api {
       "Owner or Manager role required",
     );
     const store = await resolveTargetStore(req, body?.store, undefined, id.storeId);
-    const targetItems = Array.isArray(body?.items)
-      ? body.items.map((x: any) => ({
-          id: Number(x.id ?? -1),
-          name: str(x.name || "Item", 90),
-          nameTe: typeof x.nameTe === "string" ? x.nameTe : undefined,
-          aliases: String(x.aliases || "").slice(0, 220),
-        }))
+    const rawItems = Array.isArray(body?.items)
+      ? body.items.map((x: any) => {
+          const pid = Number(x.id ?? -1);
+          const stored = store.doc.products.find((p) => p.id === pid);
+          return {
+            id: pid,
+            name: str(x.name || stored?.name || "Item", 90),
+            nameTe: typeof x.nameTe === "string" ? x.nameTe : stored?.nameTe,
+            aliases: String(x.aliases || stored?.aliases || "").slice(0, 220),
+            unit: str(x.unit || stored?.unit || "", 24) || undefined,
+            category:
+              typeof x.cat === "number" && cats[x.cat]
+                ? cats[x.cat]
+                : stored
+                  ? cats[stored.cat]
+                  : undefined,
+            productType:
+              typeof x.productType === "string"
+                ? x.productType.slice(0, 48)
+                : stored?.productType,
+            clientImage:
+              typeof x.image === "string" && x.image.startsWith("data:image/")
+                ? x.image
+                : undefined,
+            hasStoredPhoto: Boolean(stored?.photo),
+          };
+        })
       : store.doc.products.map((p) => ({
           id: p.id,
           name: p.name,
           nameTe: p.nameTe,
           aliases: p.aliases,
+          unit: p.unit,
+          category: cats[p.cat],
+          productType: p.productType,
+          clientImage: undefined as string | undefined,
+          hasStoredPhoto: Boolean(p.photo),
         }));
+
+    const hasAiKey = Boolean((process.env.GEMINI_API_KEY || "").trim());
+    const targetItems = await Promise.all(
+      rawItems.map(async (item: any) => {
+        let imageDataUrl = item.clientImage;
+        if (hasAiKey && !imageDataUrl && item.hasStoredPhoto && item.id >= 0) {
+          try {
+            const media = await getMedia(db, "product", store.id, String(item.id));
+            if (media?.length) {
+              const jpg = await sharp(media)
+                .resize({ width: 320, withoutEnlargement: true })
+                .jpeg({ quality: 72 })
+                .toBuffer();
+              imageDataUrl = `data:image/jpeg;base64,${jpg.toString("base64")}`;
+            }
+          } catch {
+            // proceed cleanly with text/category if photo load fails
+          }
+        } else if (hasAiKey && imageDataUrl) {
+          try {
+            const m = imageDataUrl.match(/^data:image\/[a-zA-Z0-9+.-]+;base64,(.+)$/);
+            if (m) {
+              const jpg = await sharp(Buffer.from(m[1], "base64"))
+                .rotate()
+                .resize({ width: 320, withoutEnlargement: true })
+                .jpeg({ quality: 72 })
+                .toBuffer();
+              imageDataUrl = `data:image/jpeg;base64,${jpg.toString("base64")}`;
+            }
+          } catch {
+            imageDataUrl = undefined;
+          }
+        }
+        return {
+          id: item.id,
+          name: item.name,
+          nameTe: item.nameTe,
+          aliases: item.aliases,
+          unit: item.unit,
+          category: item.category,
+          productType: item.productType,
+          ...(imageDataUrl ? { imageDataUrl } : {}),
+        };
+      }),
+    );
+
     return runCatalogIndexAgent({
       products: targetItems,
       storeName: store.name,
@@ -3005,6 +3076,101 @@ class Api {
       }
     }
 
+    let preEnrichedAction = a;
+    if (
+      (process.env.GEMINI_API_KEY || "").trim() &&
+      (a.op === "product" || a.op === "launch_mrp_variant")
+    ) {
+      const targetProd = a.op === "product" ? a.product : undefined;
+      const existingStored =
+        a.op === "product" && Number(targetProd?.id ?? -1) >= 0
+          ? targetStore.doc.products.find((p) => p.id === Number(targetProd?.id))
+          : undefined;
+      const candidateName = String(
+        a.op === "product" ? targetProd?.name || "" : a.newName || "",
+      ).trim();
+      const rawUserTe = String(
+        a.op === "product" ? targetProd?.nameTe || "" : a.nameTe || "",
+      ).trim();
+      const hasTeluguChars = /[\u0C00-\u0C7F]/.test(rawUserTe);
+      const isNewOrRenamed =
+        !existingStored || existingStored.name !== candidateName;
+      if (
+        candidateName &&
+        (!hasTeluguChars || isNewOrRenamed)
+      ) {
+        let productImageUrl: string | undefined;
+        try {
+          if (image) {
+            const jpg = await sharp(image)
+              .rotate()
+              .resize({ width: 320, withoutEnlargement: true })
+              .jpeg({ quality: 72 })
+              .toBuffer();
+            productImageUrl = `data:image/jpeg;base64,${jpg.toString("base64")}`;
+          } else if (existingStored?.photo) {
+            const media = await getMedia(
+              db,
+              "product",
+              targetStore.id,
+              String(existingStored.id),
+            );
+            if (media?.length) {
+              const jpg = await sharp(media)
+                .resize({ width: 320, withoutEnlargement: true })
+                .jpeg({ quality: 72 })
+                .toBuffer();
+              productImageUrl = `data:image/jpeg;base64,${jpg.toString("base64")}`;
+            }
+          }
+        } catch {
+          productImageUrl = undefined;
+        }
+        try {
+          const inlineIndexed = await Promise.race([
+            runCatalogIndexAgent({
+              products: [
+                {
+                  id: Number(targetProd?.id ?? -1),
+                  name: candidateName,
+                  nameTe: hasTeluguChars ? rawUserTe : undefined,
+                  aliases: String(targetProd?.aliases || ""),
+                  unit: String(targetProd?.unit || existingStored?.unit || ""),
+                  category:
+                    typeof targetProd?.cat === "number" && cats[targetProd.cat]
+                      ? cats[targetProd.cat]
+                      : existingStored
+                        ? cats[existingStored.cat]
+                        : undefined,
+                  productType: targetProd?.productType || existingStored?.productType,
+                  ...(productImageUrl ? { imageDataUrl: productImageUrl } : {}),
+                },
+              ],
+              storeName: targetStore.name,
+            }),
+            new Promise<undefined>((resolve) =>
+              setTimeout(() => resolve(undefined), 4200),
+            ),
+          ]);
+          const first = inlineIndexed?.items?.[0];
+          if (first?.nameTe && a.op === "product" && a.product) {
+            preEnrichedAction = {
+              ...a,
+              product: {
+                ...a.product,
+                nameTe: first.nameTe,
+                aliases: first.aliases || a.product.aliases,
+              },
+            };
+          } else if (first?.nameTe && a.op === "launch_mrp_variant") {
+            preEnrichedAction = { ...a, nameTe: first.nameTe };
+          }
+        } catch {
+          // fall back seamlessly to compositional/phonetic Telugu + async retry
+        }
+      }
+    }
+
     return db
       .transaction(async (tx) => {
         const saved = await tx.query<{ response: object; hash: string }>(
@@ -3032,13 +3198,13 @@ class Api {
         const ledgerQueue: LedgerDraft[] = [];
         const restockedIds: number[] = [];
         const cmdPayload =
-          a.op === "product" && image
-            ? { ...a, photoVersion: Date.now() }
-            : a.op === "settings" && image
-              ? { ...a, paymentQrVersion: Date.now() }
+          preEnrichedAction.op === "product" && image
+            ? { ...preEnrichedAction, photoVersion: Date.now() }
+            : preEnrichedAction.op === "settings" && image
+              ? { ...preEnrichedAction, paymentQrVersion: Date.now() }
               : defaultCustomerUpi
-                ? { ...a, defaultCustomerUpi }
-                : a;
+                ? { ...preEnrichedAction, defaultCustomerUpi }
+                : preEnrichedAction;
         const result = command(lockedStore.doc, cmdPayload, id.staff, id.user, {
           role: id.staffRole,
           suspended: lockedStore.status === "Suspended",
@@ -3280,6 +3446,7 @@ class Api {
           [scope, hash, a.op, JSON.stringify(result)],
         );
         const aiTeluguCandidates =
+          preEnrichedAction === a &&
           (process.env.GEMINI_API_KEY || "").trim() &&
           (a.op === "product" || a.op === "launch_mrp_variant" || a.op === "import_products")
             ? (() => {

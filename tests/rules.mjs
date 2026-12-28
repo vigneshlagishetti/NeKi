@@ -2140,6 +2140,7 @@ test("bilingual Telugu-English search, phonetic typos, AI catalog indexing, and 
     productTeluguLabel({ id: 99, name: "Parachute Coconut Hair Oil", unit: "200 ml", price: 9900, stock: 5, cat: 5, aliases: "oil", nameTe: "వంట నూనె", active: true }),
     "కొబ్బరి నూనె",
   );
+  assert.equal(autoEnrichProductAliases("Parachute Coconut Hair Oil", "Parachute oil", "Hair oil").nameTe, "కొబ్బరి నూనె");
   assert.equal(autoEnrichProductAliases("Bajaj Almond Drops Hair Oil").nameTe, "తల నూనె");
   assert.equal(autoEnrichProductAliases("Groundnut Oil").nameTe, "వేరుశనగ నూనె");
   assert.equal(autoEnrichProductAliases("Mustard Oil").nameTe, "ఆవ నూనె");
@@ -2165,6 +2166,13 @@ test("bilingual Telugu-English search, phonetic typos, AI catalog indexing, and 
   assert.equal(soya.nameTe, "సోయా చంక్స్");
   const dryGinger = autoEnrichProductAliases("Dry Ginger Powder");
   assert.equal(dryGinger.nameTe, "ఎండు అల్లం పొడి");
+  const yogaMuesli = autoEnrichProductAliases("Yoga Bar Millet Muesli", "Yoga bar cereal");
+  assert.equal(yogaMuesli.nameTe, "ముఎస్లీ / కార్న్‌ఫ్లేక్స్");
+  assert.notEqual(yogaMuesli.nameTe, "వంట నూనె");
+  assert.ok(!yogaMuesli.aliases.includes("సబ్బు"));
+  const riceBran = autoEnrichProductAliases("Heartiva Rice Bran Oil");
+  assert.equal(riceBran.nameTe, "వంట నూనె");
+  assert.ok(!riceBran.aliases.includes("sona masoori"));
 });
 
 test("security hardening: input sanitization, scoped push unsubscribe, and cross-store ticket IDOR guard", async () => {
