@@ -542,36 +542,151 @@ export const KIRANA_LEXICON: {
   triggers: string[];
   te: string;
   aliases: string[];
+  groups?: string[];
+  matchNameOnly?: boolean;
 }[] = [
+  // Dairy & Poultry
+  {
+    triggers: ["buttermilk", "majjiga", "chaas"],
+    te: "మజ్జిగ",
+    aliases: ["majjiga", "buttermilk", "chaas", "మజ్జిగ"],
+    groups: ["dairy"],
+  },
+  {
+    triggers: ["ghee", "neyyi"],
+    te: "నెయ్యి",
+    aliases: ["neyyi", "ghee", "cow ghee", "నెయ్యి"],
+    groups: ["dairy"],
+  },
+  {
+    triggers: ["butter", "venna", "amul butter"],
+    te: "వెన్న",
+    aliases: ["venna", "butter", "వెన్న"],
+    groups: ["dairy"],
+  },
+  {
+    triggers: ["paneer", "cottage cheese"],
+    te: "పన్నీర్",
+    aliases: ["paneer", "పన్నీర్"],
+    groups: ["dairy"],
+  },
+  {
+    triggers: ["cheese"],
+    te: "చీజ్",
+    aliases: ["cheese", "చీజ్"],
+    groups: ["dairy"],
+  },
+  {
+    triggers: ["curd", "perugu", "dahi", "yogurt"],
+    te: "పెరుగు",
+    aliases: ["perugu", "curd", "dahi", "పెరుగు"],
+    groups: ["dairy"],
+  },
   {
     triggers: ["milk", "paalu", "palu"],
     te: "పాలు",
     aliases: ["paalu", "palu", "milk", "పాలు"],
+    groups: ["dairy"],
   },
   {
-    triggers: ["atta", "whole wheat", "aashirvaad", "ashirvad", "godhuma", "goduma"],
+    triggers: ["egg", "eggs", "gudlu", "guddlu"],
+    te: "కోడి గుడ్లు",
+    aliases: ["gudlu", "guddlu", "eggs", "kodi gudlu", "గుడ్లు", "కోడి గుడ్లు"],
+  },
+
+  // Oils (specific non-cooking & seed oils MUST precede nuts/seeds & generic cooking oil)
+  {
+    triggers: ["coconut oil", "coconut hair oil", "parachute", "kobbari nune", "kobbari noone", "kopra oil"],
+    te: "కొబ్బరి నూనె",
+    aliases: ["kobbari nune", "kobbari noone", "coconut oil", "hair oil", "కొబ్బరి నూనె", "తల నూనె"],
+    groups: ["oil", "coconut"],
+  },
+  {
+    triggers: ["hair oil", "almond oil", "almond drops", "bajaj almond", "navratna", "indulekha", "kesh king", "amla oil", "jasmine hair oil", "thala nune", "tala nune"],
+    te: "తల నూనె",
+    aliases: ["thala nune", "tala nune", "hair oil", "almond oil", "badam nune", "తల నూనె"],
+    groups: ["oil", "almond"],
+  },
+  {
+    triggers: ["olive oil"],
+    te: "ఆలివ్ నూనె",
+    aliases: ["olive oil", "ఆలివ్ నూనె"],
+    groups: ["oil"],
+  },
+  {
+    triggers: ["mustard oil", "aava nune", "sarson oil"],
+    te: "ఆవ నూనె",
+    aliases: ["mustard oil", "aava nune", "sarson", "ఆవ నూనె"],
+    groups: ["oil", "mustard"],
+  },
+  {
+    triggers: ["sesame oil", "gingelly oil", "til oil", "nuvvula nune"],
+    te: "నువ్వుల నూనె",
+    aliases: ["nuvvula nune", "sesame oil", "gingelly oil", "నువ్వుల నూనె"],
+    groups: ["oil"],
+  },
+  {
+    triggers: ["groundnut oil", "peanut oil", "palli nune", "verusanaga nune"],
+    te: "వేరుశనగ నూనె",
+    aliases: ["palli nune", "verusanaga nune", "groundnut oil", "peanut oil", "వేరుశనగ నూనె"],
+    groups: ["oil", "peanut"],
+  },
+  {
+    triggers: ["castor oil", "amudam"],
+    te: "ఆముదం నూనె",
+    aliases: ["amudam", "castor oil", "ఆముదం నూనె"],
+    groups: ["oil"],
+  },
+  {
+    triggers: ["sunflower oil", "freedom oil", "cooking oil", "palm oil", "palmolein", "rice bran oil", "soyabean oil", "gold drop", "saffola", "fortune", "vanta nune", "nune", "noone", "oil"],
+    te: "వంట నూనె",
+    aliases: ["nune", "noone", "vanta nune", "cooking oil", "నూనె", "వంట నూనె"],
+    groups: ["oil"],
+    matchNameOnly: true,
+  },
+
+  // Flours, Rava, Millets & Grains
+  {
+    triggers: ["atta", "whole wheat", "aashirvaad", "ashirvad", "godhuma", "goduma", "wheat flour"],
     te: "గోధుమ పిండి",
     aliases: ["godhuma pindi", "goduma", "atta", "aashirvaad", "wheat flour", "pindi", "గోధుమ పిండి"],
+    groups: ["flour"],
   },
   {
     triggers: ["maida", "all-purpose flour", "all purpose flour", "refined flour"],
     te: "మైదా పిండి",
     aliases: ["maida", "maida pindi", "flour", "pindi", "మైదా పిండి"],
+    groups: ["flour"],
   },
   {
     triggers: ["rice flour", "beeyam pindi", "biyyam pindi", "biyam pindi"],
     te: "బియ్యం పిండి",
     aliases: ["beeyam pindi", "biyyam pindi", "biyam pindi", "rice flour", "rice powder", "pindi", "బియ్యం పిండి"],
+    groups: ["flour", "rice"],
   },
   {
     triggers: ["ragi", "raagi", "finger millet"],
     te: "రాగి పిండి",
     aliases: ["ragi pindi", "raagi pindi", "ragi powder", "ragi flour", "pindi", "రాగి పిండి"],
+    groups: ["flour"],
+  },
+  {
+    triggers: ["corn flour", "cornflour", "corn starch", "maize flour", "mokka jonna pindi"],
+    te: "మొక్కజొన్న పిండి",
+    aliases: ["corn flour", "cornflour", "mokka jonna pindi", "pindi", "మొక్కజొన్న పిండి"],
+    groups: ["flour"],
+  },
+  {
+    triggers: ["jowar flour", "jonna pindi"],
+    te: "జొన్న పిండి",
+    aliases: ["jonna pindi", "jowar flour", "pindi", "జొన్న పిండి"],
+    groups: ["flour", "millet"],
   },
   {
     triggers: ["jonnalu", "jonna", "jowar", "sorghum"],
     te: "జొన్నలు",
     aliases: ["jonnalu", "jonna", "jowar", "sorghum", "jonna pindi", "జొన్నలు", "జొన్న పిండి"],
+    groups: ["millet"],
   },
   {
     triggers: ["sajjalu", "sajja", "bajra", "pearl millet"],
@@ -587,22 +702,61 @@ export const KIRANA_LEXICON: {
     triggers: ["besan", "gram flour", "senaga pindi", "senagapindi"],
     te: "శనగపిండి",
     aliases: ["senaga pindi", "senagapindi", "chana pindi", "besan", "gram flour", "pindi", "శనగపిండి"],
+    groups: ["flour"],
+  },
+  {
+    triggers: ["wheat rava", "daliya", "dalia", "broken wheat", "godhuma rava"],
+    te: "గోధుమ రవ్వ",
+    aliases: ["wheat rava", "godhuma rava", "daliya", "broken wheat", "గోధుమ రవ్వ"],
+    groups: ["rava"],
   },
   {
     triggers: ["idli rava", "rava", "suji", "sooji", "semolina", "bombay rava"],
     te: "రవ్వ",
     aliases: ["rava", "ravva", "suji", "idli rava", "రవ్వ"],
+    groups: ["rava"],
   },
   {
-    triggers: ["sunflower oil", "freedom oil", "cooking oil", "oil", "nune", "noone"],
-    te: "వంట నూనె",
-    aliases: ["nune", "noone", "oil", "freedom", "sunflower", "నూనె"],
+    triggers: ["poha", "flattened rice", "beaten rice", "atukulu", "avalakki"],
+    te: "అటుకులు",
+    aliases: ["atukulu", "poha", "flattened rice", "అటుకులు"],
+    groups: ["rice"],
   },
   {
-    triggers: ["basmati rice", "sona masoori", "rice", "biyyam", "beeyam"],
+    triggers: ["puffed rice", "murmura", "maramaralu", "borugulu"],
+    te: "మరమరాలు",
+    aliases: ["maramaralu", "borugulu", "murmura", "puffed rice", "మరమరాలు"],
+    groups: ["rice"],
+  },
+  {
+    triggers: ["sago", "sabudana", "saggubiyyam"],
+    te: "సగ్గుబియ్యం",
+    aliases: ["saggubiyyam", "sabudana", "sago", "సగ్గుబియ్యం"],
+  },
+  {
+    triggers: ["vermicelli", "semiya", "sevai"],
+    te: "సేమియా",
+    aliases: ["semiya", "vermicelli", "సేమియా"],
+  },
+  {
+    triggers: ["oats", "quaker oats", "saffola oats"],
+    te: "ఓట్స్",
+    aliases: ["oats", "ఓట్స్"],
+  },
+  {
+    triggers: ["basmati rice", "basmati"],
+    te: "బాస్మతి బియ్యం",
+    aliases: ["basmati", "basmati biyyam", "biyyam", "rice", "బాస్మతి బియ్యం", "బియ్యం"],
+    groups: ["rice"],
+  },
+  {
+    triggers: ["sona masoori", "raw rice", "boiled rice", "steam rice", "brown rice", "rice", "biyyam", "beeyam"],
     te: "బియ్యం",
-    aliases: ["biyyam", "beeyam", "biyam", "rice", "బియ్యం"],
+    aliases: ["biyyam", "beeyam", "biyam", "rice", "sona masoori", "బియ్యం"],
+    groups: ["rice"],
   },
+
+  // Sweeteners & Honey
   {
     triggers: ["sugar", "panchadara", "chakkera"],
     te: "పంచదార",
@@ -614,24 +768,149 @@ export const KIRANA_LEXICON: {
     aliases: ["bellam", "jaggery", "gud", "బెల్లం"],
   },
   {
-    triggers: ["toor dal", "kandi pappu", "tuar"],
+    triggers: ["honey", "tene", "dabur honey"],
+    te: "తేనె",
+    aliases: ["tene", "theney", "honey", "తేనె"],
+  },
+
+  // Pulses, Lentils & Beans
+  {
+    triggers: ["toor dal", "tur dal", "arhar dal", "kandi pappu", "tuar"],
     te: "కంది పప్పు",
     aliases: ["pappu", "kandi pappu", "kandipappu", "toor dal", "dal", "పప్పు", "కంది పప్పు"],
+    groups: ["dal"],
   },
   {
     triggers: ["moong dal", "pesara pappu"],
     te: "పెసర పప్పు",
     aliases: ["pesara pappu", "pesarapappu", "moong dal", "pappu", "పెసర పప్పు"],
+    groups: ["dal"],
   },
   {
-    triggers: ["urad dal", "minapa pappu"],
+    triggers: ["green gram", "whole moong", "pesarlu", "pesalu"],
+    te: "పెసర్లు",
+    aliases: ["pesarlu", "pesalu", "green gram", "whole moong", "పెసర్లు"],
+    groups: ["dal"],
+  },
+  {
+    triggers: ["urad dal", "urad gota", "minapa pappu", "uddipappu"],
     te: "మినప పప్పు",
-    aliases: ["minapa pappu", "minapappu", "urad dal", "pappu", "మినప పప్పు"],
+    aliases: ["minapa pappu", "minapappu", "uddipappu", "urad dal", "pappu", "మినప పప్పు"],
+    groups: ["dal"],
   },
   {
-    triggers: ["mustard", "aavalu", "aavulu", "avalu"],
+    triggers: ["black gram", "whole urad", "minumulu"],
+    te: "మినుములు",
+    aliases: ["minumulu", "black gram", "whole urad", "మినుములు"],
+    groups: ["dal"],
+  },
+  {
+    triggers: ["chana dal", "bengal gram", "senaga pappu"],
+    te: "శనగ పప్పు",
+    aliases: ["senaga pappu", "senagapappu", "chana dal", "pappu", "శనగ పప్పు"],
+    groups: ["dal"],
+  },
+  {
+    triggers: ["masoor dal", "red lentil"],
+    te: "ఎర్ర కంది పప్పు",
+    aliases: ["masoor dal", "red lentil", "pappu", "ఎర్ర కంది పప్పు"],
+    groups: ["dal"],
+  },
+  {
+    triggers: ["kabuli chana", "white chickpeas", "chole", "tella senagalu"],
+    te: "తెల్ల శెనగలు",
+    aliases: ["kabuli chana", "chole", "white chickpeas", "tella senagalu", "తెల్ల శెనగలు"],
+    groups: ["dal"],
+  },
+  {
+    triggers: ["kala chana", "black chickpeas", "nalla senagalu", "chickpeas", "senagalu"],
+    te: "నల్ల శెనగలు",
+    aliases: ["kala chana", "nalla senagalu", "senagalu", "chickpeas", "నల్ల శెనగలు"],
+    groups: ["dal"],
+  },
+  {
+    triggers: ["rajma", "kidney beans"],
+    te: "రాజ్మా",
+    aliases: ["rajma", "kidney beans", "రాజ్మా"],
+    groups: ["dal"],
+  },
+  {
+    triggers: ["horse gram", "ulavalu"],
+    te: "ఉలవలు",
+    aliases: ["ulavalu", "horse gram", "ఉలవలు"],
+    groups: ["dal"],
+  },
+  {
+    triggers: ["cowpeas", "lobia", "alasandalu", "black eyed peas"],
+    te: "అలసందలు",
+    aliases: ["alasandalu", "lobia", "cowpeas", "అలసందలు"],
+    groups: ["dal"],
+  },
+  {
+    triggers: ["peanuts", "peanut", "groundnuts", "groundnut", "pallilu", "verusenaga"],
+    te: "వేరుశనగ పప్పు / పల్లీలు",
+    aliases: ["pallilu", "verusenaga", "verusenaga pappu", "peanuts", "groundnuts", "పల్లీలు", "వేరుశనగ పప్పు"],
+    groups: ["peanut"],
+  },
+
+  // Dry Fruits & Coconut
+  {
+    triggers: ["dry coconut", "kopra", "copra", "endu kobbari"],
+    te: "ఎండు కొబ్బరి",
+    aliases: ["endu kobbari", "kopra", "dry coconut", "ఎండు కొబ్బరి"],
+    groups: ["coconut"],
+  },
+  {
+    triggers: ["coconut", "kobbarikaya", "nariyal"],
+    te: "కొబ్బరికాయ",
+    aliases: ["kobbarikaya", "kobbari", "coconut", "కొబ్బరికాయ"],
+    groups: ["coconut"],
+  },
+  {
+    triggers: ["cashew", "cashews", "kaju", "jeedipappu"],
+    te: "జీడిపప్పు",
+    aliases: ["jeedipappu", "kaju", "cashews", "జీడిపప్పు"],
+  },
+  {
+    triggers: ["almonds", "almond", "badam"],
+    te: "బాదం పప్పు",
+    aliases: ["badam", "badam pappu", "almonds", "బాదం పప్పు"],
+    groups: ["almond"],
+  },
+  {
+    triggers: ["raisins", "kismis", "kishmish", "endu draksha"],
+    te: "కిస్‌మిస్ / ఎండుద్రాక్ష",
+    aliases: ["kismis", "kishmish", "endu draksha", "raisins", "కిస్‌మిస్", "ఎండుద్రాక్ష"],
+  },
+  {
+    triggers: ["dates", "kharjuram", "khajoor"],
+    te: "ఖర్జూరం",
+    aliases: ["kharjuram", "khajoor", "dates", "ఖర్జూరం"],
+  },
+  {
+    triggers: ["pista", "pistachio"],
+    te: "పిస్తా",
+    aliases: ["pista", "pistachio", "పిస్తా"],
+  },
+
+  // Spices, Herbs & Condiments
+  {
+    triggers: ["green chilli", "green chili", "pachi mirchi", "pachimirchi"],
+    te: "పచ్చిమిర్చి",
+    aliases: ["pachi mirchi", "pachimirchi", "green chilli", "పచ్చిమిర్చి"],
+    groups: ["chilli"],
+  },
+  {
+    triggers: ["chilli", "chili", "mirchi", "karam", "kaaram"],
+    te: "మిరప కారం",
+    aliases: ["karam", "kaaram", "mirchi", "chilli", "కారం", "మిరప కారం"],
+    groups: ["chilli"],
+  },
+  {
+    triggers: ["mustard seeds", "mustard", "aavalu", "aavulu", "avalu", "rai"],
     te: "ఆవాలు",
     aliases: ["aavalu", "aavulu", "avalu", "avulu", "mustard", "rai", "ఆవాలు"],
+    groups: ["mustard"],
   },
   {
     triggers: ["fenugreek", "menthulu", "mentulu", "mentlulu", "menthi", "methi"],
@@ -649,14 +928,61 @@ export const KIRANA_LEXICON: {
     aliases: ["pasupu", "turmeric", "haldi", "పసుపు"],
   },
   {
-    triggers: ["chilli", "mirchi", "karam"],
-    te: "మిరప కారం",
-    aliases: ["karam", "kaaram", "mirchi", "chilli", "కారం", "మిరప"],
+    triggers: ["coriander leaves", "cilantro", "kothimeera", "kothimira"],
+    te: "కొత్తిమీర",
+    aliases: ["kothimeera", "coriander leaves", "cilantro", "కొత్తిమీర"],
+    groups: ["coriander"],
   },
   {
     triggers: ["coriander", "dhaniyalu", "dhaniya"],
     te: "ధనియాలు",
     aliases: ["dhaniyalu", "dhaniya", "coriander", "ధనియాలు"],
+    groups: ["coriander"],
+  },
+  {
+    triggers: ["curry leaves", "karivepaku", "kadi patta"],
+    te: "కరివేపాకు",
+    aliases: ["karivepaku", "curry leaves", "కరివేపాకు"],
+  },
+  {
+    triggers: ["black pepper", "pepper", "miriyalu", "kali mirch"],
+    te: "మిరియాలు",
+    aliases: ["miriyalu", "miriyam", "black pepper", "pepper", "మిరియాలు"],
+  },
+  {
+    triggers: ["cardamom", "elaichi", "yelakulu", "elakulu"],
+    te: "ఏలకులు",
+    aliases: ["yelakulu", "elakulu", "elaichi", "cardamom", "ఏలకులు"],
+  },
+  {
+    triggers: ["cloves", "clove", "lavangam", "lavangalu", "laung"],
+    te: "లవంగాలు",
+    aliases: ["lavangalu", "lavangam", "cloves", "లవంగాలు"],
+  },
+  {
+    triggers: ["cinnamon", "dalchini", "dalchina chekka"],
+    te: "దాల్చిన చెక్క",
+    aliases: ["dalchina chekka", "dalchini", "cinnamon", "దాల్చిన చెక్క"],
+  },
+  {
+    triggers: ["fennel", "saunf", "sompu", "sopu"],
+    te: "సోంపు",
+    aliases: ["sompu", "sopu", "saunf", "fennel", "సోంపు"],
+  },
+  {
+    triggers: ["carom", "ajwain", "vamu", "omam"],
+    te: "వాము",
+    aliases: ["vamu", "ajwain", "carom seeds", "వాము"],
+  },
+  {
+    triggers: ["poppy seeds", "khus khus", "gasagasalu"],
+    te: "గసగసాలు",
+    aliases: ["gasagasalu", "gasagasaalu", "khus khus", "poppy seeds", "గసగసాలు"],
+  },
+  {
+    triggers: ["asafoetida", "hing", "inguva"],
+    te: "ఇంగువ",
+    aliases: ["inguva", "hing", "asafoetida", "ఇంగువ"],
   },
   {
     triggers: ["tamarind", "chintapandu", "imli"],
@@ -664,102 +990,593 @@ export const KIRANA_LEXICON: {
     aliases: ["chintapandu", "chinthapandu", "tamarind", "చింతపండు"],
   },
   {
-    triggers: ["salt", "uppu", "namak"],
+    triggers: ["salt", "uppu", "namak", "tata salt"],
     te: "ఉప్పు",
     aliases: ["uppu", "salt", "ఉప్పు"],
   },
   {
-    triggers: ["garam masala", "spices"],
+    triggers: ["garam masala", "sambar masala", "biryani masala", "rasam powder", "masala", "spices"],
     te: "గరం మసాలా",
     aliases: ["garam masala", "masala", "spices", "గరం మసాలా"],
   },
   {
-    triggers: ["tomato", "tamata"],
+    triggers: ["pickle", "pickles", "achar", "pachadi", "avakaya"],
+    te: "పచ్చడి / ఊరగాయ",
+    aliases: ["pachadi", "avakaya", "pickle", "achar", "పచ్చడి", "ఊరగాయ"],
+  },
+  {
+    triggers: ["papad", "appadam", "lijjat"],
+    te: "అప్పడం",
+    aliases: ["appadam", "papad", "అప్పడం"],
+  },
+
+  // Vegetables & Fruits
+  {
+    triggers: ["tomato", "tomatoes", "tamata"],
     te: "టమాటా",
     aliases: ["tamata", "tomato", "టమాటా"],
   },
   {
-    triggers: ["onion", "ullipaya", "eragadda"],
+    triggers: ["onion", "onions", "ullipaya", "ullipayalu", "eragadda"],
     te: "ఉల్లిపాయలు",
     aliases: ["ullipaya", "ullipayalu", "eragadda", "onion", "ఉల్లిపాయలు"],
   },
   {
-    triggers: ["potato", "bangaladumpa", "aloo"],
+    triggers: ["potato", "potatoes", "bangaladumpa", "aloo"],
     te: "బంగాళాదుంప",
     aliases: ["bangaladumpa", "aloo", "potato", "బంగాళాదుంప"],
   },
   {
-    triggers: ["banana", "arati"],
+    triggers: ["garlic", "vellulli", "tellapaya", "lehsun"],
+    te: "వెల్లుల్లి",
+    aliases: ["vellulli", "tellapaya", "garlic", "వెల్లుల్లి"],
+  },
+  {
+    triggers: ["ginger", "allam", "adrak"],
+    te: "అల్లం",
+    aliases: ["allam", "ginger", "అల్లం"],
+  },
+  {
+    triggers: ["lemon", "lime", "nimmakaya"],
+    te: "నిమ్మకాయ",
+    aliases: ["nimmakaya", "lemon", "lime", "నిమ్మకాయ"],
+  },
+  {
+    triggers: ["banana", "bananas", "arati", "aratipandu"],
     te: "అరటిపండ్లు",
-    aliases: ["arati", "aratipandu", "banana", "అరటి"],
+    aliases: ["arati", "aratipandu", "banana", "అరటి", "అరటిపండ్లు"],
   },
   {
-    triggers: ["egg", "eggs", "gudlu"],
-    te: "కోడి గుడ్లు",
-    aliases: ["gudlu", "guddlu", "eggs", "గుడ్లు"],
+    triggers: ["apple", "apples"],
+    te: "ఆపిల్",
+    aliases: ["apple", "ఆపిల్"],
   },
   {
-    triggers: ["bread", "loaf"],
+    triggers: ["mango", "mangoes", "mamidi", "mamidikaya"],
+    te: "మామిడిపండు",
+    aliases: ["mamidi", "mamidipandu", "mango", "మామిడిపండు"],
+    groups: ["juice"],
+  },
+
+  // Beverages, Breakfast & Snacks
+  {
+    triggers: ["tea", "tea powder", "chai", "red label", "taj mahal", "3 roses", "chakra gold"],
+    te: "టీ పొడి",
+    aliases: ["tea", "tea powder", "chai", "tea podi", "టీ పొడి"],
+  },
+  {
+    triggers: ["coffee", "bru", "nescafe", "sunrise"],
+    te: "కాఫీ పొడి",
+    aliases: ["coffee", "coffee podi", "కాఫీ పొడి"],
+  },
+  {
+    triggers: ["horlicks", "boost", "bournvita", "complan", "health drink"],
+    te: "హెల్త్ డ్రింక్",
+    aliases: ["health drink", "హెల్త్ డ్రింక్"],
+  },
+  {
+    triggers: ["orange juice"],
+    te: "ఆరెంజ్ జ్యూస్",
+    aliases: ["orange juice", "juice", "ఆరెంజ్ జ్యూస్", "జ్యూస్"],
+    groups: ["juice"],
+  },
+  {
+    triggers: ["juice", "maaza", "frooti", "tropicana", "real juice"],
+    te: "జ్యూస్",
+    aliases: ["juice", "drink", "జ్యూస్"],
+    groups: ["juice"],
+  },
+  {
+    triggers: ["noodles", "maggi", "yippee"],
+    te: "నూడుల్స్",
+    aliases: ["noodles", "నూడుల్స్"],
+  },
+  {
+    triggers: ["pasta", "macaroni"],
+    te: "పాస్తా",
+    aliases: ["pasta", "macaroni", "పాస్తా"],
+  },
+  {
+    triggers: ["bread", "loaf", "pav", "bun"],
     te: "బ్రెడ్",
     aliases: ["bread", "loaf", "బ్రెడ్"],
   },
   {
-    triggers: ["biscuit", "cookies"],
+    triggers: ["biscuit", "biscuits", "cookies", "marie", "good day", "parle", "oreo"],
     te: "బిస్కెట్లు",
     aliases: ["biscuits", "cookies", "బిస్కెట్లు"],
   },
   {
-    triggers: ["chips", "crisps"],
+    triggers: ["chips", "crisps", "lays", "kurkure", "bingo", "namkeen"],
     te: "చిప్స్",
     aliases: ["chips", "crisps", "చిప్స్"],
   },
   {
-    triggers: ["juice", "orange juice"],
-    te: "ఆరెంజ్ జ్యూస్",
-    aliases: ["juice", "drink", "జ్యూస్"],
+    triggers: ["mineral water", "drinking water", "water bottle", "bisleri", "kinley"],
+    te: "మంచినీళ్ల బాటిల్",
+    aliases: ["water bottle", "mineral water", "మంచినీళ్ల బాటిల్"],
+  },
+
+  // Personal Care, Cleaning & Pooja Items (specific cleaners/soaps BEFORE generic soap/detergent)
+  {
+    triggers: ["dishwash liquid", "dish wash liquid", "dishwashing liquid", "vim liquid", "pril", "exo liquid"],
+    te: "గిన్నెల లిక్విడ్",
+    aliases: ["dishwash liquid", "vessel cleaner", "గిన్నెల లిక్విడ్"],
+    groups: ["soap_clean"],
   },
   {
-    triggers: ["detergent", "washing powder", "surf"],
+    triggers: ["dishwash bar", "dish wash bar", "vim bar", "vim soap", "micron", "scrub bar", "exo bar"],
+    te: "గిన్నెల సబ్బు",
+    aliases: ["dishwash bar", "ginnela sabbu", "గిన్నెల సబ్బు"],
+    groups: ["soap_clean"],
+  },
+  {
+    triggers: ["fabric liquid", "fabric conditioner", "soft touch", "comfort", "after wash"],
+    te: "బట్టల లిక్విడ్",
+    aliases: ["fabric liquid", "fabric conditioner", "బట్టల లిక్విడ్"],
+    groups: ["soap_clean"],
+  },
+  {
+    triggers: ["liquid detergent", "surf excel liquid", "ariel liquid", "matic liquid"],
+    te: "లిక్విడ్ డిటర్జెంట్",
+    aliases: ["liquid detergent", "detergent liquid", "లిక్విడ్ డిటర్జెంట్"],
+    groups: ["soap_clean"],
+  },
+  {
+    triggers: ["detergent", "washing powder", "surf", "tide", "wheel", "ariel", "ghadi", "rin"],
     te: "డిటర్జెంట్ పౌడర్",
-    aliases: ["detergent", "washing powder", "surf", "సబ్బు పొడి"],
+    aliases: ["detergent", "washing powder", "సబ్బు పొడి", "డిటర్జెంట్ పౌడర్"],
+    groups: ["soap_clean"],
   },
   {
-    triggers: ["handwash", "soap", "sabbu", "vim"],
-    te: "సబ్బు / హ్యాండ్ వాష్",
-    aliases: ["soap", "sabbu", "handwash", "సబ్బు"],
+    triggers: ["toilet cleaner", "floor cleaner", "surface cleaner", "harpic", "lizol", "phenyl", "colin", "domex"],
+    te: "ఫ్లోర్ / టాయిలెట్ క్లీనర్",
+    aliases: ["toilet cleaner", "floor cleaner", "క్లీనర్"],
+    groups: ["soap_clean"],
   },
   {
-    triggers: ["ghee", "neyyi"],
-    te: "నెయ్యి",
-    aliases: ["neyyi", "ghee", "నెయ్యి"],
+    triggers: ["handwash", "hand wash"],
+    te: "హ్యాండ్ వాష్",
+    aliases: ["handwash", "hand wash", "soap", "sabbu", "హ్యాండ్ వాష్"],
+    groups: ["soap_clean"],
   },
   {
-    triggers: ["curd", "perugu", "dahi"],
-    te: "పెరుగు",
-    aliases: ["perugu", "curd", "dahi", "పెరుగు"],
+    triggers: ["bath soap", "toilet soap", "santoor", "lux", "lifebuoy", "dettol", "dove", "pears", "medimix", "cinthol", "mysore sandal", "hamam", "rexona"],
+    te: "స్నానపు సబ్బు",
+    aliases: ["bath soap", "soap", "sabbu", "సబ్బు", "స్నానపు సబ్బు"],
+    groups: ["soap_clean"],
+  },
+  {
+    triggers: ["soap", "sabbu", "vim"],
+    te: "సబ్బు",
+    aliases: ["soap", "sabbu", "సబ్బు"],
+    groups: ["soap_clean"],
+  },
+  {
+    triggers: ["shampoo", "clinic plus", "head & shoulders", "pantene", "chik"],
+    te: "షాంపూ",
+    aliases: ["shampoo", "షాంపూ"],
+    groups: ["soap_clean"],
+  },
+  {
+    triggers: ["toothpaste", "tooth paste", "colgate", "pepsodent", "close up", "sensodyne", "meswak"],
+    te: "టూత్ పేస్ట్",
+    aliases: ["toothpaste", "paste", "టూత్ పేస్ట్"],
+  },
+  {
+    triggers: ["toothbrush", "tooth brush"],
+    te: "టూత్ బ్రష్",
+    aliases: ["toothbrush", "టూత్ బ్రష్"],
+  },
+  {
+    triggers: ["talcum powder", "talc", "ponds", "nycil"],
+    te: "టాల్కమ్ పౌడర్",
+    aliases: ["talcum powder", "powder", "టాల్కమ్ పౌడర్"],
+  },
+  {
+    triggers: ["sanitary pad", "sanitary pads", "whisper", "stayfree", "sofy"],
+    te: "శానిటరీ ప్యాడ్లు",
+    aliases: ["sanitary pads", "శానిటరీ ప్యాడ్లు"],
+  },
+  {
+    triggers: ["diaper", "diapers", "pampers", "huggies", "mamy poko"],
+    te: "డైపర్లు",
+    aliases: ["diapers", "డైపర్లు"],
+  },
+  {
+    triggers: ["agarbatti", "agarbathi", "incense", "dhoop"],
+    te: "అగరబత్తీలు",
+    aliases: ["agarbatti", "agarubattilu", "incense sticks", "అగరబత్తీలు"],
+  },
+  {
+    triggers: ["camphor", "karpuram", "kapoor"],
+    te: "కర్పూరం",
+    aliases: ["karpuram", "camphor", "కర్పూరం"],
+  },
+  {
+    triggers: ["matchbox", "match box", "matches", "aggipette"],
+    te: "అగ్గిపెట్టె",
+    aliases: ["aggipette", "matchbox", "అగ్గిపెట్టె"],
+  },
+  {
+    triggers: ["candle", "candles", "kovvotti", "wax candle"],
+    te: "కొవ్వొత్తి",
+    aliases: ["kovvotti", "candle", "కొవ్వొత్తి"],
+  },
+  {
+    triggers: ["broom", "jhadu", "cheepuru"],
+    te: "చీపురు",
+    aliases: ["cheepuru", "broom", "jhadu", "చీపురు"],
+  },
+  {
+    triggers: ["scrubber", "scotch brite", "steel wool"],
+    te: "గిన్నెల స్క్రబ్బర్",
+    aliases: ["scrubber", "గిన్నెల స్క్రబ్బర్"],
+  },
+  {
+    triggers: ["mosquito coil", "good knight", "all out", "mortein"],
+    te: "దోమల కాయిల్ / లిక్విడ్",
+    aliases: ["mosquito coil", "దోమల కాయిల్"],
   },
 ];
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function lexiconTriggerMatches(text: string, trigger: string): boolean {
+  if (/[^\x00-\x7F]/.test(trigger)) return text.includes(trigger);
+  return new RegExp(
+    `(?:^|[^a-z0-9])${escapeRegExp(trigger)}(?:$|[^a-z0-9])`,
+    "i",
+  ).test(text);
+}
+
+const LEGACY_GENERIC_TELUGU = new Set([
+  "వంట నూనె",
+  "సబ్బు / హ్యాండ్ వాష్",
+  "సబ్బు",
+]);
+
+function findPrimaryLexiconEntry(name: string) {
+  const nameLower = name.toLowerCase();
+  for (const entry of KIRANA_LEXICON) {
+    if (entry.triggers.some((t) => lexiconTriggerMatches(nameLower, t))) {
+      return entry;
+    }
+  }
+  return undefined;
+}
+
+export function hasCuratedLexiconMatch(name: string): boolean {
+  return Boolean(findPrimaryLexiconEntry(name));
+}
+
+const KIRANA_QUALIFIER_TE: Record<string, string> = {
+  organic: "ఆర్గానిక్",
+  roasted: "వేయించిన",
+  salted: "ఉప్పు వేసిన",
+  raw: "పచ్చి",
+  dry: "ఎండు",
+  dried: "ఎండు",
+  sweet: "తీపి",
+  spicy: "కారం",
+  fresh: "తాజా",
+  brown: "బ్రౌన్",
+  black: "నల్ల",
+  white: "తెల్ల",
+  red: "ఎర్ర",
+  green: "పచ్చ",
+  yellow: "పసుపు",
+  pure: "స్వచ్ఛమైన",
+  desi: "నాటు",
+  natu: "నాటు",
+  country: "నాటు",
+};
+
+const KIRANA_FORM_TE: Record<string, string> = {
+  powder: "పొడి",
+  podi: "పొడి",
+  flour: "పిండి",
+  atta: "పిండి",
+  pindi: "పిండి",
+  batter: "పిండి",
+  oil: "నూనె",
+  nune: "నూనె",
+  dal: "పప్పు",
+  lentils: "పప్పు",
+  pappu: "పప్పు",
+  seeds: "గింజలు",
+  seed: "గింజలు",
+  leaves: "ఆకులు",
+  leaf: "ఆకు",
+  soap: "సబ్బు",
+  bar: "సబ్బు",
+  liquid: "లిక్విడ్",
+  gel: "జెల్",
+  paste: "పేస్ట్",
+  pickle: "పచ్చడి",
+  achar: "పచ్చడి",
+  mix: "మిక్స్",
+  masala: "మసాలా",
+  juice: "జ్యూస్",
+  drink: "డ్రింక్",
+  syrup: "షర్బత్",
+  sharbat: "షర్బత్",
+  water: "నీళ్లు",
+  chunks: "చంక్స్",
+  nuggets: "చంక్స్",
+  flakes: "ఫ్లేక్స్",
+  candy: "మిఠాయి",
+  toffee: "మిఠాయి",
+  chips: "చిప్స్",
+  wafers: "చిప్స్",
+  cream: "క్రీమ్",
+  lotion: "లోషన్",
+  nuts: "పప్పు",
+  nut: "పప్పు",
+};
+
+const SYNTH_SKIP_WORDS = new Set([
+  "the", "and", "with", "of", "for", "pack", "packet", "pcs", "pc", "gm", "gms",
+  "kg", "ml", "ltr", "box", "bottle", "pouch", "jar", "refill", "extra", "free",
+  "mega", "super", "premium", "gold", "silver", "classic", "royal", "special",
+  "best", "quality", "plus", "mini", "big", "small", "brand", "new",
+]);
+
+const TE_CONSONANTS: [string, string][] = [
+  ["ksh", "క్ష"],
+  ["sh", "శ"],
+  ["ch", "చ"],
+  ["kh", "ఖ"],
+  ["gh", "ఘ"],
+  ["th", "త"],
+  ["dh", "ద"],
+  ["ph", "ఫ"],
+  ["bh", "భ"],
+  ["jh", "ఝ"],
+  ["k", "క"],
+  ["g", "గ"],
+  ["c", "క"],
+  ["j", "జ"],
+  ["t", "ట"],
+  ["d", "డ"],
+  ["n", "న"],
+  ["p", "ప"],
+  ["f", "ఫ"],
+  ["b", "బ"],
+  ["m", "మ"],
+  ["y", "య"],
+  ["r", "ర"],
+  ["l", "ల"],
+  ["v", "వ"],
+  ["w", "వ"],
+  ["s", "స"],
+  ["h", "హ"],
+  ["z", "జ"],
+  ["q", "క్వ"],
+  ["x", "క్స"],
+];
+
+const TE_IND_VOWELS: [string, string][] = [
+  ["ai", "ఐ"],
+  ["au", "ఔ"],
+  ["ou", "ఔ"],
+  ["aa", "ఆ"],
+  ["ee", "ఈ"],
+  ["oo", "ఊ"],
+  ["a", "అ"],
+  ["e", "ఎ"],
+  ["i", "ఇ"],
+  ["o", "ఓ"],
+  ["u", "ఉ"],
+];
+
+const TE_MATRAS: [string, string][] = [
+  ["ai", "ై"],
+  ["au", "ౌ"],
+  ["ou", "ౌ"],
+  ["aa", "ా"],
+  ["ee", "ీ"],
+  ["ea", "ీ"],
+  ["oo", "ూ"],
+  ["ia", "ియా"],
+  ["ya", "్యా"],
+  ["a", "ా"],
+  ["e", "ె"],
+  ["i", "ి"],
+  ["o", "ో"],
+  ["u", "ు"],
+];
+
+function transliterateWordToTelugu(rawWord: string): string {
+  const w = rawWord.toLowerCase().replace(/[^a-z]/g, "");
+  if (w.length < 2) return "";
+  let i = 0;
+  let out = "";
+  while (i < w.length) {
+    const rest = w.slice(i);
+    if (i === 0) {
+      const iv = TE_IND_VOWELS.find(([p]) => rest.startsWith(p));
+      if (iv) {
+        out += iv[1];
+        i += iv[0].length;
+        continue;
+      }
+    }
+    const con = TE_CONSONANTS.find(([p]) => rest.startsWith(p));
+    if (!con) {
+      const iv = TE_IND_VOWELS.find(([p]) => rest.startsWith(p));
+      if (iv) {
+        out += iv[1];
+        i += iv[0].length;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    i += con[0].length;
+    const afterCon = w.slice(i);
+    const mat = TE_MATRAS.find(([p]) => afterCon.startsWith(p));
+    if (mat) {
+      // Short internal "a" doesn't carry a long matra (e.g. "karpuram" / "masala")
+      const isShortMidA = mat[0] === "a" && i + 1 < w.length;
+      out += con[1] + (isShortMidA ? "" : mat[1]);
+      i += mat[0].length;
+    } else if (i < w.length) {
+      out += con[1] + "్";
+    } else {
+      out += con[1] + "్";
+    }
+  }
+  return out;
+}
+
+/** Synthesizes Telugu + search aliases when a brand-new product is outside static KIRANA_LEXICON. */
+function synthesizeUnknownKiranaTelugu(name: string): { nameTe?: string; aliases: string[] } {
+  const tokens = name
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((t) => t.length >= 2 && !/^\d+$/.test(t) && !SYNTH_SKIP_WORDS.has(t));
+  if (!tokens.length || tokens.join("").length < 3) {
+    return { aliases: [] };
+  }
+  const teParts: string[] = [];
+  const aliases: string[] = [];
+
+  for (const tok of tokens.slice(0, 4)) {
+    if (KIRANA_QUALIFIER_TE[tok]) {
+      teParts.push(KIRANA_QUALIFIER_TE[tok]);
+      aliases.push(tok, KIRANA_QUALIFIER_TE[tok]);
+      continue;
+    }
+    if (KIRANA_FORM_TE[tok]) {
+      teParts.push(KIRANA_FORM_TE[tok]);
+      aliases.push(tok, KIRANA_FORM_TE[tok]);
+      continue;
+    }
+    const rootEntry = findPrimaryLexiconEntry(tok);
+    if (rootEntry) {
+      teParts.push(rootEntry.te);
+      aliases.push(tok, rootEntry.te, ...rootEntry.aliases.slice(0, 3));
+      continue;
+    }
+    const translit = transliterateWordToTelugu(tok);
+    if (translit) {
+      teParts.push(translit);
+      aliases.push(tok, translit);
+    }
+  }
+  const nameTe = teParts.join(" ").trim();
+  return {
+    ...(nameTe ? { nameTe } : {}),
+    aliases: Array.from(new Set(aliases.filter(Boolean))),
+  };
+}
 
 export function autoEnrichProductAliases(
   name: string,
   existingAliases = "",
   existingTe?: string,
 ): { nameTe?: string; aliases: string } {
+  const nameLower = name.toLowerCase();
   const combined = `${name} ${existingAliases}`.toLowerCase();
   const extraTokens: string[] = [];
-  let inferredTe = existingTe?.trim() || "";
+  const rawExistingTe = existingTe?.trim() || "";
+  const primaryNameEntry = findPrimaryLexiconEntry(name);
+  let inferredTe = rawExistingTe;
+  const matchedGroups = new Set<string>();
 
   for (const entry of KIRANA_LEXICON) {
-    if (entry.triggers.some((t) => combined.includes(t))) {
-      if (!inferredTe) inferredTe = entry.te;
-      for (const a of entry.aliases) {
-        if (!combined.includes(a.toLowerCase())) {
-          extraTokens.push(a);
-        }
+    if (entry.groups?.some((g) => matchedGroups.has(g))) {
+      continue;
+    }
+    const targetText = entry.matchNameOnly ? nameLower : combined;
+    const matched = entry.triggers.some((t) =>
+      lexiconTriggerMatches(targetText, t),
+    );
+    if (!matched) continue;
+    entry.groups?.forEach((g) => matchedGroups.add(g));
+    if (!inferredTe) {
+      inferredTe = entry.te;
+    } else if (
+      primaryNameEntry &&
+      entry.te === primaryNameEntry.te &&
+      rawExistingTe !== primaryNameEntry.te &&
+      (LEGACY_GENERIC_TELUGU.has(rawExistingTe) ||
+        KIRANA_LEXICON.some(
+          (other) =>
+            other.te === rawExistingTe &&
+            other.groups?.some((g) => primaryNameEntry.groups?.includes(g)),
+        ))
+    ) {
+      // Repair stale/conflicting Telugu label (e.g. Coconut oil previously saved as "వంట నూనె")
+      inferredTe = primaryNameEntry.te;
+    }
+    for (const a of entry.aliases) {
+      if (!combined.includes(a.toLowerCase())) {
+        extraTokens.push(a);
       }
     }
   }
-  const merged = [existingAliases.trim(), ...extraTokens]
+  if (!primaryNameEntry) {
+    const synth = synthesizeUnknownKiranaTelugu(name);
+    if (!inferredTe && synth.nameTe) {
+      inferredTe = synth.nameTe;
+    }
+    for (const a of synth.aliases) {
+      if (!combined.includes(a.toLowerCase())) {
+        extraTokens.push(a);
+      }
+    }
+  } else if (!rawExistingTe && inferredTe === primaryNameEntry.te) {
+    const nameTokens = nameLower.replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(Boolean);
+    const qual = nameTokens.find((t) =>
+      ["dry", "dried", "roasted", "salted", "raw", "sweet"].includes(t),
+    );
+    const form = nameTokens.find(
+      (t) =>
+        ["paste", "pickle", "achar", "juice", "sharbat", "syrup", "chunks", "flakes", "powder"].includes(t) &&
+        !/(?:పొడి|పిండి|నూనె|పప్పు|కారం|పసుపు|పేస్ట్|పచ్చడి)$/.test(inferredTe),
+    );
+    const qualTe = qual ? KIRANA_QUALIFIER_TE[qual] : "";
+    const formTe = form ? KIRANA_FORM_TE[form] : "";
+    if (qualTe || (formTe && !(form === "powder" && /^(?:పసుపు|మిరప కారం|కారం)$/.test(inferredTe)))) {
+      inferredTe = [qualTe, inferredTe, formTe].filter(Boolean).join(" ").trim();
+      if (qualTe) extraTokens.push(qualTe);
+      if (formTe) extraTokens.push(formTe);
+    }
+  }
+  const cleanRepaired =
+    inferredTe && rawExistingTe && inferredTe !== rawExistingTe;
+  const cleanedExisting = cleanRepaired
+    ? existingAliases
+        .replace(/వంట నూనె/g, "")
+        .replace(/\b(?:freedom|sunflower|cooking oil)\b/gi, "")
+        .trim()
+    : existingAliases.trim();
+  const merged = [cleanedExisting, ...extraTokens]
     .filter(Boolean)
     .join(" ")
     .replace(/\s+/g, " ")
@@ -773,9 +1590,26 @@ export function autoEnrichProductAliases(
 }
 
 export function productTeluguLabel(p: Product): string | undefined {
-  if (p.nameTe && p.nameTe.trim()) return p.nameTe.trim();
+  const rawTe = p.nameTe?.trim() || "";
+  const primary = findPrimaryLexiconEntry(p.name);
+  if (
+    primary &&
+    (!rawTe ||
+      (rawTe !== primary.te &&
+        (LEGACY_GENERIC_TELUGU.has(rawTe) ||
+          KIRANA_LEXICON.some(
+            (other) =>
+              other.te === rawTe &&
+              other.groups?.some((g) => primary.groups?.includes(g)),
+          ))))
+  ) {
+    return primary.te;
+  }
+  if (rawTe) return rawTe;
   const matches = p.aliases.match(/[\u0C00-\u0C7F]+(?:\s+[\u0C00-\u0C7F]+)*/g);
   return matches?.[0]?.trim() || undefined;
+  if (matches?.[0]?.trim()) return matches[0].trim();
+  return synthesizeUnknownKiranaTelugu(p.name).nameTe;
 }
 
 /** Normalizes Roman-Telugu / Indian English spelling variations into a phonetic skeleton. */
@@ -902,4 +1736,5 @@ export const stockSeed = (): Product[] => {
     active: true,
     stock: unit === "kg" ? 12000 : id === 14 ? 0 : 30,
   }));
+};
 };

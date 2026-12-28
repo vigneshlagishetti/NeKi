@@ -1082,64 +1082,85 @@ export async function runCatalogIndexAgent(params: {
 }): Promise<{ engine: string; items: CatalogIndexItem[] }> {
   const ai = getClient();
   if (ai && params.products.length > 0) {
-    try {
-      const prompt = [
-        `You are a Telugu + English kirana catalog indexer for "${params.storeName}".`,
-        `For each product below, generate:`,
-        `- nameTe: concise natural Telugu name (e.g. "రాగి పిండి", "ఆవాలు", "మెంతులు", "జీలకర్ర", "బెల్లం", "బియ్యం పిండి")`,
-        `- aliases: space-separated English synonyms, Roman-Telugu spellings (including common typos like mentlulu/mentulu, jelakara/jeelakarra, beeyam/biyyam, aavalu/aavulu), and Telugu script.`,
-        `Keep existing aliases too. Products: ${JSON.stringify(params.products.slice(0, 60))}`,
-      ].join("\n");
+    const modelCandidates = [
+      process.env.GEMINI_INDEX_MODEL || "gemini-3.5-flash-lite",
+      "gemini-3.1-flash-lite-preview",
+    ];
+    const prompt = [
+      `You are an expert Andhra/Telangana Telugu + English kirana catalog indexer for "${params.storeName}".`,
+      `For each product below, generate:`,
+      `- nameTe: authentic everyday Telugu kirana name:`,
+      `  • Coconut oil / Parachute -> "కొబ్బరి నూనె"; Hair / Almond oil -> "తల నూనె"; Sesame oil -> "నువ్వుల నూనె"; Groundnut oil -> "వేరుశనగ నూనె"; Sunflower/Freedom/Cooking oil -> "వంట నూనె"`,
+      `  • Spices: Mustard -> "ఆవాలు", Fenugreek -> "మెంతులు", Cumin -> "జీలకర్ర", Cardamom -> "ఏలకులు", Cloves -> "లవంగాలు", Cinnamon -> "దాల్చిన చెక్క", Pepper -> "మిరియాలు", Hing -> "ఇంగువ", Poppy seeds -> "గసగసాలు", Fennel -> "సోంపు", Ajwain -> "వాము"`,
+      `  • Flours/Grains: Atta -> "గోధుమ పిండి", Maida -> "మైదా పిండి", Rice flour -> "బియ్యం పిండి", Ragi -> "రాగి పిండి", Besan -> "శనగపిండి", Poha -> "అటుకులు", Sago -> "సగ్గుబియ్యం", Vermicelli -> "సేమియా"`,
+      `  • Household/Care: Dishwash bar/Vim soap/Micron -> "గిన్నెల సబ్బు", Dishwash liquid -> "గిన్నెల లిక్విడ్", Bath soap -> "స్నానపు సబ్బు", Fabric liquid -> "బట్టల లిక్విడ్", Agarbatti -> "అగరబత్తీలు", Camphor -> "కర్పూరం", Matchbox -> "అగ్గిపెట్టె"`,
+      `- aliases: space-separated English synonyms, Roman-Telugu spellings (including common typos like mentlulu/mentulu, jelakara/jeelakarra, beeyam/biyyam, aavalu/aavulu, kobbari nune, thala nune), and Telugu script.`,
+      `Keep existing aliases too. Products: ${JSON.stringify(params.products.slice(0, 80))}`,
+    ].join("\n");
 
-      const interaction = await ai.interactions.create({
-        model: AGENT_MODEL,
-        input: prompt,
-        store: false,
-        response_format: {
-          type: "text",
-          mime_type: "application/json",
-          schema: {
+    const schemaObj = {
+      type: "object",
+      properties: {
+        items: {
+          type: "array",
+          items: {
             type: "object",
             properties: {
-              items: {
-                type: "array",
-                items: {
-                  type: "object",
-                  properties: {
-                    id: { type: "integer" },
-                    nameTe: { type: "string" },
-                    aliases: { type: "string" },
-                  },
-                  required: ["id", "nameTe", "aliases"],
-                },
-              },
+              id: { type: "integer" },
+              nameTe: { type: "string" },
+              aliases: { type: "string" },
             },
-            required: ["items"],
+            required: ["id", "nameTe", "aliases"],
           },
         },
-      });
-      const raw = interaction.output_text;
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed.items)) {
-          const items = parsed.items.map((row: any) => {
-            const orig = params.products.find((x) => x.id === Number(row.id));
-            const enriched = autoEnrichProductAliases(
-              orig?.name || "",
-              `${orig?.aliases || ""} ${String(row.aliases || "")}`.trim(),
-              String(row.nameTe || orig?.nameTe || ""),
-            );
-            return {
-              id: Number(row.id),
-              ...(enriched.nameTe ? { nameTe: enriched.nameTe } : {}),
-              aliases: enriched.aliases,
-            };
-          });
-          return { engine: "Gemini Telugu-English Indexer", items };
+      },
+      required: ["items"],
+    };
+
+    for (const model of modelCandidates) {
+      try {
+        const interaction = await Promise.race([
+          ai.interactions.create({
+            model,
+            input: prompt,
+            store: false,
+            generation_config: {
+              thinking_level: "minimal",
+              temperature: 0.1,
+            },
+            response_format: {
+              type: "text",
+              mime_type: "application/json",
+              schema: schemaObj,
+            },
+          }),
+          new Promise<never>((_, rej) =>
+            setTimeout(() => rej(new Error("timeout")), 8000),
+          ),
+        ]);
+        const raw = interaction.output_text;
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed.items)) {
+            const items = parsed.items.map((row: any) => {
+              const orig = params.products.find((x) => x.id === Number(row.id));
+              const enriched = autoEnrichProductAliases(
+                orig?.name || "",
+                `${orig?.aliases || ""} ${String(row.aliases || "")}`.trim(),
+                String(row.nameTe || orig?.nameTe || ""),
+              );
+              return {
+                id: Number(row.id),
+                ...(enriched.nameTe ? { nameTe: enriched.nameTe } : {}),
+                aliases: enriched.aliases,
+              };
+            });
+            return { engine: `Gemini Telugu-English Indexer (${model})`, items };
+          }
         }
+      } catch {
+        // try next active model or fall back to verified Kirana lexicon
       }
-    } catch {
-      // Fall back to deterministic lexicon indexer
     }
   }
 

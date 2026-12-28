@@ -21,7 +21,7 @@ import { resolve } from "node:path";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import sharp from "sharp";
-import { StaffRole, StoreStatus, User } from "../src/model";
+import { hasCuratedLexiconMatch, StaffRole, StoreStatus, User } from "../src/model";
 import { DbClient } from "./pg-adapter";
 import {
   deleteMedia,
@@ -3279,9 +3279,36 @@ class Api {
           "insert into operations(key,hash,action,response) values($1,$2,$3,$4::jsonb)",
           [scope, hash, a.op, JSON.stringify(result)],
         );
-        return { result, mediaAction, txLedgerQueue, pushEvents };
+        const aiTeluguCandidates =
+          (process.env.GEMINI_API_KEY || "").trim() &&
+          (a.op === "product" || a.op === "launch_mrp_variant" || a.op === "import_products")
+            ? (() => {
+                const explicitUserTe =
+                  typeof a.product?.nameTe === "string" && a.product.nameTe.trim();
+                const newId =
+                  typeof (result as any)?.id === "number"
+                    ? Number((result as any).id)
+                    : undefined;
+                return lockedStore.doc.products
+                  .filter((p) => {
+                    if (hasCuratedLexiconMatch(p.name)) return false;
+                    if (a.op === "product" || a.op === "launch_mrp_variant") {
+                      return !explicitUserTe && (newId === undefined || p.id === newId);
+                    }
+                    return true;
+                  })
+                  .slice(-6)
+                  .map((p) => ({
+                    id: p.id,
+                    name: p.name,
+                    nameTe: p.nameTe,
+                    aliases: p.aliases,
+                  }));
+              })()
+            : [];
+        return { result, mediaAction, txLedgerQueue, pushEvents, aiTeluguCandidates };
       })
-      .then(async ({ result, mediaAction, txLedgerQueue, pushEvents }) => {
+      .then(async ({ result, mediaAction, txLedgerQueue, pushEvents, aiTeluguCandidates }) => {
         const photoCopyPairs: { oldId: number; newId: number }[] = [];
         if (
           a.op === "launch_mrp_variant" &&
@@ -3344,6 +3371,41 @@ class Api {
             targetStore.id,
             mediaAction.id,
           );
+        }
+        if (aiTeluguCandidates && aiTeluguCandidates.length > 0) {
+          const storeId = targetStore.id;
+          const storeName = targetStore.name;
+          void runCatalogIndexAgent({ products: aiTeluguCandidates, storeName })
+            .then(async (indexed) => {
+              if (!indexed?.items?.length) return;
+              await db
+                .transaction(async (tx) => {
+                  const locked = await lockStoreForUpdate(tx, storeId);
+                  if (!locked) return;
+                  let changed = false;
+                  for (const item of indexed.items) {
+                    const prod = locked.doc.products.find((x) => x.id === item.id);
+                    if (!prod) continue;
+                    if (item.nameTe && item.nameTe !== prod.nameTe) {
+                      prod.nameTe = item.nameTe;
+                      changed = true;
+                    }
+                    if (item.aliases && item.aliases !== prod.aliases) {
+                      prod.aliases = item.aliases;
+                      changed = true;
+                    }
+                  }
+                  if (changed) {
+                    await tx.query(
+                      "update stores set doc=$2::jsonb where id=$1",
+                      [storeId, JSON.stringify(locked.doc)],
+                    );
+                  }
+                })
+                .catch(() => {});
+              notifyStore(storeId);
+            })
+            .catch(() => {});
         }
         if (
           id.user &&

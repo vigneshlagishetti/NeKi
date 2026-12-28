@@ -763,6 +763,7 @@ function ScanStockModal({
   const [matchedId, setMatchedId] = useState<number | undefined>();
   const [addNew, setAddNew] = useState(true);
   const [name, setName] = useState("");
+  const [nameTe, setNameTe] = useState("");
   const [productType, setProductType] = useState("");
   const [unit, setUnit] = useState("1 pack");
   const [priceInr, setPriceInr] = useState("");
@@ -1125,6 +1126,7 @@ function ScanStockModal({
       setMatchedId(d.matchedProductId);
       setAddNew(d.matchedProductId === undefined);
       setName(d.name || "");
+      setNameTe(d.nameTe || "");
       setProductType(d.productType || "");
       setUnit(d.unit || "1 pack");
       const sellStr = d.price ? String(d.price / 100) : "";
@@ -1305,6 +1307,7 @@ function ScanStockModal({
       setMatchedId(undefined);
       setAddNew(true);
       setName("");
+      setNameTe("");
       setProductType("");
       setUnit("1 pack");
       setPriceInr("");
@@ -1346,6 +1349,7 @@ function ScanStockModal({
             ...matched,
             stock: matched.stock + addQty,
             price: pricePaise,
+            ...(nameTe.trim() ? { nameTe: nameTe.trim() } : {}),
             ...(productType.trim() ? { productType: productType.trim() } : {}),
             ...(costPrice !== undefined ? { costPrice } : {}),
             ...(mrpPrice !== undefined ? { mrpPrice } : {}),
@@ -1365,6 +1369,7 @@ function ScanStockModal({
           product: {
             id: -1,
             name,
+            ...(nameTe.trim() ? { nameTe: nameTe.trim() } : {}),
             ...(productType.trim() ? { productType: productType.trim() } : {}),
             unit,
             price: pricePaise,
@@ -1737,6 +1742,18 @@ function ScanStockModal({
               onChange={(e) => {
                 dirtyRef.current = true;
                 setName(e.target.value);
+              }}
+            />
+          </label>
+          <label>
+            Telugu name (తెలుగు - auto AI)
+            <input
+              value={nameTe}
+              readOnly={Boolean(matched && !addNew)}
+              placeholder="Auto-filled by AI or type Telugu"
+              onChange={(e) => {
+                dirtyRef.current = true;
+                setNameTe(e.target.value);
               }}
             />
           </label>

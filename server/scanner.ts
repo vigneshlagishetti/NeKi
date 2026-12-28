@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { GoogleGenAI } from "@google/genai";
 import jsQR from "jsqr";
 import sharp from "sharp";
-import { cats, Product } from "../src/model";
+import { autoEnrichProductAliases, cats, Product } from "../src/model";
 
 const execFileAsync = promisify(execFile);
 
@@ -23,6 +23,7 @@ export type VinsaSceneKind =
 
 export type ScannedProductDraft = {
   name: string;
+  nameTe?: string;
   productType: string;
   unit: string;
   price: number;
@@ -98,7 +99,7 @@ const BRAND_RULES: BrandRule[] = [
     keywords: /\b(bajaj\s*almond|almond\s*(drops?|oil)|parachute|navratna|indulekha|kesh\s*king|hair\s*oil)\b/i,
     productType: "Hair Oil",
     cat: 5,
-    aliases: "hair oil almond coconut తల నూనె",
+    aliases: "hair oil almond coconut kobbari nune తల నూనె కొబ్బరి నూనె",
     defaultUnit: "200 ml",
   },
   {
@@ -428,19 +429,17 @@ export function analyzePacketText(
   );
   const promoText = extractPromoText(text);
   const matched = matchExistingProduct(name, barcode, products, unit);
-  const cleanNameOnly = name && name !== "Scanned Item" ? name : "";
-  const wordCount = cleanNameOnly ? cleanNameOnly.split(/\s+/).length : 0;
-  const nameHasNoise = /[{}|~`^\\"'<>?_=+*!\u2018-\u201F\uFFFD]/.test(
-    cleanNameOnly,
-  );
+  const wordCount =
+    name && name !== "Scanned Item" ? name.split(/\s+/).length : 0;
+  const hasNoise = /[\uFFFD{}|~`^\\"'<>?!\u2018-\u201F]/.test(text);
   const cleanScore = scoreOcrText(nameSourceText || text);
   const confident = Boolean(
     matched ||
       rule ||
       barcode ||
       (wordCount >= 1 &&
-        !nameHasNoise &&
-        cleanScore >= 3 &&
+        !hasNoise &&
+        cleanScore >= 6 &&
         (wordCount >= 2 || price > 0 || extractUnit(text) !== undefined)),
   );
 
@@ -479,14 +478,23 @@ export function analyzePacketText(
           ? "Reading object — hold steady or move closer"
           : "No product or text spotted yet";
 
+  const ocrEnriched = resolvedName
+    ? autoEnrichProductAliases(
+        resolvedName,
+        matched?.aliases || rule?.aliases || resolvedName.toLowerCase(),
+        matched?.nameTe,
+      )
+    : undefined;
   return {
     name: resolvedName,
+    ...(ocrEnriched?.nameTe ? { nameTe: ocrEnriched.nameTe } : {}),
     productType: matched?.productType || productType,
     unit: matched ? matched.unit : unit,
     price: price > 0 ? price : matched?.price || 0,
     cat: matched ? matched.cat : cat,
     aliases:
       matched?.aliases ||
+      ocrEnriched?.aliases ||
       [rule?.aliases, name !== "Scanned Item" ? name.toLowerCase() : ""]
         .filter(Boolean)
         .join(" ")
@@ -864,6 +872,7 @@ function safeParseAiJson(raw: string): any {
         unit: strField("unit") || strField("weight") || strField("size"),
         priceInr: numField("priceInr") || numField("price") || numField("mrp"),
         category: strField("category"),
+        nameTe: strField("nameTe"),
         barcode: strField("barcode"),
         promoText: strField("promoText"),
         aliases: strField("aliases"),
@@ -997,13 +1006,20 @@ function draftFromAiJson(
       ? "loose_grocery"
       : "product";
   const finalName = matched ? matched.name : name;
+  const rawNameTe = String(parsed.nameTe || "").trim();
+  const enriched = autoEnrichProductAliases(
+    finalName,
+    String(parsed.aliases || matched?.aliases || finalName.toLowerCase()),
+    rawNameTe || matched?.nameTe,
+  );
   return {
     name: finalName,
+    ...(enriched.nameTe ? { nameTe: enriched.nameTe } : {}),
     productType,
     unit: matched ? matched.unit : validUnit,
     price: price > 0 ? price : matched?.price || 0,
     cat: matched ? matched.cat : catIdx,
-    aliases: String(parsed.aliases || name.toLowerCase()).slice(0, 140),
+    aliases: enriched.aliases.slice(0, 180),
     ...(barcode ? { barcode } : {}),
     ...(promoText ? { promoText } : {}),
     qty: 1,
@@ -1040,8 +1056,8 @@ Classify accurately:
 - Wholesale bill/invoice -> sceneKind:"receipt", name:"", sceneSummary:"Receipt / Dealer bill detected", visualTags:["Receipt","Bill"].
 - Non-grocery (phone/laptop/wall/counter) -> sceneKind:"object", name:"", sceneSummary:"Non-grocery: <object>", visualTags:["<object>"].
 - Holding item -> "hand_with_product"; unwrapped/bulk dal/soap/produce -> "loose_grocery"; packaged -> "product".
-Return compact JSON only (keep rawText under 60 chars):
-{"sceneKind":"product"|"hand_with_product"|"loose_grocery"|"person"|"receipt"|"shelf"|"object","sceneSummary":string,"visualTags":string[],"name":string,"productType":string,"unit":string,"priceInr":number,"category":one of ${JSON.stringify(cats)},"barcode":string,"promoText":string,"aliases":string,"rawText":string}`;
+Return compact JSON only (include natural Telugu nameTe & Roman-Telugu aliases; keep rawText under 60 chars):
+{"sceneKind":"product"|"hand_with_product"|"loose_grocery"|"person"|"receipt"|"shelf"|"object","sceneSummary":string,"visualTags":string[],"name":string,"nameTe":string,"productType":string,"unit":string,"priceInr":number,"category":one of ${JSON.stringify(cats)},"barcode":string,"promoText":string,"aliases":string,"rawText":string}`;
 }
 
 const VINSA_VISION_SCHEMA = {
@@ -1054,6 +1070,7 @@ const VINSA_VISION_SCHEMA = {
     sceneSummary: { type: "string" },
     visualTags: { type: "array", items: { type: "string" } },
     name: { type: "string" },
+    nameTe: { type: "string" },
     productType: { type: "string" },
     unit: { type: "string" },
     priceInr: { type: "number" },
@@ -1166,7 +1183,7 @@ async function runGeminiVision(
           },
         }),
         new Promise<never>((_, rej) =>
-          setTimeout(() => rej(new Error("timeout")), fast ? 4200 : 7500),
+          setTimeout(() => rej(new Error("timeout")), fast ? 3200 : 5500),
         ),
       ]);
       const text = res?.text;
@@ -1613,74 +1630,64 @@ export async function scanProductInput(
         extraRawFiles.length ? "Multi-Angle OCR + Stock Agent" : "Fast OCR + Stock Agent",
         fastBest?.score >= 4 ? fastBest.txt : undefined,
       );
-      if (fastDraft.confident || input.fast) {
-        if (fastDraft.name || fastDraft.confident) return fastDraft;
+      if (fastDraft.confident) {
+        return fastDraft;
       }
       stage0Outputs.splice(2);
 
-      // Escalate to rotated & high-contrast passes only when upright wasn't confident (manual capture)
-      let extraOutputs: string[] = [];
-      let scored: { angle: number; txt: string; score: number }[] = [];
-      let centerOutputs: string[] = [];
-      let best: { angle: number; txt: string; score: number } = {
-        angle: 0,
-        txt: stage0Outputs[0] || "",
-        score: scoreOcrText(stage0Outputs[0] || ""),
-      };
-      let validStage2: string[] = [];
+      // Escalate to rotated & high-contrast passes whenever upright wasn't confident
+      await Promise.all([
+        ...extraAngles.map((angle, i) =>
+          sharp(baseImg).rotate(angle).toFile(extraFiles[i]),
+        ),
+        ...(centerImg
+          ? [
+              sharp(centerImg).greyscale().normalize().sharpen().toFile(extraFiles[3]),
+            ]
+          : []),
+      ]);
+      const batchExtraFiles = centerImg
+        ? extraFiles
+        : extraFiles.slice(0, extraAngles.length);
+      const extraOutputs = await runWindowsOcrTagged(batchExtraFiles);
+
       const cardinalAngles = [0, 90, 180, 270];
-      if (!input.fast) {
+      const cardinalOutputs = [
+        stage0Outputs[0],
+        extraOutputs[0] || "",
+        extraOutputs[1] || "",
+        extraOutputs[2] || "",
+      ];
+      const centerOutputs = [
+        stage0Outputs[1],
+        ...extraOutputs.slice(extraAngles.length),
+      ].filter((t) => scoreOcrText(t) >= 4);
+
+      const scored = cardinalOutputs.map((txt, idx) => ({
+        angle: cardinalAngles[idx],
+        txt,
+        score: scoreOcrText(txt),
+      }));
+      scored.sort((a, b) => b.score - a.score);
+      const best = scored[0];
+
+      // Skip skewed Stage 2 entirely when no readable characters appeared at all across 0/90/180/270 or in live fast mode
+      const anyReadable = [...stage0Outputs, ...extraOutputs].some(
+        (t) => t.replace(/[^a-zA-Z0-9]/g, "").length >= 2,
+      );
+      let validStage2: string[] = [];
+      if (!input.fast && anyReadable) {
+        const focusBase = centerImg || baseImg;
+        const upright = best.angle
+          ? await sharp(focusBase).rotate(best.angle).png().toBuffer()
+          : focusBase;
         await Promise.all([
-          ...extraAngles.map((angle, i) =>
-            sharp(baseImg).rotate(angle).toFile(extraFiles[i]),
-          ),
-          ...(centerImg
-            ? [
-                sharp(centerImg).greyscale().normalize().sharpen().toFile(extraFiles[3]),
-              ]
-            : []),
+          sharp(upright).rotate(-15, { background: "#ffffff" }).toFile(stage2Files[0]),
+          sharp(upright).rotate(15, { background: "#ffffff" }).toFile(stage2Files[1]),
+          sharp(upright).greyscale().negate().normalize().toFile(stage2Files[2]),
         ]);
-        const batchExtraFiles = centerImg
-          ? extraFiles
-          : extraFiles.slice(0, extraAngles.length);
-        extraOutputs = await runWindowsOcrTagged(batchExtraFiles);
-
-        const cardinalOutputs = [
-          stage0Outputs[0],
-          extraOutputs[0] || "",
-          extraOutputs[1] || "",
-          extraOutputs[2] || "",
-        ];
-        centerOutputs = [
-          stage0Outputs[1],
-          ...extraOutputs.slice(extraAngles.length),
-        ].filter((t) => scoreOcrText(t) >= 4);
-
-        scored = cardinalOutputs.map((txt, idx) => ({
-          angle: cardinalAngles[idx],
-          txt,
-          score: scoreOcrText(txt),
-        }));
-        scored.sort((a, b) => b.score - a.score);
-        best = scored[0];
-
-        // Skip skewed Stage 2 entirely when no readable characters appeared at all across 0/90/180/270
-        const anyReadable = [...stage0Outputs, ...extraOutputs].some(
-          (t) => t.replace(/[^a-zA-Z0-9]/g, "").length >= 2,
-        );
-        if (anyReadable) {
-          const focusBase = centerImg || baseImg;
-          const upright = best.angle
-            ? await sharp(focusBase).rotate(best.angle).png().toBuffer()
-            : focusBase;
-          await Promise.all([
-            sharp(upright).rotate(-15, { background: "#ffffff" }).toFile(stage2Files[0]),
-            sharp(upright).rotate(15, { background: "#ffffff" }).toFile(stage2Files[1]),
-            sharp(upright).greyscale().negate().normalize().toFile(stage2Files[2]),
-          ]);
-          const stage2Outputs = await runWindowsOcrTagged(stage2Files);
-          validStage2 = stage2Outputs.filter((t) => scoreOcrText(t) >= 4);
-        }
+        const stage2Outputs = await runWindowsOcrTagged(stage2Files);
+        validStage2 = stage2Outputs.filter((t) => scoreOcrText(t) >= 4);
       }
       const candidatePasses = [
         ...(best.score >= 4 ? [best.txt] : []),
@@ -1724,6 +1731,20 @@ export async function scanProductInput(
       "Local Multi-Angle OCR + Stock Agent",
       bestPassText || undefined,
     );
+
+    if (
+      !initialDraft.confident &&
+      initialDraft.name &&
+      initialDraft.name !== "Scanned Item" &&
+      !/[{}|~`^\\"'<>?_=+*!\u2018-\u201F\uFFFD]/.test(initialDraft.name) &&
+      (initialDraft.price > 0 || extractUnit(initialDraft.rawText) !== undefined) &&
+      scoreOcrText(bestPassText || combined) >= 4
+    ) {
+      initialDraft.confident = true;
+      initialDraft.sceneKind = initialDraft.unit === "kg" ? "loose_grocery" : "product";
+      initialDraft.suggestedAction =
+        initialDraft.matchedProductId !== undefined ? "restock" : "add_product";
+    }
 
     if (initialDraft.confident || input.barcode) {
       return initialDraft;

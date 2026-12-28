@@ -2130,6 +2130,41 @@ test("bilingual Telugu-English search, phonetic typos, AI catalog indexing, and 
     storeName: "Pooja Kiranam",
   });
   assert.ok(searchRes.productIds.includes(21)); // Fenugreek seeds
+
+  // Coconut / Hair / Seed oils & broad kirana vocabulary must map accurately without false overlaps
+  const cocoEnriched = autoEnrichProductAliases("Parachute Coconut Hair Oil", "freedom వంట నూనె", "వంట నూనె");
+  assert.equal(cocoEnriched.nameTe, "కొబ్బరి నూనె");
+  assert.ok(!cocoEnriched.aliases.includes("వంట నూనె"));
+  assert.ok(cocoEnriched.aliases.includes("kobbari nune"));
+  assert.equal(
+    productTeluguLabel({ id: 99, name: "Parachute Coconut Hair Oil", unit: "200 ml", price: 9900, stock: 5, cat: 5, aliases: "oil", nameTe: "వంట నూనె", active: true }),
+    "కొబ్బరి నూనె",
+  );
+  assert.equal(autoEnrichProductAliases("Bajaj Almond Drops Hair Oil").nameTe, "తల నూనె");
+  assert.equal(autoEnrichProductAliases("Groundnut Oil").nameTe, "వేరుశనగ నూనె");
+  assert.equal(autoEnrichProductAliases("Mustard Oil").nameTe, "ఆవ నూనె");
+  assert.equal(autoEnrichProductAliases("Sunflower oil").nameTe, "వంట నూనె");
+  assert.equal(autoEnrichProductAliases("Cardamom").nameTe, "ఏలకులు");
+  assert.equal(autoEnrichProductAliases("Cloves").nameTe, "లవంగాలు");
+  assert.equal(autoEnrichProductAliases("Asafoetida Hing").nameTe, "ఇంగువ");
+  assert.equal(autoEnrichProductAliases("Chana dal").nameTe, "శనగ పప్పు");
+  assert.equal(autoEnrichProductAliases("Sago Sabudana").nameTe, "సగ్గుబియ్యం");
+  assert.equal(autoEnrichProductAliases("Cashews").nameTe, "జీడిపప్పు");
+  assert.equal(autoEnrichProductAliases("Agarbatti").nameTe, "అగరబత్తీలు");
+  assert.equal(autoEnrichProductAliases("Camphor").nameTe, "కర్పూరం");
+  assert.equal(autoEnrichProductAliases("Santoor Bath Soap").nameTe, "స్నానపు సబ్బు");
+  assert.equal(autoEnrichProductAliases("Vim Dishwash Bar").nameTe, "గిన్నెల సబ్బు");
+  assert.equal(autoEnrichProductAliases("Toilet Cleaner Harpic").nameTe, "ఫ్లోర్ / టాయిలెట్ క్లీనర్");
+  assert.notEqual(autoEnrichProductAliases("Salted potato chips").nameTe, "ఉప్పు");
+
+  // Brand-new products without any Telugu metadata get intelligent compositional + phonetic Telugu script
+  const sabja = autoEnrichProductAliases("Sabja Seeds");
+  assert.equal(sabja.nameTe, "సబ్జా గింజలు");
+  assert.ok(sabja.aliases.includes("సబ్జా"));
+  const soya = autoEnrichProductAliases("Soya Chunks");
+  assert.equal(soya.nameTe, "సోయా చంక్స్");
+  const dryGinger = autoEnrichProductAliases("Dry Ginger Powder");
+  assert.equal(dryGinger.nameTe, "ఎండు అల్లం పొడి");
 });
 
 test("security hardening: input sanitization, scoped push unsubscribe, and cross-store ticket IDOR guard", async () => {
