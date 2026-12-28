@@ -43,7 +43,7 @@ import {
   useNotificationDeepLink,
 } from "./push";
 import { evaluateEntry } from "./ListAvailability";
-import { readShoppingListPhoto } from "./ocr";
+import { readDealerBillPhoto, readShoppingListPhoto } from "./ocr";
 import {
   cats,
   cost,
@@ -717,11 +717,24 @@ function ScanStockModal({
   const { act, notice } = useApp();
   const videoRef = useRef<HTMLVideoElement>(null);
   const camHandleRef = useRef<HighResCameraHandle | undefined>(undefined);
+  const liveAbortRef = useRef<AbortController | undefined>(undefined);
+  const liveTriggerRef = useRef<(() => void) | undefined>(undefined);
   const scanningRef = useRef(false);
   const scanSeqRef = useRef(0);
+  const sweepAbortRef = useRef(false);
   const dirtyRef = useRef(false);
   const usedCameraRef = useRef(false);
   const [cameraOn, setCameraOn] = useState(false);
+  const [autoLock, setAutoLock] = useState(false);
+  const [liveHit, setLiveHit] = useState<{
+    name: string;
+    productType: string;
+    unit: string;
+    price: number;
+    engine: string;
+  }>();
+  const [sweepActive, setSweepActive] = useState(false);
+  const [extraAngles, setExtraAngles] = useState<string[]>([]);
   const [autoAiScan, setAutoAiScan] = useState(true);
   const [camRes, setCamRes] = useState("HD");
   const [hasTorch, setHasTorch] = useState(false);
@@ -761,40 +774,38 @@ function ScanStockModal({
   useEffect(() => {
     if (!cameraOn) {
       setAutoNote("");
+      setLiveHit(undefined);
+      liveAbortRef.current?.abort();
+      liveAbortRef.current = undefined;
+      liveTriggerRef.current = undefined;
       return;
     }
     usedCameraRef.current = true;
     let cancelled = false;
     let stream: MediaStream | undefined;
     let timer: number | undefined;
-    let prevSample: Uint8ClampedArray | undefined;
+    let lastScannedSample: Uint8ClampedArray | undefined;
     const canvas = document.createElement("canvas");
     const sampleCanvas = document.createElement("canvas");
-    sampleCanvas.width = 32;
-    sampleCanvas.height = 32;
+    sampleCanvas.width = 24;
+    sampleCanvas.height = 24;
     const sampleCtx = sampleCanvas.getContext("2d", {
       willReadFrequently: true,
     });
     const Detector = (window as any).BarcodeDetector;
     const detector = Detector ? new Detector() : undefined;
 
-    function isFrameSteady(video: HTMLVideoElement) {
-      if (!sampleCtx) return true;
-      sampleCtx.drawImage(video, 0, 0, 32, 32);
-      const data = sampleCtx.getImageData(0, 0, 32, 32).data;
-      if (!prevSample) {
-        prevSample = new Uint8ClampedArray(data);
-        return false;
-      }
+    function frameDelta(video: HTMLVideoElement): { sample?: Uint8ClampedArray; diff: number } {
+      if (!sampleCtx) return { diff: 99 };
+      sampleCtx.drawImage(video, 0, 0, 24, 24);
+      const data = new Uint8ClampedArray(sampleCtx.getImageData(0, 0, 24, 24).data);
+      if (!lastScannedSample) return { sample: data, diff: 99 };
       let diff = 0;
       for (let i = 0; i < data.length; i += 4) {
-        diff += Math.abs(data[i] - prevSample[i]);
+        diff += Math.abs(data[i] - lastScannedSample[i]);
       }
-      prevSample = new Uint8ClampedArray(data);
-      return diff / (32 * 32) < 24;
+      return { sample: data, diff: diff / (24 * 24) };
     }
-
-    let steadyMisses = 0;
 
     async function grabAndScan(force = false) {
       const video = videoRef.current;
@@ -803,9 +814,10 @@ function ScanStockModal({
         !video ||
         video.readyState < 2 ||
         !video.videoWidth ||
-        scanningRef.current
+        (!force && scanningRef.current)
       )
         return;
+
       let detectedBarcode = "";
       if (detector) {
         try {
@@ -820,7 +832,7 @@ function ScanStockModal({
           (p) => p.barcode && p.barcode.toLowerCase() === detectedBarcode.toLowerCase(),
         );
         if (localHit) {
-          const snap = encodeVideoFrame(video, canvas, 768, 0.84);
+          const snap = encodeVideoFrame(video, canvas, 896, 0.86);
           setPreview(snap);
           setEngine("Instant Barcode AI Match");
           setRawText(detectedBarcode);
@@ -835,43 +847,47 @@ function ScanStockModal({
           setBarcode(detectedBarcode);
           setAliases(localHit.aliases);
           setQty("1");
-          setCameraOn(false);
+          setLiveHit({
+            name: localHit.name,
+            productType: localHit.productType || "",
+            unit: localHit.unit,
+            price: localHit.price,
+            engine: "Instant Barcode",
+          });
+          setAutoNote("Barcode matched!");
+          if (autoLock || force) setCameraOn(false);
           return;
         }
       }
-      if (!force && !autoAiScan && !detectedBarcode) return;
-      if (!force && !detectedBarcode && !isFrameSteady(video)) {
-        steadyMisses = 0;
-        setAutoNote("AI Camera focusing… hold packet steady inside brackets");
+
+      if (!force && (sweepActive || !autoAiScan) && !detectedBarcode) return;
+      const { sample, diff } = frameDelta(video);
+      if (!force && !detectedBarcode && diff < 2.2) {
         return;
       }
-      const deepRetry = steadyMisses >= 2;
-      const dataUrl = encodeVideoFrame(
-        video,
-        canvas,
-        deepRetry ? 960 : 768,
-        deepRetry ? 0.86 : 0.80,
-      );
-      setPreview(dataUrl);
-      setAutoNote(
-        deepRetry
-          ? "AI Vision analyzing packet…"
-          : "AI Camera reading packet…",
-      );
+      if (sample) lastScannedSample = sample;
+
+      // Compact 512px JPEG (~20 KB) for near-instant real-time Vision AI inference
+      const liveFrame = encodeVideoFrame(video, canvas, 512, 0.74);
+      setAutoNote("Live AI scanning…");
       const ok = await runScan(
         {
-          image: dataUrl,
+          image: liveFrame,
           barcode: detectedBarcode || undefined,
-          fast: !deepRetry,
+          fast: true,
         },
-        true,
+        !force,
       );
-      if (ok && !cancelled) {
+      if (ok && !cancelled && autoLock) {
+        setPreview(encodeVideoFrame(video, canvas, 960, 0.86));
         setCameraOn(false);
-      } else {
-        steadyMisses = deepRetry ? 0 : steadyMisses + 1;
       }
     }
+
+    liveTriggerRef.current = () => {
+      lastScannedSample = undefined;
+      void grabAndScan(true);
+    };
 
     async function start() {
       try {
@@ -902,14 +918,14 @@ function ScanStockModal({
         }
         setAutoNote(
           autoAiScan
-            ? "AI Camera ready — point at packet or barcode"
-            : "Camera ready — tap Capture & AI Scan",
+            ? "Real-Time AI Camera active"
+            : "Camera ready — tap video or Capture",
         );
         timer = window.setTimeout(async function loop() {
           if (cancelled) return;
           await grabAndScan(false);
-          if (!cancelled) timer = window.setTimeout(loop, 420);
-        }, 180);
+          if (!cancelled) timer = window.setTimeout(loop, 280);
+        }, 60);
       } catch {
         notice("Camera unavailable — upload a packet photo instead", true);
         setCameraOn(false);
@@ -919,15 +935,18 @@ function ScanStockModal({
     return () => {
       cancelled = true;
       camHandleRef.current = undefined;
+      liveTriggerRef.current = undefined;
+      liveAbortRef.current?.abort();
       setTorchOn(false);
       if (timer) clearTimeout(timer);
       stream?.getTracks().forEach((t) => t.stop());
     };
-  }, [cameraOn, selectedDeviceId, autoAiScan]);
+  }, [cameraOn, selectedDeviceId, autoAiScan, autoLock]);
 
   async function runScan(
     payload: {
       image?: string;
+      images?: string[];
       text?: string;
       barcode?: string;
       fast?: boolean;
@@ -935,9 +954,13 @@ function ScanStockModal({
     autoMode = false,
   ): Promise<boolean> {
     if (autoMode && scanningRef.current) return false;
+    if (!autoMode) liveAbortRef.current?.abort();
     const seq = ++scanSeqRef.current;
     scanningRef.current = true;
-    setScanning(true);
+    if (!autoMode) setScanning(true);
+    const ac = new AbortController();
+    if (autoMode) liveAbortRef.current = ac;
+    const timeoutId = autoMode ? window.setTimeout(() => ac.abort(), 4500) : undefined;
     try {
       const mergedPayload =
         appendBack && rawText
@@ -952,6 +975,7 @@ function ScanStockModal({
           "Content-Type": "application/json",
           "x-neki": "merchant",
         },
+        signal: ac.signal,
         body: JSON.stringify(mergedPayload),
       });
       if (seq !== scanSeqRef.current) return false;
@@ -961,16 +985,21 @@ function ScanStockModal({
         return false;
       }
       const detected = Boolean(
-        d.confident &&
-        d.name &&
-        d.name !== "Scanned Item" &&
-        (d.rawText || d.barcode),
+        d.confident && d.name && d.name !== "Scanned Item",
       );
       if (autoMode && !detected) {
-        setAutoNote(
-          "Could not read packet clearly yet — center packet or tap Capture manually",
-        );
+        setAutoNote("Live scanning — show label or item clearly");
         return false;
+      }
+      if (autoMode && detected) {
+        setLiveHit({
+          name: d.name,
+          productType: d.productType || "",
+          unit: d.unit || "1 pack",
+          price: Number(d.price || 0),
+          engine: String(d.engine || "AI Vision").split(" (")[0],
+        });
+        setAutoNote("Detected! Tap Use & Lock or aim at another item");
       }
       setAppendBack(false);
       setEngine(d.engine || "");
@@ -1014,6 +1043,8 @@ function ScanStockModal({
       }
       return false;
     } finally {
+      if (timeoutId) window.clearTimeout(timeoutId);
+      if (liveAbortRef.current === ac) liveAbortRef.current = undefined;
       if (seq === scanSeqRef.current) {
         scanningRef.current = false;
         setScanning(false);
@@ -1024,9 +1055,17 @@ function ScanStockModal({
   function onFile(file?: File) {
     dirtyRef.current = false;
     readImageFile(file, 15000000, notice, (dataUrl) => {
-      setPreview(dataUrl);
-      setCameraOn(false);
-      runScan({ image: dataUrl, fast: false });
+      if (appendBack && preview) {
+        const nextExtras = [...extraAngles, dataUrl].slice(0, 5);
+        setExtraAngles(nextExtras);
+        setCameraOn(false);
+        void runScan({ images: [preview, ...nextExtras], fast: false });
+      } else {
+        setPreview(dataUrl);
+        setExtraAngles([]);
+        setCameraOn(false);
+        void runScan({ image: dataUrl, fast: false });
+      }
     });
   }
 
@@ -1050,11 +1089,50 @@ function ScanStockModal({
       // ignore unsupported BarcodeDetector
     }
     setPreview(dataUrl);
+    setExtraAngles([]);
     setCameraOn(false);
     setAutoNote("");
     await runScan({
       image: dataUrl,
       barcode: detectedBarcode || undefined,
+      fast: false,
+    });
+  }
+
+  async function capture360Sweep() {
+    const video = videoRef.current;
+    if (!video || !(await waitForVideoFrame(video))) {
+      notice("Start camera first before 360° Multi-Side scan", true);
+      return;
+    }
+    dirtyRef.current = false;
+    sweepAbortRef.current = false;
+    setSweepActive(true);
+    const canvas = document.createElement("canvas");
+    const frames: string[] = [];
+    const prompts = [
+      "Side 1/4: Front label",
+      "Side 2/4: Rotate slowly (net weight ml/g)",
+      "Side 3/4: Back (MRP & barcode)",
+      "Side 4/4: Top / remaining side",
+    ];
+    for (let i = 0; i < 4; i++) {
+      if (sweepAbortRef.current || !videoRef.current) break;
+      setAutoNote(prompts[i]);
+      const frameUrl = encodeVideoFrame(video, canvas, 896, 0.84);
+      frames.push(frameUrl);
+      setPreview(frames[0]);
+      setExtraAngles(frames.slice(1));
+      if (i < 3) {
+        await new Promise((r) => window.setTimeout(r, 700));
+      }
+    }
+    setSweepActive(false);
+    if (!frames.length) return;
+    setCameraOn(false);
+    setAutoNote("");
+    await runScan({
+      images: frames,
       fast: false,
     });
   }
@@ -1077,6 +1155,7 @@ function ScanStockModal({
       }
       dirtyRef.current = false;
       setPreview("");
+      setExtraAngles([]);
       setEngine("");
       setRawText("");
       setMatchedId(undefined);
@@ -1197,7 +1276,14 @@ function ScanStockModal({
         {cameraOn && (
           <div className="stack">
             <div className="ai-cam-frame">
-              <video autoPlay muted playsInline ref={videoRef} />
+              <video
+                autoPlay
+                muted
+                playsInline
+                ref={videoRef}
+                title="Tap viewfinder to re-scan immediately"
+                onClick={() => liveTriggerRef.current?.()}
+              />
               <div className="ai-cam-hud row between">
                 <span className="ai-cam-pill">
                   <Sparkles size={12} /> AI Camera · {camRes}
@@ -1240,77 +1326,130 @@ function ScanStockModal({
                 </div>
               </div>
               <div className="ai-cam-reticle" aria-hidden="true" />
+              {liveHit && (
+                <div className="ai-cam-live-card row between wrap">
+                  <div className="stack-tight grow" style={{ minWidth: 0 }}>
+                    <b style={{ fontSize: 13 }}>{liveHit.name}</b>
+                    <small style={{ color: "#e2e8f0" }}>
+                      {liveHit.productType} · {liveHit.unit}
+                      {liveHit.price > 0 ? ` · ${money(liveHit.price)}` : ""} · {liveHit.engine}
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    className="primary"
+                    style={{ minHeight: 32, padding: "4px 10px", fontSize: 12 }}
+                    onClick={captureFrame}
+                  >
+                    Use &amp; Lock ✓
+                  </button>
+                </div>
+              )}
             </div>
             <div className="row between wrap ai-cam-controls">
-              <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
-                <input
-                  type="checkbox"
-                  checked={autoAiScan}
-                  onChange={(e) => setAutoAiScan(e.target.checked)}
-                />
-                <span>Auto AI detect</span>
-              </label>
+              <div className="row wrap" style={{ gap: 10 }}>
+                <label className="row" style={{ gap: 5, fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={autoAiScan}
+                    onChange={(e) => setAutoAiScan(e.target.checked)}
+                  />
+                  <span>Live AI</span>
+                </label>
+                <label className="row" style={{ gap: 5, fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={autoLock}
+                    onChange={(e) => setAutoLock(e.target.checked)}
+                  />
+                  <span>Auto-lock</span>
+                </label>
+              </div>
               {autoNote && <small className="grow">{autoNote}</small>}
             </div>
-            <button
-              type="button"
-              className="primary"
-              onClick={captureFrame}
-            >
-              <Camera size={16} /> Capture manually now
-            </button>
+            <div className="row" style={{ gap: 8 }}>
+              <button
+                type="button"
+                className="primary grow"
+                disabled={sweepActive}
+                onClick={captureFrame}
+              >
+                <Camera size={16} /> Capture manually now
+              </button>
+              <button
+                type="button"
+                className="outline blue-tint"
+                disabled={sweepActive}
+                title="Rotate bottle/box slowly to capture 4 sides and combine with AI Vision"
+                onClick={() => void capture360Sweep()}
+              >
+                <Sparkles size={15} /> {sweepActive ? "Scanning 4 sides..." : "360° Multi-Side"}
+              </button>
+            </div>
           </div>
         )}
         {preview && (
           <div className="stack">
-            <img
-              src={preview}
-              alt="Scanned packet"
-              className="listphoto"
-              style={{ maxHeight: 120 }}
-            />
-            <label className="row">
-              <input
-                type="checkbox"
-                checked={keepPhoto}
-                onChange={(e) => setKeepPhoto(e.target.checked)}
+            <div className="row wrap" style={{ gap: 8 }}>
+              <img
+                src={preview}
+                alt="Scanned packet"
+                className="listphoto"
+                style={{ maxHeight: 110, width: "auto" }}
               />
-              Keep scanned photo as product photo
-            </label>
+              {extraAngles.map((ang, i) => (
+                <img
+                  key={i}
+                  src={ang}
+                  alt={`Side ${i + 2}`}
+                  className="listphoto"
+                  style={{ maxHeight: 110, width: "auto" }}
+                />
+              ))}
+            </div>
+            <div className="row between wrap" style={{ gap: 8 }}>
+              <label className="row">
+                <input
+                  type="checkbox"
+                  checked={keepPhoto}
+                  onChange={(e) => setKeepPhoto(e.target.checked)}
+                />
+                Keep scanned photo as product photo
+              </label>
+              <label
+                className="outline blue-tint"
+                style={{
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  minHeight: 32,
+                  padding: "0 10px",
+                  fontSize: 12,
+                }}
+              >
+                + Add Side / Back Photo ({1 + extraAngles.length}/6)
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    setAppendBack(true);
+                    onFile(e.target.files?.[0]);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+            </div>
           </div>
         )}
-        {scanning && <aside>Reading packet text and product details…</aside>}
+        {scanning && <aside>AI Vision reading product shape, label &amp; net weight…</aside>}
         {engine && (
           <aside className="stack">
             <div className="row between">
               <b>{engine}</b>
-              {rawText && (
-                <label
-                  className="outline"
-                  style={{
-                    cursor: "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    minHeight: 34,
-                    padding: "0 10px",
-                    fontSize: 12,
-                  }}
-                >
-                  Scan back / MRP
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    style={{ display: "none" }}
-                    onChange={(e) => {
-                      setAppendBack(true);
-                      onFile(e.target.files?.[0]);
-                    }}
-                  />
-                </label>
-              )}
             </div>
-            {rawText && <small>Detected text: {rawText}</small>}
+            {rawText && <small>Detected / Visual note: {rawText}</small>}
           </aside>
         )}
         <form
@@ -1974,6 +2113,7 @@ type CopilotProposal = {
   productId: number;
   productName: string;
   unit: string;
+  currentStock?: number;
   currentCost?: number;
   proposedCost: number;
   wacCost?: number;
@@ -1998,14 +2138,16 @@ type CopilotProposal = {
 function DailyRateDeskModal({
   products,
   batches,
+  initialTab = "sheet",
   close,
 }: {
   products: Product[];
   batches: InventoryBatch[];
+  initialTab?: "sheet" | "copilot";
   close: () => void;
 }) {
   const { state: s, act, notice } = useApp();
-  const [deskTab, setDeskTab] = useState<"sheet" | "copilot">("sheet");
+  const [deskTab, setDeskTab] = useState<"sheet" | "copilot">(initialTab);
   const [catFilter, setCatFilter] = useState<number>(-1);
   const [search, setSearch] = useState("");
   const [bulkMode, setBulkMode] = useState<PricingMode>("markup_pct");
@@ -2051,6 +2193,9 @@ function DailyRateDeskModal({
       number,
       { enabled: boolean; batchQty: string; batchCode: string; supplier: string }
     >
+  >({});
+  const [copilotStockOpts, setCopilotStockOpts] = useState<
+    Record<number, { addExtra: boolean; extraQty: string; supplier: string }>
   >({});
   const [launchedProductIds, setLaunchedProductIds] = useState<Set<number>>(new Set());
 
@@ -2245,6 +2390,18 @@ function DailyRateDeskModal({
             ]),
         ),
       );
+      setCopilotStockOpts(
+        Object.fromEntries(
+          (data.proposals || []).map((x: CopilotProposal) => [
+            x.productId,
+            {
+              addExtra: Boolean(x.parsedQty && x.parsedQty > 0),
+              extraQty: x.parsedQty ? String(x.parsedQty) : "0",
+              supplier: "Dealer Receipt",
+            },
+          ]),
+        ),
+      );
     } catch (err: any) {
       notice(err?.message || "Could not analyze dealer rates", true);
     } finally {
@@ -2256,7 +2413,7 @@ function DailyRateDeskModal({
     if (!file) return;
     setBillScanBusy(true);
     try {
-      const text = await readShoppingListPhoto(file, () => {});
+      const text = await readDealerBillPhoto(file, () => {});
       if (!text.trim()) {
         notice("No readable rates found in that photo. Type or paste rates below.", true);
         return;
@@ -2953,6 +3110,66 @@ function DailyRateDeskModal({
                                 </div>
                               )}
                           </div>
+                          {!pr.mrpChanged && (() => {
+                            const stOpt = copilotStockOpts[pr.productId] || {
+                              addExtra: false,
+                              extraQty: "0",
+                              supplier: "Dealer Receipt",
+                            };
+                            const prodObj = products.find((x) => x.id === pr.productId);
+                            const baseStock = pr.currentStock ?? prodObj?.stock ?? 0;
+                            const addN = stOpt.addExtra
+                              ? Math.max(0, Math.round(Number(stOpt.extraQty) || 0))
+                              : 0;
+                            const isKg = prodObj ? loose(prodObj) : false;
+                            return (
+                              <div className="pack-calc-box stack" style={{ gap: 6 }}>
+                                <div className="row between wrap" style={{ gap: 8 }}>
+                                  <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
+                                    <input
+                                      type="checkbox"
+                                      checked={stOpt.addExtra}
+                                      onChange={(e) =>
+                                        setCopilotStockOpts((prev) => ({
+                                          ...prev,
+                                          [pr.productId]: {
+                                            ...stOpt,
+                                            addExtra: e.target.checked,
+                                          },
+                                        }))
+                                      }
+                                    />
+                                    <span>
+                                      <b>Add extra stock to inventory</b> (In hand: {baseStock}
+                                      {isKg ? "g" : ""}{addN > 0 ? ` + ${addN} = ${baseStock + addN}${isKg ? "g" : ""}` : ""})
+                                    </span>
+                                  </label>
+                                  {stOpt.addExtra && (
+                                    <div className="row" style={{ gap: 6 }}>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="1"
+                                        aria-label={`Extra stock for ${pr.productName}`}
+                                        style={{ width: 88 }}
+                                        value={stOpt.extraQty}
+                                        onChange={(e) =>
+                                          setCopilotStockOpts((prev) => ({
+                                            ...prev,
+                                            [pr.productId]: {
+                                              ...stOpt,
+                                              extraQty: e.target.value,
+                                            },
+                                          }))
+                                        }
+                                      />
+                                      <small>{isKg ? "g" : "pcs"}</small>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })()}
                         </div>
                       );
                     })}
@@ -2970,18 +3187,29 @@ function DailyRateDeskModal({
                           .map((pr) => {
                             const ov = copilotOverrides[pr.productId];
                             const mrpOpt = mrpLaunchOpts[pr.productId];
+                            const stOpt = copilotStockOpts[pr.productId];
                             const shouldLaunch = Boolean(
                               pr.mrpChanged && pr.mrpPrice && mrpOpt?.enabled,
                             );
                             const qtyNum = shouldLaunch
                               ? Math.max(0, Math.round(Number(mrpOpt?.batchQty) || 0))
                               : 0;
+                            const addStockQty =
+                              !shouldLaunch && stOpt?.addExtra
+                                ? Math.max(0, Math.round(Number(stOpt.extraQty) || 0))
+                                : 0;
                             return {
                               id: pr.productId,
                               costPrice: ov?.costPaise ?? pr.proposedCost,
                               price: ov?.pricePaise ?? pr.proposedPrice,
                               ...(pr.mrpPrice !== undefined
                                 ? { mrpPrice: pr.mrpPrice }
+                                : {}),
+                              ...(addStockQty > 0
+                                ? {
+                                    addStockQty,
+                                    supplier: stOpt?.supplier || "Dealer Receipt",
+                                  }
                                 : {}),
                               ...(shouldLaunch
                                 ? {
@@ -2998,8 +3226,9 @@ function DailyRateDeskModal({
                         if (!updates.length) return;
                         act({ op: "bulk_reprice", updates }, (res: any) => {
                           const launchedN = Number(res?.launchedCount || 0);
+                          const stockN = Number(res?.stockAddedCount || 0);
                           notice(
-                            `Applied ${updates.length} copilot update(s)${launchedN ? ` · launched ${launchedN} new MRP SKU(s)` : ""}`,
+                            `Applied ${updates.length} update(s)${stockN ? ` · added extra stock to ${stockN} item(s)` : ""}${launchedN ? ` · launched ${launchedN} new MRP SKU(s)` : ""}`,
                           );
                           close();
                         });
@@ -3980,6 +4209,7 @@ export default function Merchant() {
     >(),
     [showScan, setShowScan] = useState(false),
     [showRateDesk, setShowRateDesk] = useState(false),
+    [rateDeskTab, setRateDeskTab] = useState<"sheet" | "copilot">("sheet"),
     [filter, F] = useState("Active"),
     [invFilter, setInvFilter] = useState<"All" | "InStock" | "OutStock" | "LowStock" | "Inactive">("All"),
     [invCat, setInvCat] = useState<number>(-1),
@@ -4585,9 +4815,22 @@ export default function Merchant() {
                 <button
                   type="button"
                   className="primary"
-                  onClick={() => setShowRateDesk(true)}
+                  onClick={() => {
+                    setRateDeskTab("sheet");
+                    setShowRateDesk(true);
+                  }}
                 >
                   <TrendingUp size={16} /> Daily Rate &amp; Margin Desk
+                </button>
+                <button
+                  type="button"
+                  className="outline blue-tint"
+                  onClick={() => {
+                    setRateDeskTab("copilot");
+                    setShowRateDesk(true);
+                  }}
+                >
+                  <FileText size={16} /> Scan Dealer Receipt (+Stock)
                 </button>
                 <button
                   type="button"
@@ -4894,6 +5137,7 @@ export default function Merchant() {
                 <DailyRateDeskModal
                   products={s.products}
                   batches={s.batches || []}
+                  initialTab={rateDeskTab}
                   close={() => setShowRateDesk(false)}
                 />
               )}

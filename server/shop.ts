@@ -634,6 +634,14 @@ export function command(
         supplier?: string;
         expiryDate?: string;
       }[] = [];
+      const stockBatches: {
+        productId: number;
+        costPrice: number;
+        batchQty: number;
+        batchCode?: string;
+        supplier?: string;
+        expiryDate?: string;
+      }[] = [];
 
       for (const row of a.updates) {
         const pid = Number(row?.id);
@@ -729,10 +737,26 @@ export function command(
             at: now,
           });
         }
+        const addStockQty =
+          row.addStockQty !== undefined && row.addStockQty !== ""
+            ? int(Math.round(Number(row.addStockQty)), 0, 10000000)
+            : 0;
         prev.price = nextPrice;
         if (nextCost !== undefined) prev.costPrice = nextCost;
         if (nextMrp !== undefined) prev.mrpPrice = nextMrp;
         else delete prev.mrpPrice;
+        if (addStockQty > 0) {
+          prev.stock += addStockQty;
+          stockBatches.push({
+            productId: prev.id,
+            costPrice: nextCost ?? prev.costPrice ?? prev.price,
+            batchQty: addStockQty,
+            batchCode: row.batchCode,
+            supplier: row.supplier,
+            expiryDate: row.expiryDate,
+          });
+          hooks?.onRestock?.(prev.id);
+        }
         if (mrpHistory.length) prev.mrpHistory = mrpHistory.slice(0, 20);
         if (nextRule) prev.pricingRule = nextRule;
         if (priceHistory.length) prev.priceHistory = priceHistory.slice(0, 20);
@@ -742,6 +766,9 @@ export function command(
         updated,
         ...(launchedVariants.length
           ? { launchedCount: launchedVariants.length, launchedVariants }
+          : {}),
+        ...(stockBatches.length
+          ? { stockAddedCount: stockBatches.length, stockBatches }
           : {}),
       };
     } else if (op === "launch_mrp_variant") {

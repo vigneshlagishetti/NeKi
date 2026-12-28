@@ -463,6 +463,7 @@ export type PricingCopilotProposal = {
   productId: number;
   productName: string;
   unit: string;
+  currentStock: number;
   currentCost?: number;
   proposedCost: number;
   wacCost?: number;
@@ -612,6 +613,7 @@ function buildProposalForRate(params: {
     productId: p.id,
     productName: p.name,
     unit: p.unit,
+    currentStock: p.stock,
     currentCost: prevCost,
     proposedCost: newCostPaise,
     wacCost: wac.wacCost,
@@ -713,16 +715,19 @@ export async function runPricingCopilotAgent(params: {
             name: p.name,
             unit: p.unit,
             aliases: p.aliases,
+            currentStock: p.stock,
+            packSpec: p.packSpec,
             currentCostRs: p.costPrice ? Number((p.costPrice / 100).toFixed(2)) : null,
             currentSellRs: Number((p.price / 100).toFixed(2)),
             mrpRs: p.mrpPrice ? Number((p.mrpPrice / 100).toFixed(2)) : null,
           }));
         const prompt = [
-          `You are a kirana merchant pricing assistant for "${params.storeName}".`,
-          `Extract every dealer cost-rate update (plus printed packet MRP and batch quantity if mentioned) from the wholesaler message/bill below and match it to active Catalog SKUs.`,
+          `You are a kirana merchant inventory & pricing assistant for "${params.storeName}".`,
+          `Extract EVERY dealer receipt / rate-bill line matching an active Catalog SKU below.`,
+          `For each matched product return: productId, costInr (if receipt only lists stock quantity without a new cost rate, reuse currentCostRs or 0), mrpInr (if printed MRP appears), and qty = TOTAL retail pieces (or grams for looseKg=true) received as EXTRA stock to ADD on top of currentStock (e.g. if receipt says "1 case 12 pcs" return qty=12; if "2 cases" and SKU packSpec has 12 pcs/case return qty=24; if "4 + 12 extra" return qty=12; note the case breakdown in note).`,
           `Do NOT invent prices or products not present in the message.`,
           `Catalog: ${JSON.stringify(catalogSnap)}`,
-          `Dealer rate message: ${JSON.stringify(dealerText)}`,
+          `Dealer rate/receipt text: ${JSON.stringify(dealerText)}`,
         ].join("\n");
 
         const interaction = await ai.interactions.create({
@@ -789,13 +794,26 @@ export async function runPricingCopilotAgent(params: {
 
         let rawQty: number | undefined;
         let qtyUnit = "";
-        const qtyUnitMatch = workingLine.match(
-          /\b(?:x\s*)?(\d+(?:\.\d+)?)\s*(pcs?|packs?|pkts?|units?|box(?:es)?|bottles?|btls?|bags?|kgs?|gms?|grams?|g|kg)\b/i,
-        ) || workingLine.match(/\bqty\s*[:.\-]?\s*(\d+(?:\.\d+)?)\b/i);
-        if (qtyUnitMatch) {
-          rawQty = Number(qtyUnitMatch[1]);
-          qtyUnit = (qtyUnitMatch[2] || "").toLowerCase();
-          workingLine = workingLine.replace(qtyUnitMatch[0], " ");
+        let explicitCaseNote = "";
+        const caseMultiMatch = workingLine.match(
+          /\b(\d+(?:\.\d+)?)\s*(cases?|cartons?|boxes?|sheets?)\s*(?:of|x|\(|@|:|-)?\s*(\d+)\s*(?:pcs?|packs?|pkts?|btls?|bottles?|pouches?|units?)?\)?/i,
+        );
+        if (caseMultiMatch) {
+          const casesN = Number(caseMultiMatch[1]);
+          const perCase = Number(caseMultiMatch[3]);
+          rawQty = casesN * perCase;
+          qtyUnit = "pcs";
+          explicitCaseNote = `(${casesN} ${caseMultiMatch[2]} × ${perCase} = ${rawQty} pcs)`;
+          workingLine = workingLine.replace(caseMultiMatch[0], " ");
+        } else {
+          const qtyUnitMatch = workingLine.match(
+            /\b(?:x\s*)?(\d+(?:\.\d+)?)\s*(pcs?|packs?|pkts?|units?|cases?|cartons?|box(?:es)?|bottles?|btls?|bags?|kgs?|gms?|grams?|g|kg)\b/i,
+          ) || workingLine.match(/\bqty\s*[:.\-]?\s*(\d+(?:\.\d+)?)\b/i);
+          if (qtyUnitMatch) {
+            rawQty = Number(qtyUnitMatch[1]);
+            qtyUnit = (qtyUnitMatch[2] || "").toLowerCase();
+            workingLine = workingLine.replace(qtyUnitMatch[0], " ");
+          }
         }
 
         const strippedForCost = workingLine;
@@ -805,26 +823,41 @@ export async function runPricingCopilotAgent(params: {
           ) ||
           strippedForCost.match(
             /(?:^|\s)(\d+(?:\.\d{1,2})?)\s*(?:\/-)?\s*$/i,
-          ) ||
-          strippedForCost.match(/\b(\d+(?:\.\d{1,2})?)\b/);
+          );
 
         const prod = matchProductByLine(strippedForCost, params.products);
         const costVal = costMatch ? Number(costMatch[1]) : 0;
         const mrpVal = mrpMatch ? Number(mrpMatch[1]) : undefined;
         let parsedQty: number | undefined;
         if (prod && rawQty && Number.isFinite(rawQty) && rawQty > 0) {
-          parsedQty = loose(prod)
-            ? /^g/i.test(qtyUnit)
-              ? Math.round(rawQty)
-              : Math.round(rawQty * 1000)
-            : Math.round(rawQty);
+          if (/^(case|cases|carton|cartons|box|boxes)$/.test(qtyUnit) && prod.packSpec) {
+            const perCase = prod.packSpec.packsPerCase * (prod.packSpec.itemsPerPack || 1);
+            parsedQty = Math.round(rawQty * perCase);
+            explicitCaseNote = `(${rawQty} ${qtyUnit} × ${perCase} = ${parsedQty} pcs)`;
+          } else {
+            parsedQty = loose(prod)
+              ? /^g/i.test(qtyUnit)
+                ? Math.round(rawQty)
+                : Math.round(rawQty * 1000)
+              : Math.round(rawQty);
+          }
         }
-        if (prod && Number.isFinite(costVal) && costVal > 0) {
+        const effectiveCostInr =
+          Number.isFinite(costVal) && costVal > 0
+            ? costVal
+            : prod?.costPrice
+              ? prod.costPrice / 100
+              : 0;
+        if (prod && (effectiveCostInr > 0 || (parsedQty && parsedQty > 0))) {
           parsedEntries.push({
             productId: prod.id,
-            costInr: costVal,
+            costInr:
+              effectiveCostInr > 0
+                ? effectiveCostInr
+                : Number((prod.price / 100).toFixed(2)),
             ...(mrpVal && mrpVal > 0 ? { mrpInr: mrpVal } : {}),
             ...(parsedQty ? { qty: parsedQty } : {}),
+            ...(explicitCaseNote ? { note: `Receipt extra stock ${explicitCaseNote}` } : {}),
           });
         } else {
           unmatched.push(line);
@@ -838,7 +871,13 @@ export async function runPricingCopilotAgent(params: {
       const p = params.products.find((x) => x.id === Number(entry.productId));
       if (!p || !p.active || seenIds.has(p.id)) continue;
       seenIds.add(p.id);
-      const costPaise = Math.round(Number(entry.costInr) * 100);
+      const rawCostNum = Number(entry.costInr);
+      const costPaise =
+        Number.isFinite(rawCostNum) && rawCostNum > 0
+          ? Math.round(rawCostNum * 100)
+          : p.costPrice && p.costPrice > 0
+            ? p.costPrice
+            : p.price;
       if (!Number.isFinite(costPaise) || costPaise <= 0) continue;
       const mrpPaise =
         entry.mrpInr && Number(entry.mrpInr) > 0
@@ -884,6 +923,7 @@ export async function runPricingCopilotAgent(params: {
             productId: p.id,
             productName: p.name,
             unit: p.unit,
+            currentStock: p.stock,
             currentCost: p.costPrice ?? expBatch.costPrice,
             proposedCost: p.costPrice ?? expBatch.costPrice,
             currentPrice: p.price,

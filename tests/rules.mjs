@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import sharp from "sharp";
 import {
   backfillPasses,
   command,
@@ -2623,4 +2624,100 @@ test("promotions (BOGO, free gift, Buy 2 at ₹150), decimal prices, wholesale C
   assert.match(hairOil.promoText || "", /free small pack/i);
   assert.equal(fabric.productType, "Fabric Liquid");
   assert.match(fabric.promoText || "", /buy 2 at rs 150/i);
+});
+
+test("multi-side 360° bottle scan fuses front+side angles and dealer receipt adds case extra stock", async () => {
+  const { s } = setup();
+  const frontPng = await sharp(
+    Buffer.from(
+      "<svg width='460' height='150' xmlns='http://www.w3.org/2000/svg'><rect width='100%' height='100%' fill='#ffffff'/><text x='20' y='75' font-size='30' font-family='Arial' fill='#000'>PARACHUTE HAIR OIL</text></svg>",
+    ),
+  )
+    .png()
+    .toBuffer();
+  const sideBackPng = await sharp(
+    Buffer.from(
+      "<svg width='460' height='150' xmlns='http://www.w3.org/2000/svg'><rect width='100%' height='100%' fill='#ffffff'/><text x='20' y='75' font-size='32' font-family='Arial' fill='#000'>600 ml   MRP Rs 210</text></svg>",
+    ),
+  )
+    .png()
+    .toBuffer();
+
+  const fused = await scanProductInput(
+    {
+      images: [
+        `data:image/png;base64,${frontPng.toString("base64")}`,
+        `data:image/png;base64,${sideBackPng.toString("base64")}`,
+      ],
+    },
+    s.products,
+  );
+  assert.equal(fused.productType, "Hair Oil");
+  assert.equal(fused.price, 21000);
+  assert.match(fused.unit, /600\s*ml/i);
+
+  // Dealer receipt case expansion + extra stock addition on top of current inventory
+  const para = command(
+    s,
+    {
+      op: "product",
+      previous: 0,
+      product: {
+        id: -1,
+        name: "Parachute Hair Oil",
+        productType: "Hair Oil",
+        unit: "600 ml",
+        price: 21000,
+        costPrice: 17500,
+        mrpPrice: 21000,
+        stock: 4,
+        cat: 5,
+        aliases: "parachute coconut oil",
+        active: true,
+        packSpec: { packName: "Case", packsPerCase: 6 },
+      },
+    },
+    true,
+  );
+  s.products[2].stock = 5; // Sunflower oil: already 5 in stock
+
+  const copilot = await runPricingCopilotAgent({
+    dealerMessage:
+      "Sunflower oil 1 case (12 pcs) rate 165\nParachute Hair Oil 1 case",
+    products: s.products,
+    batches: [],
+    orders: s.orders,
+    storeName: "Pooja Kiranam",
+  });
+  const sunProp = copilot.proposals.find((p) => p.productId === 2);
+  const paraProp = copilot.proposals.find((p) => p.productId === para.id);
+  assert.equal(sunProp?.parsedQty, 12);
+  assert.equal(sunProp?.currentStock, 5);
+  assert.equal(paraProp?.parsedQty, 6);
+  assert.equal(paraProp?.currentStock, 4);
+
+  const applied = command(
+    s,
+    {
+      op: "bulk_reprice",
+      updates: [
+        {
+          id: 2,
+          costPrice: 16500,
+          price: sunProp.proposedPrice,
+          addStockQty: 12,
+        },
+        {
+          id: para.id,
+          costPrice: paraProp.proposedCost,
+          price: paraProp.proposedPrice,
+          addStockQty: 6,
+        },
+      ],
+    },
+    true,
+  );
+  assert.equal(applied.stockAddedCount, 2);
+  assert.equal(s.products[2].stock, 17); // 5 + 12 extra
+  assert.equal(s.products[para.id].stock, 10); // 4 + 6 extra
 });

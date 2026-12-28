@@ -2635,11 +2635,13 @@ export async function openHighResCamera(opts?: {
         deviceId: { exact: opts.deviceId },
         width: { ideal: 1920, min: 640 },
         height: { ideal: 1080, min: 480 },
+        frameRate: { ideal: 30, min: 15 },
       }
     : {
         facingMode: { ideal: opts?.facingMode || "environment" },
         width: { ideal: 1920, min: 640 },
         height: { ideal: 1080, min: 480 },
+        frameRate: { ideal: 30, min: 15 },
       };
 
   let stream: MediaStream;
@@ -2655,6 +2657,7 @@ export async function openHighResCamera(opts?: {
           facingMode: { ideal: opts?.facingMode || "environment" },
           width: { ideal: 1280 },
           height: { ideal: 720 },
+          frameRate: { ideal: 30 },
         },
         audio: false,
       });

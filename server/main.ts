@@ -981,8 +981,9 @@ class Api {
   @Post("scan-list") async scanList(@Req() req: Request, @Body() body: any) {
     limit((req.ip || "local") + "scan-list", 30);
     check(typeof body?.image === "string" && body.image.length < 4500000);
+    const mode = body?.mode === "dealer_bill" ? "dealer_bill" : "list";
     try {
-      return await scanListPhoto(body.image);
+      return await scanListPhoto(body.image, mode);
     } catch (err: any) {
       throw new BadRequestException(err?.message || "Could not read list");
     }
@@ -992,7 +993,7 @@ class Api {
     @Req() req: Request,
     @Body() body: any,
   ) {
-    limit((req.ip || "local") + ":scan_product", 25);
+    limit((req.ip || "local") + ":scan_product", 120);
     const id = await identity(req);
     check(id.staff && id.storeId, "Staff login required");
     check(
@@ -1002,9 +1003,13 @@ class Api {
     const store = await findStore(db, id.storeId!);
     check(store, "Store not found");
     try {
+      const images = Array.isArray(body?.images)
+        ? body.images.filter((x: any) => typeof x === "string").slice(0, 6)
+        : undefined;
       const draft = await scanProductInput(
         {
           image: typeof body?.image === "string" ? body.image : undefined,
+          images,
           text: typeof body?.text === "string" ? body.text : undefined,
           barcode: typeof body?.barcode === "string" ? body.barcode : undefined,
           fast: Boolean(body?.fast),
@@ -3190,30 +3195,58 @@ class Api {
           });
         } else if (
           a.op === "bulk_reprice" &&
-          result &&
-          "launchedVariants" in result &&
-          Array.isArray((result as any).launchedVariants)
+          result
         ) {
-          for (const lv of (result as any).launchedVariants) {
-            if (Number(lv.batchQty) > 0) {
-              variantsToBatch.push({
-                oldId: Number(lv.oldId),
-                newId: Number(lv.newId),
-                mrpPrice: Number(lv.mrpPrice),
-                costPrice: Number(lv.costPrice ?? 0),
-                batchQty: Number(lv.batchQty),
-                batchCode: String(
-                  lv.batchCode || `MRP-${Math.round(Number(lv.mrpPrice) / 100)}`,
-                )
-                  .trim()
-                  .slice(0, 40),
-                supplier: String(lv.supplier || "Wholesale Bill")
-                  .trim()
-                  .slice(0, 80),
-                expiryDate: String(lv.expiryDate || defaultExpIso)
-                  .trim()
-                  .slice(0, 20),
-              });
+          if (
+            "launchedVariants" in result &&
+            Array.isArray((result as any).launchedVariants)
+          ) {
+            for (const lv of (result as any).launchedVariants) {
+              if (Number(lv.batchQty) > 0) {
+                variantsToBatch.push({
+                  oldId: Number(lv.oldId),
+                  newId: Number(lv.newId),
+                  mrpPrice: Number(lv.mrpPrice),
+                  costPrice: Number(lv.costPrice ?? 0),
+                  batchQty: Number(lv.batchQty),
+                  batchCode: String(
+                    lv.batchCode || `MRP-${Math.round(Number(lv.mrpPrice) / 100)}`,
+                  )
+                    .trim()
+                    .slice(0, 40),
+                  supplier: String(lv.supplier || "Wholesale Bill")
+                    .trim()
+                    .slice(0, 80),
+                  expiryDate: String(lv.expiryDate || defaultExpIso)
+                    .trim()
+                    .slice(0, 20),
+                });
+              }
+            }
+          }
+          if (
+            "stockBatches" in result &&
+            Array.isArray((result as any).stockBatches)
+          ) {
+            for (const sb of (result as any).stockBatches) {
+              if (Number(sb.batchQty) > 0) {
+                variantsToBatch.push({
+                  oldId: Number(sb.productId),
+                  newId: Number(sb.productId),
+                  mrpPrice: 0,
+                  costPrice: Number(sb.costPrice ?? 0),
+                  batchQty: Number(sb.batchQty),
+                  batchCode: String(sb.batchCode || "BILL-REC")
+                    .trim()
+                    .slice(0, 40),
+                  supplier: String(sb.supplier || "Dealer Receipt")
+                    .trim()
+                    .slice(0, 80),
+                  expiryDate: String(sb.expiryDate || defaultExpIso)
+                    .trim()
+                    .slice(0, 20),
+                });
+              }
             }
           }
         }
@@ -3444,7 +3477,7 @@ async function main() {
   app.useGlobalFilters(new SafeApiExceptionFilter());
   app.set("trust proxy", 1);
   (app as any).useBodyParser("json", {
-    limit: "5mb",
+    limit: "12mb",
     verify: (req: any, _res: any, buf: Buffer) => {
       req.rawBody = buf;
     },

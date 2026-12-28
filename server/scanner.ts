@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,6 +9,16 @@ import sharp from "sharp";
 import { cats, Product } from "../src/model";
 
 const execFileAsync = promisify(execFile);
+
+export type JarvisSceneKind =
+  | "product"
+  | "hand_with_product"
+  | "loose_grocery"
+  | "person"
+  | "receipt"
+  | "shelf"
+  | "object"
+  | "blank";
 
 export type ScannedProductDraft = {
   name: string;
@@ -24,6 +34,15 @@ export type ScannedProductDraft = {
   engine: string;
   matchedProductId?: number;
   confident?: boolean;
+  sceneKind?: JarvisSceneKind;
+  sceneSummary?: string;
+  visualTags?: string[];
+  suggestedAction?:
+    | "add_product"
+    | "restock"
+    | "scan_receipt"
+    | "show_product"
+    | "none";
 };
 
 type BrandRule = {
@@ -190,14 +209,14 @@ function extractPricePaise(text: string): number {
 
 function extractUnit(text: string): string | undefined {
   const m = text.match(
-    /\b(\d+(?:\.\d+)?)\s*(kg|kgs|kilograms?|g|gms|grams?|l|ltr|litres?|liters?|ml|pcs|pieces?|packs?|packets?)\b/i,
+    /\b(\d+(?:\.\d+)?)\s*(kg|kgs|kilograms?|g|gms|grams?|l|ltr|litres?|liters?|m[li1|]|pcs|pieces?|packs?|packets?)\b/i,
   );
   if (!m) return undefined;
   const val = m[1];
   const rawUnit = m[2].toLowerCase();
   if (/^kg/.test(rawUnit) || /^kilo/.test(rawUnit)) return `${val} kg`;
   if (/^g/.test(rawUnit)) return `${val} g`;
-  if (/^ml/.test(rawUnit)) return `${val} ml`;
+  if (/^m[li1|]$/.test(rawUnit)) return `${val} ml`;
   if (/^l/.test(rawUnit)) return `${val} L`;
   if (/^pc|^piece/.test(rawUnit)) return `${val} pcs`;
   return `${val} pack`;
@@ -407,8 +426,43 @@ export function analyzePacketText(
         (wordCount >= 2 || price > 0 || extractUnit(text) !== undefined)),
   );
 
+  const looksLikeInvoice =
+    /(?:tax\s*invoice|\bgstin\b|\bsub\s*total\b|\bgrand\s*total\b|\bwholesale\s*bill\b)/i.test(
+      text,
+    );
+  const resolvedName = matched
+    ? matched.name
+    : name === "Scanned Item"
+      ? ""
+      : name;
+  const sceneKind: JarvisSceneKind = looksLikeInvoice
+    ? "receipt"
+    : confident && resolvedName
+      ? "product"
+      : "blank";
+  const visualTags = looksLikeInvoice
+    ? ["Invoice", "Dealer Receipt"]
+    : [productType, ...(promoText ? ["Offer"] : []), ...(barcode ? ["Barcode"] : [])].slice(0, 4);
+  const suggestedAction: ScannedProductDraft["suggestedAction"] =
+    looksLikeInvoice
+      ? "scan_receipt"
+      : matched
+        ? "restock"
+        : confident && resolvedName
+          ? "add_product"
+          : "show_product";
+  const sceneSummary = looksLikeInvoice
+    ? "Dealer invoice spotted — open Scan Dealer Receipt to add cases & extra stock"
+    : matched
+      ? `Catalog match: ${matched.name} (${productType})`
+      : confident && resolvedName
+        ? `Identified ${resolvedName} · ${productType}`
+        : text
+          ? "Reading object — hold steady or move closer"
+          : "No product or text spotted yet";
+
   return {
-    name: matched ? matched.name : name === "Scanned Item" ? "" : name,
+    name: resolvedName,
     productType: matched?.productType || productType,
     unit: matched ? matched.unit : unit,
     price: price > 0 ? price : matched?.price || 0,
@@ -425,6 +479,10 @@ export function analyzePacketText(
     rawText: text,
     engine,
     confident,
+    sceneKind,
+    sceneSummary,
+    visualTags,
+    suggestedAction,
     ...(matched ? { matchedProductId: matched.id } : {}),
   };
 }
@@ -476,11 +534,206 @@ function mergeOcrStrings(texts: string[]): string {
   return out.join(" ").trim();
 }
 
+type WinRtPendingJob = {
+  jobId: string;
+  buckets: string[][];
+  preserveLines: boolean;
+  timer: ReturnType<typeof setTimeout>;
+  resolve: (out: string[]) => void;
+  reject: (err: Error) => void;
+};
+
+let winRtProc: ChildProcessWithoutNullStreams | undefined;
+let winRtQueue: Promise<void> = Promise.resolve();
+let winRtBuf = "";
+let activeWinRtJob: WinRtPendingJob | undefined;
+
+function resetWinRtWorker(errMsg?: string) {
+  if (activeWinRtJob) {
+    clearTimeout(activeWinRtJob.timer);
+    activeWinRtJob.reject(new Error(errMsg || "WinRT worker reset"));
+    activeWinRtJob = undefined;
+  }
+  const p = winRtProc;
+  winRtProc = undefined;
+  winRtBuf = "";
+  if (p) {
+    try {
+      p.kill();
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
+function getWinRtWorker(): ChildProcessWithoutNullStreams | undefined {
+  if (process.platform !== "win32") return undefined;
+  if (winRtProc && !winRtProc.killed && winRtProc.exitCode === null) {
+    return winRtProc;
+  }
+  const daemonScript = `
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1' })[0]
+function Await($WinRtTask, $ResultType) {
+  $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+  $netTask = $asTask.Invoke($null, @($WinRtTask))
+  $netTask.Wait(-1) | Out-Null
+  return $netTask.Result
+}
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
+$null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrResult, Windows.Foundation, ContentType = WindowsRuntime]
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  if (-not $line.Trim()) { continue }
+  try {
+    $jsonText = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line))
+    $job = $jsonText | ConvertFrom-Json
+    $jobId = [string]$job.jobId
+    $preserve = [bool]$job.preserveLines
+    $idx = 0
+    if ($engine) {
+      foreach ($p in $job.paths) {
+        if ([System.IO.File]::Exists($p)) {
+          $fs = [System.IO.File]::OpenRead($p)
+          try {
+            $stream = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($fs)
+            $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+            $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+            $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+            if ($preserve) {
+              foreach ($ln in $result.Lines) {
+                $t = ($ln.Text -replace '[\\r\\n]+', ' ').Trim()
+                if ($t) { [Console]::Out.WriteLine("$jobId|$idx:::" + $t) }
+              }
+            } else {
+              $single = ($result.Text -replace '[\\r\\n]+', ' ').Trim()
+              if ($single) { [Console]::Out.WriteLine("$jobId|$idx:::" + $single) }
+            }
+          } catch {} finally {
+            $fs.Dispose()
+          }
+        }
+        $idx++
+      }
+    }
+    [Console]::Out.WriteLine("__DONE__:$jobId")
+    [Console]::Out.Flush()
+  } catch {
+    [Console]::Out.WriteLine("__DONE__:err")
+    [Console]::Out.Flush()
+  }
+}
+`;
+  const encodedDaemon = Buffer.from(daemonScript, "utf16le").toString("base64");
+  const proc = spawn(
+    "powershell.exe",
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodedDaemon],
+    { stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
+  );
+  proc.unref();
+  (proc.stdout as any)?.unref?.();
+  (proc.stderr as any)?.unref?.();
+  (proc.stdin as any)?.unref?.();
+
+  proc.stdout.setEncoding("utf8");
+  proc.stdout.on("data", (chunk: string) => {
+    winRtBuf += chunk;
+    const lines = winRtBuf.split(/\r?\n/);
+    winRtBuf = lines.pop() || "";
+    for (const rawLine of lines) {
+      const job = activeWinRtJob;
+      if (!job) continue;
+      if (rawLine === `__DONE__:${job.jobId}` || rawLine === "__DONE__:err") {
+        clearTimeout(job.timer);
+        activeWinRtJob = undefined;
+        job.resolve(
+          job.buckets.map((x) =>
+            x.join(job.preserveLines ? "\n" : " ").trim(),
+          ),
+        );
+        continue;
+      }
+      const prefix = job.jobId + "|";
+      if (!rawLine.startsWith(prefix)) continue;
+      const rest = rawLine.slice(prefix.length);
+      const sep = rest.indexOf(":::");
+      if (sep > 0) {
+        const idx = Number(rest.slice(0, sep));
+        if (Number.isInteger(idx) && idx >= 0 && idx < job.buckets.length) {
+          const piece = rest.slice(sep + 3).trim();
+          if (piece) job.buckets[idx].push(piece);
+        }
+      }
+    }
+  });
+  proc.on("exit", () => {
+    if (winRtProc === proc) resetWinRtWorker("WinRT daemon exited");
+  });
+  proc.on("error", () => {
+    if (winRtProc === proc) resetWinRtWorker("WinRT daemon error");
+  });
+  winRtProc = proc;
+  process.once("exit", () => {
+    try {
+      proc.kill();
+    } catch {
+      // ignore
+    }
+  });
+  return proc;
+}
+
+async function runWindowsOcrViaDaemon(
+  pngPaths: string[],
+  preserveLines: boolean,
+): Promise<string[]> {
+  const proc = getWinRtWorker();
+  if (!proc) throw new Error("WinRT daemon unavailable");
+  const jobId = randomUUID().slice(0, 8);
+  const b64 = Buffer.from(
+    JSON.stringify({ jobId, paths: pngPaths, preserveLines }),
+    "utf8",
+  ).toString("base64");
+  const runJob = () =>
+    new Promise<string[]>((resolve, reject) => {
+      const buckets: string[][] = pngPaths.map(() => []);
+      const timer = setTimeout(() => {
+        resetWinRtWorker("WinRT daemon job timeout");
+      }, 6500);
+      activeWinRtJob = {
+        jobId,
+        buckets,
+        preserveLines,
+        timer,
+        resolve,
+        reject,
+      };
+      proc.stdin.write(b64 + "\n");
+    });
+  const next = winRtQueue.then(runJob, runJob);
+  winRtQueue = next.then(
+    () => {},
+    () => {},
+  );
+  return next;
+}
+
 async function runWindowsOcrTagged(
   pngPaths: string[],
   preserveLines = false,
 ): Promise<string[]> {
   if (process.platform !== "win32" || !pngPaths.length) return [];
+  try {
+    return await runWindowsOcrViaDaemon(pngPaths, preserveLines);
+  } catch {
+    // Fallback to one-shot PowerShell if daemon fails
+  }
   const pathList = pngPaths
     .map((p) => "'" + p.replace(/'/g, "''") + "'")
     .join(",");
@@ -544,14 +797,81 @@ if ($engine) {
   return buckets.map((b) => b.join(preserveLines ? "\n" : " ").trim());
 }
 
+const VALID_SCENE_KINDS = new Set<JarvisSceneKind>([
+  "product",
+  "hand_with_product",
+  "loose_grocery",
+  "person",
+  "receipt",
+  "shelf",
+  "object",
+  "blank",
+]);
+
 function draftFromAiJson(
   parsed: any,
   products: Product[],
   engine: string,
 ): ScannedProductDraft | undefined {
+  const rawScene = String(parsed?.sceneKind || "").trim().toLowerCase() as JarvisSceneKind;
+  const sceneSummaryRaw = String(parsed?.sceneSummary || "").trim();
+  const visualTags = Array.isArray(parsed?.visualTags)
+    ? parsed.visualTags.map((x: any) => String(x || "").trim()).filter(Boolean).slice(0, 5)
+    : [];
   const name = String(parsed?.name || "").trim();
-  if (!name) return undefined;
-  const rawText = String(parsed.rawText || name);
+
+  // Handle Jarvis non-grocery or scene-only frames cleanly (Person, Receipt, Shelf, Everyday Object)
+  if (!name) {
+    if (
+      sceneSummaryRaw ||
+      ["person", "receipt", "shelf", "object"].includes(rawScene)
+    ) {
+      const kind: JarvisSceneKind = VALID_SCENE_KINDS.has(rawScene)
+        ? rawScene
+        : "object";
+      const suggestedAction: ScannedProductDraft["suggestedAction"] =
+        kind === "receipt"
+          ? "scan_receipt"
+          : kind === "person" || kind === "object" || kind === "shelf"
+            ? "show_product"
+            : "none";
+      const defaultSummary =
+        kind === "person"
+          ? "Person in view — hold a grocery item in front of the camera to scan"
+          : kind === "receipt"
+            ? "Dealer bill or receipt detected — open Scan Dealer Receipt to add extra stock"
+            : kind === "shelf"
+              ? "Store shelf in view — focus closer on a single item"
+              : "Non-grocery object detected";
+      return {
+        name: "",
+        productType:
+          kind === "person"
+            ? "Person"
+            : kind === "receipt"
+              ? "Dealer Receipt"
+              : kind === "shelf"
+                ? "Shelf"
+                : "Object",
+        unit: "1 pack",
+        price: 0,
+        cat: 0,
+        aliases: "",
+        qty: 1,
+        rawText: String(parsed?.rawText || sceneSummaryRaw || ""),
+        engine,
+        confident: false,
+        sceneKind: kind,
+        sceneSummary: sceneSummaryRaw || defaultSummary,
+        visualTags: visualTags.length
+          ? visualTags
+          : [kind === "person" ? "Person" : kind === "receipt" ? "Receipt" : "Object"],
+        suggestedAction,
+      };
+    }
+    return undefined;
+  }
+  const rawText = String(parsed.rawText || sceneSummaryRaw || name);
   const catExact = cats.findIndex(
     (c) => c.toLowerCase() === String(parsed.category || "").toLowerCase(),
   );
@@ -579,8 +899,14 @@ function draftFromAiJson(
     inferProductType([name, rawText].join(" "), catIdx);
   const promoText =
     String(parsed.promoText || "").trim() || extractPromoText(rawText);
+  const sceneKind: JarvisSceneKind = VALID_SCENE_KINDS.has(rawScene)
+    ? rawScene
+    : validUnit === "kg"
+      ? "loose_grocery"
+      : "product";
+  const finalName = matched ? matched.name : name;
   return {
-    name: matched ? matched.name : name,
+    name: finalName,
     productType,
     unit: matched ? matched.unit : validUnit,
     price: price > 0 ? price : matched?.price || 0,
@@ -592,24 +918,46 @@ function draftFromAiJson(
     rawText,
     engine,
     confident: true,
+    sceneKind,
+    sceneSummary:
+      sceneSummaryRaw ||
+      (matched
+        ? `Catalog match: ${finalName} (${productType})`
+        : `${finalName} · ${productType}`),
+    visualTags: visualTags.length ? visualTags : [productType],
+    suggestedAction: matched ? "restock" : "add_product",
     ...(matched ? { matchedProductId: matched.id } : {}),
   };
 }
 
-function visionPrompt() {
-  return `Read this grocery product packet or label (even if rotated, tilted, upside down, or stylized brand art) and return JSON only:
-{"name": string (brand + product name e.g. "Micron Dishwash Bar", "Vim Dishwash Liquid", "Soft Touch Fabric Liquid", "Bajaj Almond Drops Hair Oil", "Aashirvaad whole wheat atta"), "productType": string (precise kind e.g. "Bath Soap", "Dishwash Bar", "Dishwash Liquid", "Fabric Liquid", "Hair Oil", "Cooking Oil", "Liquid Detergent", "Washing Powder", "Spices / Masala Pack", "Flour / Atta", "Dairy", "Snacks & Biscuits"), "unit": string (use "kg" only for loose items, else e.g. "75 g", "5 kg", "500 ml", "1 L", "1 pack"), "priceInr": number (0 if MRP is not visible), "category": one of ${JSON.stringify(cats)}, "barcode": string or "", "promoText": string (any printed promo like "Buy 1 Get 1", "Buy 2 at Rs 150", "Free small pack", else ""), "aliases": string, "rawText": string}.`;
+function visionPrompt(angleCount = 1) {
+  const multiNote =
+    angleCount > 1
+      ? `You are NeKi Vision Jarvis analyzing ${angleCount} angled photos of the SAME scene/product (e.g. front, rotated side with ml/g, back MRP/barcode). Combine details across all angles.`
+      : `You are NeKi Vision Jarvis, an intelligent real-time kirana vision camera that understands ANYTHING in frame (people, hands holding items, grocery packages, loose grains/dal, soap bars, dealer receipts, shelves, or non-grocery objects).`;
+  return `${multiNote}
+Classify what you see accurately:
+- If mainly a person/face with NO clear grocery product held up -> sceneKind: "person", name: "", sceneSummary: "Person in view — hold a grocery item to add stock", visualTags: ["Person", ...].
+- If a wholesale invoice / bill / price sheet -> sceneKind: "receipt", name: "", sceneSummary: "Receipt / Dealer bill detected — use Scan Dealer Receipt to add extra stock", visualTags: ["Receipt", "Bill"].
+- If non-grocery object (laptop, phone, mug, empty counter, wall) -> sceneKind: "object", name: "", sceneSummary: "Non-grocery: <what object>", visualTags: ["<object>"].
+- If holding a grocery product -> sceneKind: "hand_with_product"; if loose/unwrapped bulk (dal, soap bar, tea, produce) -> sceneKind: "loose_grocery"; else -> sceneKind: "product".
+Return JSON only:
+{"sceneKind": "product"|"hand_with_product"|"loose_grocery"|"person"|"receipt"|"shelf"|"object", "sceneSummary": string, "visualTags": string[], "name": string (empty "" when person/receipt/object, else exact brand+item e.g. "Parachute 100% Pure Coconut Oil", "Lux Bath Soap", "Toor Dal (Loose)"), "productType": string (e.g. "Bath Soap Bar", "Dishwash Bar", "Dishwash Liquid", "Fabric Liquid", "Hair Oil", "Cooking Oil", "Tea Powder", "Dal / Pulses", "Spices / Masala Pack", "Flour / Atta", "Person", "Receipt"), "unit": string (e.g. "75 g", "500 ml", "600 ml", "1 L", "5 kg", "kg"), "priceInr": number (0 if not visible), "category": one of ${JSON.stringify(cats)}, "barcode": string or "", "promoText": string or "", "aliases": string, "rawText": string}.`;
 }
 
+type VisionFrame = { mimeType: string; base64: string; buf: Buffer };
+
 async function runGeminiVision(
-  base64Image: string,
-  mimeType: string,
+  frames: VisionFrame[],
   products: Product[],
+  fast = false,
 ): Promise<ScannedProductDraft | undefined> {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return undefined;
+  if (!apiKey || !frames.length) return undefined;
+  const model =
+    (process.env.GEMINI_VISION_MODEL || "gemini-2.5-flash").trim();
   const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -617,17 +965,21 @@ async function runGeminiVision(
         contents: [
           {
             parts: [
-              { text: visionPrompt() },
-              { inlineData: { mimeType, data: base64Image } },
+              { text: visionPrompt(frames.length) },
+              ...frames.map((f) => ({
+                inlineData: { mimeType: f.mimeType, data: f.base64 },
+              })),
             ],
           },
         ],
         generationConfig: {
           responseMimeType: "application/json",
+          temperature: 0.1,
+          maxOutputTokens: fast ? 180 : 280,
           thinkingConfig: { thinkingBudget: 0 },
         },
       }),
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(fast ? 3800 : 8500),
     },
   );
   if (!res.ok) return undefined;
@@ -638,30 +990,41 @@ async function runGeminiVision(
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/```\s*$/, "")
     .trim();
-  return draftFromAiJson(JSON.parse(cleaned), products, "Gemini Vision AI");
+  return draftFromAiJson(JSON.parse(cleaned), products, `Gemini Vision AI (${model})`);
 }
 
-async function runOpenAiVision(
-  dataUrl: string,
+async function runOpenAiCompatVision(
+  opts: {
+    url: string;
+    apiKey?: string;
+    model: string;
+    engineLabel: string;
+    headers?: Record<string, string>;
+    jsonFormat?: boolean;
+  },
+  frames: VisionFrame[],
   products: Product[],
 ): Promise<ScannedProductDraft | undefined> {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) return undefined;
-  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+  if (!opts.apiKey || !frames.length) return undefined;
+  const res = await fetch(opts.url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: "Bearer " + apiKey,
+      Authorization: "Bearer " + opts.apiKey,
+      ...(opts.headers || {}),
     },
     body: JSON.stringify({
-      model: "gpt-4o-mini",
-      response_format: { type: "json_object" },
+      model: opts.model,
+      ...(opts.jsonFormat ? { response_format: { type: "json_object" } } : {}),
       messages: [
         {
           role: "user",
           content: [
-            { type: "text", text: visionPrompt() },
-            { type: "image_url", image_url: { url: dataUrl } },
+            { type: "text", text: visionPrompt(frames.length) },
+            ...frames.map((f) => ({
+              type: "image_url",
+              image_url: { url: `data:${f.mimeType};base64,${f.base64}` },
+            })),
           ],
         },
       ],
@@ -672,7 +1035,78 @@ async function runOpenAiVision(
   const data: any = await res.json();
   const text = data?.choices?.[0]?.message?.content;
   if (!text) return undefined;
-  return draftFromAiJson(JSON.parse(text), products, "OpenAI Vision AI");
+  const cleaned = String(text)
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/```\s*$/, "")
+    .trim();
+  const jsonStart = cleaned.indexOf("{");
+  const jsonEnd = cleaned.lastIndexOf("}");
+  const slice =
+    jsonStart >= 0 && jsonEnd > jsonStart
+      ? cleaned.slice(jsonStart, jsonEnd + 1)
+      : cleaned;
+  return draftFromAiJson(JSON.parse(slice), products, opts.engineLabel);
+}
+
+async function runOpenRouterVision(
+  frames: VisionFrame[],
+  products: Product[],
+) {
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  if (!apiKey) return undefined;
+  const model = (
+    process.env.OPENROUTER_VISION_MODEL ||
+    "nvidia/llama-3.1-nemotron-nano-vl-8b-v1"
+  ).trim();
+  return runOpenAiCompatVision(
+    {
+      url: "https://openrouter.ai/api/v1/chat/completions",
+      apiKey,
+      model,
+      engineLabel: `OpenRouter Vision (${model})`,
+      headers: { "X-Title": "NearbyKiranam" },
+    },
+    frames,
+    products,
+  );
+}
+
+async function runNvidiaVision(
+  frames: VisionFrame[],
+  products: Product[],
+) {
+  const apiKey = process.env.NVIDIA_API_KEY;
+  if (!apiKey) return undefined;
+  const model = (
+    process.env.NVIDIA_VISION_MODEL || "nvidia/neva-22b"
+  ).trim();
+  return runOpenAiCompatVision(
+    {
+      url: "https://integrate.api.nvidia.com/v1/chat/completions",
+      apiKey,
+      model,
+      engineLabel: `NVIDIA Vision (${model})`,
+    },
+    frames,
+    products,
+  );
+}
+
+async function runOpenAiVision(
+  frames: VisionFrame[],
+  products: Product[],
+): Promise<ScannedProductDraft | undefined> {
+  return runOpenAiCompatVision(
+    {
+      url: "https://api.openai.com/v1/chat/completions",
+      apiKey: process.env.OPENAI_API_KEY,
+      model: "gpt-4o-mini",
+      engineLabel: "OpenAI Vision AI",
+      jsonFormat: true,
+    },
+    frames,
+    products,
+  );
 }
 
 let cachedOllamaModel: { value?: string; until: number } | undefined;
@@ -729,7 +1163,7 @@ async function prepareCenterCrop(
 }
 
 async function runOllamaVision(
-  imageBuffer: Buffer,
+  imageBuffers: Buffer[],
   products: Product[],
 ): Promise<ScannedProductDraft | undefined> {
   const host = (process.env.OLLAMA_HOST || "http://127.0.0.1:11434").replace(
@@ -737,38 +1171,43 @@ async function runOllamaVision(
     "",
   );
   const model = await resolveOllamaVisionModel(host);
-  if (!model) return undefined;
-  const meta = await sharp(imageBuffer).rotate().metadata();
-  const w = meta.width || 0;
-  const h = meta.height || 0;
-  let visionPipe = sharp(imageBuffer).rotate();
-  if (w >= 480 && h >= 320 && w / Math.max(1, h) > 1.35) {
-    const cw = Math.round(w * 0.76);
-    const ch = Math.round(h * 0.86);
-    visionPipe = visionPipe.extract({
-      left: Math.round((w - cw) / 2),
-      top: Math.round((h - ch) / 2),
-      width: cw,
-      height: ch,
-    });
-  }
-  const compact = await visionPipe
-    .resize({ width: 448, height: 448, fit: "inside", withoutEnlargement: true })
-    .jpeg({ quality: 82 })
-    .toBuffer();
+  if (!model || !imageBuffers.length) return undefined;
+  const compactImages = await Promise.all(
+    imageBuffers.slice(0, 4).map(async (imageBuffer) => {
+      const meta = await sharp(imageBuffer).rotate().metadata();
+      const w = meta.width || 0;
+      const h = meta.height || 0;
+      let visionPipe = sharp(imageBuffer).rotate();
+      if (imageBuffers.length === 1 && w >= 480 && h >= 320 && w / Math.max(1, h) > 1.35) {
+        const cw = Math.round(w * 0.76);
+        const ch = Math.round(h * 0.86);
+        visionPipe = visionPipe.extract({
+          left: Math.round((w - cw) / 2),
+          top: Math.round((h - ch) / 2),
+          width: cw,
+          height: ch,
+        });
+      }
+      const compact = await visionPipe
+        .resize({ width: 448, height: 448, fit: "inside", withoutEnlargement: true })
+        .jpeg({ quality: 82 })
+        .toBuffer();
+      return compact.toString("base64");
+    }),
+  );
   const res = await fetch(host + "/api/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       model,
-      prompt: visionPrompt(),
-      images: [compact.toString("base64")],
+      prompt: visionPrompt(compactImages.length),
+      images: compactImages,
       format: "json",
-      options: { num_ctx: 2048, num_predict: 220 },
+      options: { num_ctx: 3072, num_predict: 260 },
       keep_alive: "30m",
       stream: false,
     }),
-    signal: AbortSignal.timeout(20000),
+    signal: AbortSignal.timeout(22000),
   });
   if (!res.ok) return undefined;
   const data: any = await res.json();
@@ -781,33 +1220,59 @@ async function runOllamaVision(
 }
 
 export async function scanProductInput(
-  input: { image?: string; text?: string; barcode?: string; fast?: boolean },
+  input: {
+    image?: string;
+    images?: string[];
+    text?: string;
+    barcode?: string;
+    fast?: boolean;
+  },
   products: Product[],
 ): Promise<ScannedProductDraft> {
-  if (input.image) {
-    const match = input.image.match(
-      /^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/,
-    );
-    if (!match) {
-      throw new Error("Unsupported image format");
-    }
-    const mimeType = match[1];
-    const base64 = match[2];
-    const buf = Buffer.from(base64, "base64");
+  if (
+    (typeof input.image === "string" && input.image.trim() && !input.image.startsWith("data:image/")) ||
+    (Array.isArray(input.images) && input.images.some((x) => typeof x === "string" && x.trim() && !x.startsWith("data:image/")))
+  ) {
+    throw new Error("Unsupported image format");
+  }
+  const rawImages = [
+    ...(Array.isArray(input.images) ? input.images : []),
+    ...(input.image ? [input.image] : []),
+  ]
+    .filter((x): x is string => typeof x === "string" && x.startsWith("data:image/"))
+    .slice(0, 6);
 
-    // 1. Decode any QR / barcode synchronously inside ~10ms first
+  if (rawImages.length > 0) {
+    const decoded = rawImages.map((imgUrl) => {
+      const m = imgUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+      if (!m) throw new Error("Unsupported image format");
+      return {
+        mimeType: m[1],
+        base64: m[2],
+        buf: Buffer.from(m[2], "base64"),
+      };
+    });
+    const primary = decoded[0];
+    const buf = primary.buf;
+
+    // 1. Decode QR / barcode across any captured side in ~10ms first
     let qrValue: string | undefined;
-    try {
-      const { data, info } = await sharp(buf)
-        .rotate()
-        .resize({ width: 960, withoutEnlargement: true })
-        .ensureAlpha()
-        .raw()
-        .toBuffer({ resolveWithObject: true });
-      const qr = jsQR(new Uint8ClampedArray(data), info.width, info.height);
-      if (qr?.data) qrValue = qr.data;
-    } catch {
-      // ignore QR decode error
+    for (const item of decoded) {
+      try {
+        const { data, info } = await sharp(item.buf)
+          .rotate()
+          .resize({ width: 960, withoutEnlargement: true })
+          .ensureAlpha()
+          .raw()
+          .toBuffer({ resolveWithObject: true });
+        const qr = jsQR(new Uint8ClampedArray(data), info.width, info.height);
+        if (qr?.data) {
+          qrValue = qr.data;
+          break;
+        }
+      } catch {
+        // ignore QR decode error
+      }
     }
 
     // Immediate match if QR or caller-supplied barcode is already in catalog
@@ -828,36 +1293,63 @@ export async function scanProductInput(
           rawText: immediateBarcode,
           engine: "Instant Barcode AI Match",
           confident: true,
+          sceneKind: "product",
+          sceneSummary: `Catalog barcode match: ${directHit.name}`,
+          visualTags: [
+            directHit.productType || inferProductType(directHit.name, directHit.cat),
+            "Barcode",
+          ],
+          suggestedAction: "restock",
           matchedProductId: directHit.id,
         };
       }
     }
 
-    // 2. Try fast Cloud Vision AI (768px/896px compact JPEG + thinkingBudget=0 -> ~0.6-1.3s)
-    let visionMime = mimeType;
-    let visionBase64 = base64;
-    if (buf.length > 120_000 || mimeType !== "image/jpeg") {
-      try {
-        const normalized = await sharp(buf)
-          .rotate()
-          .resize({ width: input.fast ? 768 : 960, withoutEnlargement: true })
-          .jpeg({ quality: 80 })
-          .toBuffer();
-        visionMime = "image/jpeg";
-        visionBase64 = normalized.toString("base64");
-      } catch {
-        // Keep original payload if sharp fails
-      }
-    }
-    for (const run of [
-      () => runGeminiVision(visionBase64, visionMime, products),
-      () => runOpenAiVision(`data:${visionMime};base64,${visionBase64}`, products),
-    ]) {
+    // 2. Normalize all angles to crisp compact JPEG frames for multimodal Vision AI
+    // Live fast ticks use ultra-light 512px (~20 KB) JPEG so latency stays well under 1s.
+    const visionFrames: VisionFrame[] = await Promise.all(
+      decoded.map(async (item) => {
+        if (
+          !input.fast &&
+          item.buf.length <= 120_000 &&
+          item.mimeType === "image/jpeg"
+        ) {
+          return item;
+        }
+        try {
+          const normalized = await sharp(item.buf)
+            .rotate()
+            .resize({ width: input.fast ? 512 : 960, withoutEnlargement: true })
+            .jpeg({ quality: input.fast ? 74 : 82 })
+            .toBuffer();
+          return {
+            mimeType: "image/jpeg",
+            base64: normalized.toString("base64"),
+            buf: normalized,
+          };
+        } catch {
+          return item;
+        }
+      }),
+    );
+
+    const visionTimeoutProviders = input.fast
+      ? [
+          () => runGeminiVision(visionFrames, products, true),
+          () => runOpenRouterVision(visionFrames, products),
+        ]
+      : [
+          () => runGeminiVision(visionFrames, products, false),
+          () => runOpenRouterVision(visionFrames, products),
+          () => runNvidiaVision(visionFrames, products),
+          () => runOpenAiVision(visionFrames, products),
+        ];
+    for (const run of visionTimeoutProviders) {
       try {
         const aiResult = await run();
         if (aiResult) return aiResult;
       } catch {
-        // Fall back to local OCR / local Ollama vision
+        // Fall back to next Vision AI provider or local OCR / Ollama vision
       }
     }
 
@@ -880,6 +1372,7 @@ export async function scanProductInput(
           join(tmpdir(), `neki-scan-${id}-p15.png`),
           join(tmpdir(), `neki-scan-${id}-neg.png`),
         ];
+    const extraRawFiles: string[] = [];
     let ocrText = "";
     let bestPassText = "";
     try {
@@ -891,36 +1384,47 @@ export async function scanProductInput(
         .toBuffer();
       const centerImg = await prepareCenterCrop(buf, input.fast ? 960 : 1200);
 
-      // Stage 0: fast upright + center OCR check
+      // Stage 0: fast upright + additional angle / center OCR check
       await Promise.all([
         sharp(baseImg).toFile(uprightFiles[0]),
         sharp(centerImg || baseImg).sharpen().toFile(uprightFiles[1]),
+        ...decoded.slice(1).map(async (extra, idx) => {
+          const p = join(tmpdir(), `neki-scan-${id}-ang${idx}.png`);
+          extraRawFiles.push(p);
+          await sharp(extra.buf)
+            .rotate()
+            .resize({ width: 960, withoutEnlargement: true })
+            .normalize()
+            .png()
+            .toFile(p);
+        }),
       ]);
-      const stage0Outputs = await runWindowsOcrTagged(uprightFiles);
+      const stage0Outputs = await runWindowsOcrTagged([
+        ...uprightFiles,
+        ...extraRawFiles,
+      ]);
       const stage0Scores = stage0Outputs.map((txt) => ({
         txt,
         score: scoreOcrText(txt),
       }));
       stage0Scores.sort((a, b) => b.score - a.score);
       const fastBest = stage0Scores[0];
-      const fastCombined = [
-        ...stage0Scores.filter((s) => s.score >= 4).map((s) => s.txt),
-        qrValue,
-        input.text,
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .trim();
+      const fastCombined = mergeOcrStrings([
+        ...stage0Scores.filter((s) => s.score >= 3).map((s) => s.txt),
+        qrValue || "",
+        input.text || "",
+      ]);
       const fastDraft = analyzePacketText(
         fastCombined || input.barcode || "",
         products,
         immediateBarcode,
-        "Fast OCR + Stock Agent",
+        extraRawFiles.length ? "Multi-Angle OCR + Stock Agent" : "Fast OCR + Stock Agent",
         fastBest?.score >= 4 ? fastBest.txt : undefined,
       );
       if (fastDraft.confident) {
         return fastDraft;
       }
+      stage0Outputs.splice(2);
 
       // Escalate to rotated & high-contrast passes only when upright wasn't confident
       await Promise.all([
@@ -1001,7 +1505,7 @@ export async function scanProductInput(
       ]);
     } finally {
       await Promise.all(
-        [...uprightFiles, ...extraFiles, ...stage2Files].map((f) =>
+        [...uprightFiles, ...extraRawFiles, ...extraFiles, ...stage2Files].map((f) =>
           unlink(f).catch(() => {}),
         ),
       );
@@ -1014,7 +1518,7 @@ export async function scanProductInput(
     const initialDraft = analyzePacketText(
       combined || input.barcode || "",
       products,
-      input.barcode || qrValue,
+      immediateBarcode,
       "Local Multi-Angle OCR + Stock Agent",
       bestPassText || undefined,
     );
@@ -1026,7 +1530,10 @@ export async function scanProductInput(
     // 4. Escalate to local Ollama Vision when not in fast live-poll mode
     if (!input.fast) {
       try {
-        const ollamaResult = await runOllamaVision(buf, products);
+        const ollamaResult = await runOllamaVision(
+          visionFrames.map((f) => f.buf),
+          products,
+        );
         if (ollamaResult) return ollamaResult;
       } catch {
         // Fall back if Ollama fails
@@ -1044,6 +1551,12 @@ export async function scanProductInput(
         qty: 1,
         rawText: combined,
         confident: false,
+        sceneKind: "blank",
+        sceneSummary: combined
+          ? "Low-clarity text — hold steady inside frame or tap Capture"
+          : "No label or product detected — present item clearly in frame",
+        visualTags: [combined ? "Low clarity" : "Ready"],
+        suggestedAction: "show_product",
         engine: combined
           ? "Low-clarity text — hold packet steady inside frame or tap Capture manually"
           : "No text detected — hold packet closer in good light",
@@ -1058,6 +1571,7 @@ export async function scanProductInput(
 
 export async function scanListPhoto(
   imageDataUrl: string,
+  mode: "list" | "dealer_bill" = "list",
 ): Promise<{ text: string; engine: string }> {
   const match = imageDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
   if (!match) throw new Error("Unsupported image format");
@@ -1074,8 +1588,14 @@ export async function scanListPhoto(
         .resize({ width: 1600, withoutEnlargement: true })
         .jpeg({ quality: 88 })
         .toBuffer();
+      const model =
+        (process.env.GEMINI_VISION_MODEL || "gemini-2.5-flash").trim();
+      const promptText =
+        mode === "dealer_bill"
+          ? "Read this wholesale dealer receipt / purchase invoice accurately. Return one line per product in plain text including: product name + net size (e.g. 500 ml, 600 ml, 100 g), quantity received (preserve cases/boxes and pieces per case like '1 case (12 pcs)' or '6 pcs'), dealer cost rate per unit (e.g. 'rate 165'), and printed MRP if shown (e.g. 'MRP 195'). Ignore GST subtotals, phone numbers, and store footer lines."
+          : "Extract ONLY real grocery, food, or household items and quantities from this handwritten or printed shopping list photo, one item per plain text line (no bullets, no markdown). Neglect prices, price-per-unit lines (e.g. 0.60 each, 3.82/lb), section headings (Important, Item, Price, Good Prices), store slogans, website URLs, watermarks, and copyright footers.";
       const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1084,7 +1604,7 @@ export async function scanListPhoto(
               {
                 parts: [
                   {
-                    text: "Extract ONLY real grocery, food, or household items and quantities from this handwritten or printed shopping list photo, one item per plain text line (no bullets, no markdown). Neglect prices, price-per-unit lines (e.g. 0.60 each, 3.82/lb), section headings (Important, Item, Price, Good Prices), store slogans, website URLs, watermarks, and copyright footers.",
+                    text: promptText,
                   },
                   {
                     inlineData: {

@@ -117,6 +117,56 @@ async function preprocessForTesseract(file: File): Promise<Blob | File> {
   }
 }
 
+export async function readDealerBillPhoto(
+  file: File,
+  onProgress: (update: OCRUpdate) => void,
+) {
+  onProgress({ status: "scanning", progress: 0.2 });
+  try {
+    const image = await fileToDataUrl(file);
+    if (image) {
+      const res = await fetch("/api/scan-list", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image, mode: "dealer_bill" }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const raw = String(data?.text || "").trim();
+        if (raw) {
+          onProgress({ status: "done", progress: 1 });
+          return raw;
+        }
+      }
+    }
+  } catch {
+    // Fall back to local Tesseract without stripping numbers/rates
+  }
+  const { createWorker, OEM } = await import("tesseract.js");
+  const prepared = await preprocessForTesseract(file);
+  const base = import.meta.env.BASE_URL + "ocr/";
+  const worker = await createWorker("eng", OEM.LSTM_ONLY, {
+    workerPath: base + "worker.min.js",
+    corePath: base + "core",
+    langPath: base + "lang",
+    gzip: true,
+    workerBlobURL: false,
+    logger: ({ status, progress }) => onProgress({ status, progress }),
+  });
+  try {
+    const result = await worker.recognize(prepared, { rotateAuto: true });
+    return result.data.text
+      .replace(/\r/g, "")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .join("\n");
+  } finally {
+    await worker.terminate();
+  }
+}
+
 export async function readShoppingListPhoto(
   file: File,
   onProgress: (update: OCRUpdate) => void,

@@ -2221,6 +2221,21 @@ video {
   gap: 8px;
   align-items: center;
 }
+
+.ai-cam-live-card {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 3;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.84);
+  color: #f8fafc;
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(16, 185, 129, 0.55);
+}
 .photo-picker .photo {
   width: 72px;
   height: 72px;
