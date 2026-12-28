@@ -428,17 +428,19 @@ export function analyzePacketText(
   );
   const promoText = extractPromoText(text);
   const matched = matchExistingProduct(name, barcode, products, unit);
-  const wordCount =
-    name && name !== "Scanned Item" ? name.split(/\s+/).length : 0;
-  const hasNoise = /[\uFFFD{}|~`^\\"'<>?!\u2018-\u201F]/.test(text);
+  const cleanNameOnly = name && name !== "Scanned Item" ? name : "";
+  const wordCount = cleanNameOnly ? cleanNameOnly.split(/\s+/).length : 0;
+  const nameHasNoise = /[{}|~`^\\"'<>?_=+*!\u2018-\u201F\uFFFD]/.test(
+    cleanNameOnly,
+  );
   const cleanScore = scoreOcrText(nameSourceText || text);
   const confident = Boolean(
     matched ||
       rule ||
       barcode ||
       (wordCount >= 1 &&
-        !hasNoise &&
-        cleanScore >= 6 &&
+        !nameHasNoise &&
+        cleanScore >= 3 &&
         (wordCount >= 2 || price > 0 || extractUnit(text) !== undefined)),
   );
 
@@ -835,10 +837,59 @@ function safeParseAiJson(raw: string): any {
     const start = cleaned.indexOf("{");
     const end = cleaned.lastIndexOf("}");
     if (start >= 0 && end > start) {
-      return JSON.parse(cleaned.slice(start, end + 1));
+      try {
+        return JSON.parse(cleaned.slice(start, end + 1));
+      } catch {
+        // continue to truncated field salvage below
+      }
+    }
+    // Salvage partial fields if output tokens truncated before closing brace
+    const strField = (k: string) => {
+      const m = cleaned.match(new RegExp(`"${k}"\\s*:\\s*"([^"\\\\]*(?:\\\\.[^"\\\\]*)*)"`));
+      return m ? m[1].replace(/\\"/g, '"').replace(/\\\\/g, "\\").trim() : "";
+    };
+    const numField = (k: string) => {
+      const m = cleaned.match(new RegExp(`"${k}"\\s*:\\s*(\\d+(?:\\.\\d+)?)`));
+      return m ? Number(m[1]) : 0;
+    };
+    const salvagedName = strField("name") || strField("productName") || strField("title");
+    const salvagedScene = strField("sceneKind");
+    const salvagedSummary = strField("sceneSummary");
+    if (salvagedName || salvagedScene || salvagedSummary) {
+      return {
+        sceneKind: salvagedScene || (salvagedName ? "product" : "object"),
+        sceneSummary: salvagedSummary || salvagedName,
+        name: salvagedName,
+        productType: strField("productType") || strField("type"),
+        unit: strField("unit") || strField("weight") || strField("size"),
+        priceInr: numField("priceInr") || numField("price") || numField("mrp"),
+        category: strField("category"),
+        barcode: strField("barcode"),
+        promoText: strField("promoText"),
+        aliases: strField("aliases"),
+        rawText: strField("rawText") || salvagedName,
+        visualTags: [],
+      };
     }
     throw new Error("Invalid AI JSON");
   }
+}
+
+function normalizeSceneKind(raw: string): VinsaSceneKind {
+  const s = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (VALID_SCENE_KINDS.has(s as VinsaSceneKind)) return s as VinsaSceneKind;
+  if (s.includes("person") || s.includes("face") || s.includes("human")) return "person";
+  if (s.includes("receipt") || s.includes("bill") || s.includes("invoice")) return "receipt";
+  if (s.includes("hand")) return "hand_with_product";
+  if (s.includes("loose") || s.includes("bulk") || s.includes("grain") || s.includes("dal")) {
+    return "loose_grocery";
+  }
+  if (s.includes("shelf")) return "shelf";
+  if (s.includes("non") || s.includes("object")) return "object";
+  if (s.includes("product") || s.includes("item") || s.includes("pack") || s.includes("bottle")) {
+    return "product";
+  }
+  return "product";
 }
 
 function draftFromAiJson(
@@ -846,12 +897,20 @@ function draftFromAiJson(
   products: Product[],
   engine: string,
 ): ScannedProductDraft | undefined {
-  const rawScene = String(parsed?.sceneKind || "").trim().toLowerCase() as VinsaSceneKind;
+  const rawSceneStr = String(parsed?.sceneKind || "").trim();
+  const rawScene = rawSceneStr ? normalizeSceneKind(rawSceneStr) : ("product" as VinsaSceneKind);
   const sceneSummaryRaw = String(parsed?.sceneSummary || "").trim();
   const visualTags = Array.isArray(parsed?.visualTags)
     ? parsed.visualTags.map((x: any) => String(x || "").trim()).filter(Boolean).slice(0, 5)
     : [];
-  const name = String(parsed?.name || "").trim();
+  const rawCandidateName = String(
+    parsed?.name || parsed?.productName || parsed?.title || "",
+  ).trim();
+  const name = /^(?:unknown|none|n\/a|scanned\s*item|grocery\s*product|product)$/i.test(
+    rawCandidateName,
+  )
+    ? ""
+    : rawCandidateName;
 
   // Handle Vinsa AI non-grocery or scene-only frames cleanly (Person, Receipt, Shelf, Everyday Object)
   if (!name) {
@@ -912,10 +971,10 @@ function draftFromAiJson(
     catExact >= 0
       ? catExact
       : inferCategory([name, String(parsed.category || ""), rawText].join(" "));
-  const priceNum = Number(parsed.priceInr || 0);
+  const priceNum = Number(parsed.priceInr || parsed.price || parsed.mrp || 0);
   const price =
     Number.isFinite(priceNum) && priceNum > 0 ? Math.round(priceNum * 100) : 0;
-  const rawUnit = String(parsed.unit || "").trim();
+  const rawUnit = String(parsed.unit || parsed.weight || parsed.size || "").trim();
   const validUnit = /\d|^(kg|1 pack)$/i.test(rawUnit)
     ? rawUnit
     : extractUnit(rawText) || "1 pack";
@@ -925,7 +984,7 @@ function draftFromAiJson(
       ? rawBarcode
       : undefined;
   const matched = matchExistingProduct(name, barcode, products, validUnit);
-  const rawType = String(parsed.productType || "").trim();
+  const rawType = String(parsed.productType || parsed.type || "").trim();
   const productType =
     matched?.productType ||
     rawType ||
@@ -1011,6 +1070,18 @@ type VisionFrame = { mimeType: string; base64: string; buf: Buffer };
 
 let lastCloudVisionNote = "";
 
+let cachedVisionClients: { key: string; ai: GoogleGenAI; aiBeta: GoogleGenAI } | undefined;
+function getGeminiVisionClients(apiKey: string) {
+  if (!cachedVisionClients || cachedVisionClients.key !== apiKey) {
+    cachedVisionClients = {
+      key: apiKey,
+      ai: new GoogleGenAI({ apiKey }),
+      aiBeta: new GoogleGenAI({ apiKey, httpOptions: { apiVersion: "v1beta" } }),
+    };
+  }
+  return cachedVisionClients;
+}
+
 async function runGeminiVision(
   frames: VisionFrame[],
   products: Product[],
@@ -1021,10 +1092,11 @@ async function runGeminiVision(
   const promptText = visionPrompt(frames.length, products);
   const configured = (process.env.GEMINI_VISION_MODEL || "").trim();
   const primaryModel = configured || "gemini-3.5-flash-lite";
+  const { ai, aiBeta } = getGeminiVisionClients(apiKey);
+  let skipPrimaryGenerate = false;
 
-  // 1. Official @google/genai Interactions API with Gemini 3.x minimal thinking latency
+  // 1. Interactions API with minimal thinking latency for fast & manual scans
   try {
-    const ai = new GoogleGenAI({ apiKey });
     const interaction = await Promise.race([
       ai.interactions.create({
         model: primaryModel,
@@ -1038,9 +1110,9 @@ async function runGeminiVision(
         ],
         store: false,
         generation_config: {
-          thinking_level: fast ? "minimal" : "low",
+          thinking_level: "minimal",
           temperature: 0.1,
-          max_output_tokens: fast ? 450 : 800,
+          max_output_tokens: fast ? 450 : 750,
         },
         response_format: {
           type: "text",
@@ -1049,7 +1121,7 @@ async function runGeminiVision(
         },
       }),
       new Promise<never>((_, rej) =>
-        setTimeout(() => rej(new Error("timeout")), fast ? 4200 : 8500),
+        setTimeout(() => rej(new Error("timeout")), fast ? 3800 : 6500),
       ),
     ]);
     if (interaction?.output_text) {
@@ -1061,50 +1133,56 @@ async function runGeminiVision(
       );
     }
   } catch (err: any) {
-    lastCloudVisionNote = String(err?.message || "Interactions fallback").slice(0, 48);
+    const msg = String(err?.message || "");
+    lastCloudVisionNote = (msg || "Interactions fallback").slice(0, 48);
+    if (/503|UNAVAILABLE|high demand|timeout/i.test(msg)) {
+      skipPrimaryGenerate = true;
+    }
   }
 
-  // 2. Fallback to REST generateContent (for keys scoped to 2.5-flash or preview models)
-  const fallbackModel = configured || "gemini-2.5-flash";
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(fallbackModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              { text: promptText },
-              ...frames.map((f) => ({
-                inlineData: { mimeType: f.mimeType, data: f.base64 },
-              })),
-            ],
+  // 2. Active Gemini 3.x v1beta generateContent fallbacks (no constrained schema compile delay; resilient to 503 spikes)
+  const fallbackModels = configured
+    ? [configured, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview", "gemini-3-flash-preview"]
+    : ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview", "gemini-3-flash-preview"];
+  const tried = new Set<string>(skipPrimaryGenerate ? [primaryModel] : []);
+  for (const fbModel of fallbackModels) {
+    if (tried.has(fbModel)) continue;
+    tried.add(fbModel);
+    try {
+      const res = await Promise.race([
+        aiBeta.models.generateContent({
+          model: fbModel,
+          contents: [
+            promptText,
+            ...frames.map((f) => ({
+              inlineData: { mimeType: f.mimeType, data: f.base64 },
+            })),
+          ],
+          config: {
+            responseMimeType: "application/json",
+            temperature: 0.1,
+            maxOutputTokens: fast ? 450 : 750,
+            thinkingConfig: { thinkingLevel: "minimal" as any },
           },
-        ],
-        generationConfig: {
-          responseMimeType: "application/json",
-          temperature: 0.1,
-          maxOutputTokens: fast ? 450 : 800,
-          thinkingConfig: { thinkingBudget: 0 },
-        },
-      }),
-      signal: AbortSignal.timeout(fast ? 4200 : 8500),
-    },
-  );
-  if (!res.ok) {
-    lastCloudVisionNote = `Gemini HTTP ${res.status}`;
-    return undefined;
+        }),
+        new Promise<never>((_, rej) =>
+          setTimeout(() => rej(new Error("timeout")), fast ? 4200 : 7500),
+        ),
+      ]);
+      const text = res?.text;
+      if (text) {
+        lastCloudVisionNote = "";
+        return draftFromAiJson(
+          safeParseAiJson(text),
+          products,
+          `Vinsa AI Vision (${fbModel})`,
+        );
+      }
+    } catch (err: any) {
+      lastCloudVisionNote = String(err?.message || fbModel).slice(0, 48);
+    }
   }
-  const data: any = await res.json();
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) return undefined;
-  lastCloudVisionNote = "";
-  return draftFromAiJson(
-    safeParseAiJson(text),
-    products,
-    `Vinsa AI Vision (${fallbackModel})`,
-  );
+  return undefined;
 }
 
 async function runOpenAiCompatVision(
@@ -1535,64 +1613,74 @@ export async function scanProductInput(
         extraRawFiles.length ? "Multi-Angle OCR + Stock Agent" : "Fast OCR + Stock Agent",
         fastBest?.score >= 4 ? fastBest.txt : undefined,
       );
-      if (fastDraft.confident) {
-        return fastDraft;
+      if (fastDraft.confident || input.fast) {
+        if (fastDraft.name || fastDraft.confident) return fastDraft;
       }
       stage0Outputs.splice(2);
 
-      // Escalate to rotated & high-contrast passes only when upright wasn't confident
-      await Promise.all([
-        ...extraAngles.map((angle, i) =>
-          sharp(baseImg).rotate(angle).toFile(extraFiles[i]),
-        ),
-        ...(centerImg
-          ? [
-              sharp(centerImg).greyscale().normalize().sharpen().toFile(extraFiles[3]),
-            ]
-          : []),
-      ]);
-      const batchExtraFiles = centerImg
-        ? extraFiles
-        : extraFiles.slice(0, extraAngles.length);
-      const extraOutputs = await runWindowsOcrTagged(batchExtraFiles);
-
-      const cardinalAngles = [0, 90, 180, 270];
-      const cardinalOutputs = [
-        stage0Outputs[0],
-        extraOutputs[0] || "",
-        extraOutputs[1] || "",
-        extraOutputs[2] || "",
-      ];
-      const centerOutputs = [
-        stage0Outputs[1],
-        ...extraOutputs.slice(extraAngles.length),
-      ].filter((t) => scoreOcrText(t) >= 4);
-
-      const scored = cardinalOutputs.map((txt, idx) => ({
-        angle: cardinalAngles[idx],
-        txt,
-        score: scoreOcrText(txt),
-      }));
-      scored.sort((a, b) => b.score - a.score);
-      const best = scored[0];
-
-      // Skip skewed Stage 2 entirely when no readable characters appeared at all across 0/90/180/270
-      const anyReadable = [...stage0Outputs, ...extraOutputs].some(
-        (t) => t.replace(/[^a-zA-Z0-9]/g, "").length >= 2,
-      );
+      // Escalate to rotated & high-contrast passes only when upright wasn't confident (manual capture)
+      let extraOutputs: string[] = [];
+      let scored: { angle: number; txt: string; score: number }[] = [];
+      let centerOutputs: string[] = [];
+      let best: { angle: number; txt: string; score: number } = {
+        angle: 0,
+        txt: stage0Outputs[0] || "",
+        score: scoreOcrText(stage0Outputs[0] || ""),
+      };
       let validStage2: string[] = [];
-      if (!input.fast && anyReadable) {
-        const focusBase = centerImg || baseImg;
-        const upright = best.angle
-          ? await sharp(focusBase).rotate(best.angle).png().toBuffer()
-          : focusBase;
+      const cardinalAngles = [0, 90, 180, 270];
+      if (!input.fast) {
         await Promise.all([
-          sharp(upright).rotate(-15, { background: "#ffffff" }).toFile(stage2Files[0]),
-          sharp(upright).rotate(15, { background: "#ffffff" }).toFile(stage2Files[1]),
-          sharp(upright).greyscale().negate().normalize().toFile(stage2Files[2]),
+          ...extraAngles.map((angle, i) =>
+            sharp(baseImg).rotate(angle).toFile(extraFiles[i]),
+          ),
+          ...(centerImg
+            ? [
+                sharp(centerImg).greyscale().normalize().sharpen().toFile(extraFiles[3]),
+              ]
+            : []),
         ]);
-        const stage2Outputs = await runWindowsOcrTagged(stage2Files);
-        validStage2 = stage2Outputs.filter((t) => scoreOcrText(t) >= 4);
+        const batchExtraFiles = centerImg
+          ? extraFiles
+          : extraFiles.slice(0, extraAngles.length);
+        extraOutputs = await runWindowsOcrTagged(batchExtraFiles);
+
+        const cardinalOutputs = [
+          stage0Outputs[0],
+          extraOutputs[0] || "",
+          extraOutputs[1] || "",
+          extraOutputs[2] || "",
+        ];
+        centerOutputs = [
+          stage0Outputs[1],
+          ...extraOutputs.slice(extraAngles.length),
+        ].filter((t) => scoreOcrText(t) >= 4);
+
+        scored = cardinalOutputs.map((txt, idx) => ({
+          angle: cardinalAngles[idx],
+          txt,
+          score: scoreOcrText(txt),
+        }));
+        scored.sort((a, b) => b.score - a.score);
+        best = scored[0];
+
+        // Skip skewed Stage 2 entirely when no readable characters appeared at all across 0/90/180/270
+        const anyReadable = [...stage0Outputs, ...extraOutputs].some(
+          (t) => t.replace(/[^a-zA-Z0-9]/g, "").length >= 2,
+        );
+        if (anyReadable) {
+          const focusBase = centerImg || baseImg;
+          const upright = best.angle
+            ? await sharp(focusBase).rotate(best.angle).png().toBuffer()
+            : focusBase;
+          await Promise.all([
+            sharp(upright).rotate(-15, { background: "#ffffff" }).toFile(stage2Files[0]),
+            sharp(upright).rotate(15, { background: "#ffffff" }).toFile(stage2Files[1]),
+            sharp(upright).greyscale().negate().normalize().toFile(stage2Files[2]),
+          ]);
+          const stage2Outputs = await runWindowsOcrTagged(stage2Files);
+          validStage2 = stage2Outputs.filter((t) => scoreOcrText(t) >= 4);
+        }
       }
       const candidatePasses = [
         ...(best.score >= 4 ? [best.txt] : []),
@@ -1695,8 +1783,8 @@ export async function scanListPhoto(
   const base64 = match[2];
   const buf = Buffer.from(base64, "base64");
 
-  // 1. Cloud Vision AI if configured in .env
-  const geminiKey = process.env.GEMINI_API_KEY;
+  // 1. Cloud Vision AI if configured in .env (active Gemini 3.x models)
+  const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
   if (geminiKey) {
     try {
       const normalizedJpeg = await sharp(buf)
@@ -1704,51 +1792,47 @@ export async function scanListPhoto(
         .resize({ width: 1600, withoutEnlargement: true })
         .jpeg({ quality: 88 })
         .toBuffer();
-      const model =
-        (process.env.GEMINI_VISION_MODEL || "gemini-2.5-flash").trim();
+      const configuredListModel = (process.env.GEMINI_VISION_MODEL || "").trim();
+      const listModels = configuredListModel
+        ? [configuredListModel, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview"]
+        : ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview"];
       const promptText =
         mode === "dealer_bill"
           ? "Read this wholesale dealer receipt / purchase invoice accurately. Return one line per product in plain text including: product name + net size (e.g. 500 ml, 600 ml, 100 g), quantity received (preserve cases/boxes and pieces per case like '1 case (12 pcs)' or '6 pcs'), dealer cost rate per unit (e.g. 'rate 165'), and printed MRP if shown (e.g. 'MRP 195'). Ignore GST subtotals, phone numbers, and store footer lines."
           : "Extract ONLY real grocery, food, or household items and quantities from this handwritten or printed shopping list photo, one item per plain text line (no bullets, no markdown). Neglect prices, price-per-unit lines (e.g. 0.60 each, 3.82/lb), section headings (Important, Item, Price, Good Prices), store slogans, website URLs, watermarks, and copyright footers.";
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  {
-                    text: promptText,
+      const { aiBeta } = getGeminiVisionClients(geminiKey);
+      for (const listModel of [...new Set(listModels)]) {
+        try {
+          const res = await Promise.race([
+            aiBeta.models.generateContent({
+              model: listModel,
+              contents: [
+                promptText,
+                {
+                  inlineData: {
+                    mimeType: "image/jpeg",
+                    data: normalizedJpeg.toString("base64"),
                   },
-                  {
-                    inlineData: {
-                      mimeType: "image/jpeg",
-                      data: normalizedJpeg.toString("base64"),
-                    },
-                  },
-                ],
+                },
+              ],
+              config: {
+                thinkingConfig: { thinkingLevel: "minimal" as any },
               },
-            ],
-            generationConfig: {
-              thinkingConfig: { thinkingBudget: 0 },
-            },
-          }),
-          signal: AbortSignal.timeout(10000),
-        },
-      );
-      if (res.ok) {
-        const data: any = await res.json();
-        const rawTxt = String(
-          data?.candidates?.[0]?.content?.parts?.[0]?.text || "",
-        )
-          .replace(/```[\s\S]*?```/g, (m) => m.replace(/```[a-z]*\n?/gi, ""))
-          .split(/\r?\n/)
-          .map((l) => l.replace(/^\s*(?:[-*•]+|\d+[.)])\s*/, "").trim())
-          .filter(Boolean)
-          .join("\n");
-        if (rawTxt) return { text: rawTxt, engine: "Gemini Vision" };
+            }),
+            new Promise<never>((_, rej) =>
+              setTimeout(() => rej(new Error("timeout")), 10000),
+            ),
+          ]);
+          const rawTxt = String(res?.text || "")
+            .replace(/```[\s\S]*?```/g, (m) => m.replace(/```[a-z]*\n?/gi, ""))
+            .split(/\r?\n/)
+            .map((l) => l.replace(/^\s*(?:[-*•]+|\d+[.)])\s*/, "").trim())
+            .filter(Boolean)
+            .join("\n");
+          if (rawTxt) return { text: rawTxt, engine: `Gemini Vision (${listModel})` };
+        } catch {
+          // try next active Gemini model
+        }
       }
     } catch {
       // fall through to local OCR

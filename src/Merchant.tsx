@@ -783,6 +783,9 @@ function ScanStockModal({
   const [itemsPerPack, setItemsPerPack] = useState("");
   const [casesToAdd, setCasesToAdd] = useState("");
 
+  const prefsRef = useRef({ autoAiScan, autoLock, voiceSpeak });
+  prefsRef.current = { autoAiScan, autoLock, voiceSpeak };
+
   useEffect(() => {
     if (!cameraOn) {
       setAutoNote("");
@@ -797,6 +800,8 @@ function ScanStockModal({
     let stream: MediaStream | undefined;
     let timer: number | undefined;
     let lastScannedSample: Uint8ClampedArray | undefined;
+    let lastAttemptAt = 0;
+    let lastHadProduct = false;
     const canvas = document.createElement("canvas");
     const sampleCanvas = document.createElement("canvas");
     sampleCanvas.width = 24;
@@ -810,7 +815,7 @@ function ScanStockModal({
     const faceDetector = FaceDet ? new FaceDet({ fastMode: true, maxDetectedFaces: 3 }) : undefined;
 
     function speakVinsa(phrase: string) {
-      if (!voiceSpeak || !phrase.trim() || !window.speechSynthesis) return;
+      if (!prefsRef.current.voiceSpeak || !phrase.trim() || !window.speechSynthesis) return;
       const now = Date.now();
       if (
         lastSpokenRef.current.text === phrase &&
@@ -894,7 +899,7 @@ function ScanStockModal({
         }
       }
 
-      if (!force && (sweepActive || !autoAiScan) && !detectedBarcode) return;
+      if (!force && (sweepActive || !prefsRef.current.autoAiScan) && !detectedBarcode) return;
       let faceCount = 0;
       if (faceDetector) {
         try {
@@ -905,14 +910,15 @@ function ScanStockModal({
         }
       }
       const { sample, diff } = frameDelta(video);
-      if (!force && !detectedBarcode && diff < 2.2) {
+      const steadyRetryDue = !lastHadProduct && Date.now() - lastAttemptAt >= 2000;
+      if (!force && !detectedBarcode && diff < 2.2 && !steadyRetryDue) {
         return;
       }
-      if (sample) lastScannedSample = sample;
 
       // Compact 512px JPEG (~20 KB) for near-instant real-time Vision AI inference
-      const liveFrame = encodeVideoFrame(video, canvas, 512, 0.74);
+      const liveFrame = encodeVideoFrame(video, canvas, 512, 0.78);
       setAutoNote("Vinsa AI is analyzing…");
+      lastAttemptAt = Date.now();
       const ok = await runScan(
         {
           image: liveFrame,
@@ -923,7 +929,13 @@ function ScanStockModal({
         faceCount,
         speakVinsa,
       );
-      if (ok && !cancelled && autoLock) {
+      lastHadProduct = ok;
+      if (sample && ok) {
+        lastScannedSample = sample;
+      } else if (sample && !ok) {
+        lastScannedSample = sample;
+      }
+      if (ok && !cancelled && prefsRef.current.autoLock) {
         setPreview(encodeVideoFrame(video, canvas, 960, 0.86));
         setCameraOn(false);
       }
@@ -962,7 +974,7 @@ function ScanStockModal({
           await videoRef.current.play().catch(() => {});
         }
         setAutoNote(
-          autoAiScan
+          prefsRef.current.autoAiScan
             ? "Real-Time AI Camera active"
             : "Camera ready — tap video or Capture",
         );
@@ -991,7 +1003,7 @@ function ScanStockModal({
         // ignore
       }
     };
-  }, [cameraOn, selectedDeviceId, autoAiScan, autoLock, voiceSpeak]);
+  }, [cameraOn, selectedDeviceId]);
 
   async function runScan(
     payload: {
@@ -1012,7 +1024,10 @@ function ScanStockModal({
     if (!autoMode) setScanning(true);
     const ac = new AbortController();
     if (autoMode) liveAbortRef.current = ac;
-    const timeoutId = autoMode ? window.setTimeout(() => ac.abort(), 4500) : undefined;
+    const timeoutId = window.setTimeout(
+      () => ac.abort(),
+      autoMode ? 8500 : 14000,
+    );
     try {
       const mergedPayload =
         appendBack && rawText
@@ -1037,7 +1052,9 @@ function ScanStockModal({
         return false;
       }
       const detected = Boolean(
-        d.confident && d.name && d.name !== "Scanned Item",
+        d.name &&
+          d.name !== "Scanned Item" &&
+          (d.confident || String(d.name).trim().length >= 3),
       );
       if (autoMode && !detected) {
         const vinsaKind =
@@ -1090,6 +1107,13 @@ function ScanStockModal({
         setAutoNote("Detected! Tap Use & Lock or aim at another item");
         onSpeak?.(
           `Detected ${d.name}, ${d.productType || ""}, ${d.unit || ""}${d.price ? `, ${Math.round(d.price / 100)} rupees` : ""}`,
+        );
+      }
+      if (!autoMode && !detected) {
+        notice(
+          d.sceneSummary ||
+            "Low clarity frame — check/type Product name below or retake photo closer",
+          true,
         );
       }
       setAppendBack(false);
@@ -1169,7 +1193,7 @@ function ScanStockModal({
       return;
     }
     const canvas = document.createElement("canvas");
-    const dataUrl = encodeVideoFrame(video, canvas, 768, 0.84);
+    const dataUrl = encodeVideoFrame(video, canvas, 896, 0.86);
     let detectedBarcode = "";
     try {
       const Detector = (window as any).BarcodeDetector;

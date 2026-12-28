@@ -191,6 +191,15 @@ test("All camera & scanner routes: headers, RBAC guards, multi-angle 360, QR, pr
     assert.equal(blankRes.json.confident, false);
     assert.equal(blankRes.json.name, "");
 
+    // 3b. Noisy packet glare / partial punctuation does not discard clean product name + weight/price
+    const noisyTextRes = await owner.call("/api/scan-product", {
+      text: "| ~ Sunflower Oil 1 L Rs.175 ' `",
+    });
+    assert.equal(noisyTextRes.json.confident, true);
+    assert.match(noisyTextRes.json.name, /Sunflower Oil/i);
+    assert.equal(noisyTextRes.json.unit, "1 L");
+    assert.equal(noisyTextRes.json.price, 17500);
+
     // 4. Synchronous QR code decode inside camera image matches catalog barcode cleanly
     const barcodeTarget = "8901234500999";
     await owner.call("/api/action", {
