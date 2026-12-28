@@ -4,13 +4,14 @@ import { unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { GoogleGenAI } from "@google/genai";
 import jsQR from "jsqr";
 import sharp from "sharp";
 import { cats, Product } from "../src/model";
 
 const execFileAsync = promisify(execFile);
 
-export type JarvisSceneKind =
+export type WinsorSceneKind =
   | "product"
   | "hand_with_product"
   | "loose_grocery"
@@ -34,7 +35,7 @@ export type ScannedProductDraft = {
   engine: string;
   matchedProductId?: number;
   confident?: boolean;
-  sceneKind?: JarvisSceneKind;
+  sceneKind?: WinsorSceneKind;
   sceneSummary?: string;
   visualTags?: string[];
   suggestedAction?:
@@ -315,10 +316,15 @@ function cleanProductName(rawText: string, rule?: BrandRule): string {
   return words.length ? titleCase(words.join(" ")) : "Scanned Item";
 }
 
+function normalizeUnitNum(u?: string): string {
+  return String(u || "").toLowerCase().replace(/\s+/g, "").replace(/gms?$/, "g");
+}
+
 function matchExistingProduct(
   name: string,
   barcode: string | undefined,
   products: Product[],
+  unitHint?: string,
 ): Product | undefined {
   if (barcode) {
     const byCode = products.find((p) => p.barcode === barcode);
@@ -330,11 +336,21 @@ function matchExistingProduct(
   const tokens = lowerName.split(/\s+/).filter((t) => t.length >= 3);
   if (!tokens.length) return undefined;
   const primary = tokens[0];
+  const wantLiquid = /\b(liquid|gel|oil|milk|juice)\b/i.test(lowerName);
+  const wantBar = /\b(bar|soap)\b/i.test(lowerName) && !wantLiquid;
+  const normHint = normalizeUnitNum(unitHint);
   let best: { product: Product; score: number } | undefined;
   for (const p of products) {
-    const hay = (p.name + " " + p.aliases).toLowerCase();
+    const hay = (p.name + " " + p.aliases + " " + (p.productType || "")).toLowerCase();
     if (!hay.includes(primary)) continue;
-    const score = tokens.filter((t) => hay.includes(t)).length;
+    // Prevent matching e.g. "Vim Dishwash Liquid 500 ml" against "Vim soap 75 g"
+    const pIsLiquid = /\b(liquid|gel|oil|ml|l)\b/i.test(hay + " " + p.unit);
+    if (wantLiquid && !pIsLiquid && /\bbar\b/i.test(hay)) continue;
+    if (wantBar && /\b(liquid|gel)\b/i.test(hay)) continue;
+    let score = tokens.filter((t) => hay.includes(t)).length;
+    if (normHint && normalizeUnitNum(p.unit) === normHint) {
+      score += 2;
+    }
     if ((score >= 2 || tokens.length === 1) && (!best || score > best.score)) {
       best = { product: p, score };
     }
@@ -411,7 +427,7 @@ export function analyzePacketText(
     cat,
   );
   const promoText = extractPromoText(text);
-  const matched = matchExistingProduct(name, barcode, products);
+  const matched = matchExistingProduct(name, barcode, products, unit);
   const wordCount =
     name && name !== "Scanned Item" ? name.split(/\s+/).length : 0;
   const hasNoise = /[\uFFFD{}|~`^\\"'<>?!\u2018-\u201F]/.test(text);
@@ -435,7 +451,7 @@ export function analyzePacketText(
     : name === "Scanned Item"
       ? ""
       : name;
-  const sceneKind: JarvisSceneKind = looksLikeInvoice
+  const sceneKind: WinsorSceneKind = looksLikeInvoice
     ? "receipt"
     : confident && resolvedName
       ? "product"
@@ -797,7 +813,7 @@ if ($engine) {
   return buckets.map((b) => b.join(preserveLines ? "\n" : " ").trim());
 }
 
-const VALID_SCENE_KINDS = new Set<JarvisSceneKind>([
+const VALID_SCENE_KINDS = new Set<WinsorSceneKind>([
   "product",
   "hand_with_product",
   "loose_grocery",
@@ -808,25 +824,42 @@ const VALID_SCENE_KINDS = new Set<JarvisSceneKind>([
   "blank",
 ]);
 
+function safeParseAiJson(raw: string): any {
+  const cleaned = String(raw || "")
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/```\s*$/, "")
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+    throw new Error("Invalid AI JSON");
+  }
+}
+
 function draftFromAiJson(
   parsed: any,
   products: Product[],
   engine: string,
 ): ScannedProductDraft | undefined {
-  const rawScene = String(parsed?.sceneKind || "").trim().toLowerCase() as JarvisSceneKind;
+  const rawScene = String(parsed?.sceneKind || "").trim().toLowerCase() as WinsorSceneKind;
   const sceneSummaryRaw = String(parsed?.sceneSummary || "").trim();
   const visualTags = Array.isArray(parsed?.visualTags)
     ? parsed.visualTags.map((x: any) => String(x || "").trim()).filter(Boolean).slice(0, 5)
     : [];
   const name = String(parsed?.name || "").trim();
 
-  // Handle Jarvis non-grocery or scene-only frames cleanly (Person, Receipt, Shelf, Everyday Object)
+  // Handle Winsor AI non-grocery or scene-only frames cleanly (Person, Receipt, Shelf, Everyday Object)
   if (!name) {
     if (
       sceneSummaryRaw ||
       ["person", "receipt", "shelf", "object"].includes(rawScene)
     ) {
-      const kind: JarvisSceneKind = VALID_SCENE_KINDS.has(rawScene)
+      const kind: WinsorSceneKind = VALID_SCENE_KINDS.has(rawScene)
         ? rawScene
         : "object";
       const suggestedAction: ScannedProductDraft["suggestedAction"] =
@@ -891,7 +924,7 @@ function draftFromAiJson(
     rawBarcode && /^(?=.*\d)[A-Z0-9-]{6,20}$/i.test(rawBarcode)
       ? rawBarcode
       : undefined;
-  const matched = matchExistingProduct(name, barcode, products);
+  const matched = matchExistingProduct(name, barcode, products, validUnit);
   const rawType = String(parsed.productType || "").trim();
   const productType =
     matched?.productType ||
@@ -899,7 +932,7 @@ function draftFromAiJson(
     inferProductType([name, rawText].join(" "), catIdx);
   const promoText =
     String(parsed.promoText || "").trim() || extractPromoText(rawText);
-  const sceneKind: JarvisSceneKind = VALID_SCENE_KINDS.has(rawScene)
+  const sceneKind: WinsorSceneKind = VALID_SCENE_KINDS.has(rawScene)
     ? rawScene
     : validUnit === "kg"
       ? "loose_grocery"
@@ -930,34 +963,111 @@ function draftFromAiJson(
   };
 }
 
-function visionPrompt(angleCount = 1) {
+function visionPrompt(angleCount = 1, products: Product[] = []) {
   const multiNote =
     angleCount > 1
-      ? `You are NeKi Vision Jarvis analyzing ${angleCount} angled photos of the SAME scene/product (e.g. front, rotated side with ml/g, back MRP/barcode). Combine details across all angles.`
-      : `You are NeKi Vision Jarvis, an intelligent real-time kirana vision camera that understands ANYTHING in frame (people, hands holding items, grocery packages, loose grains/dal, soap bars, dealer receipts, shelves, or non-grocery objects).`;
-  return `${multiNote}
-Classify what you see accurately:
-- If mainly a person/face with NO clear grocery product held up -> sceneKind: "person", name: "", sceneSummary: "Person in view — hold a grocery item to add stock", visualTags: ["Person", ...].
-- If a wholesale invoice / bill / price sheet -> sceneKind: "receipt", name: "", sceneSummary: "Receipt / Dealer bill detected — use Scan Dealer Receipt to add extra stock", visualTags: ["Receipt", "Bill"].
-- If non-grocery object (laptop, phone, mug, empty counter, wall) -> sceneKind: "object", name: "", sceneSummary: "Non-grocery: <what object>", visualTags: ["<object>"].
-- If holding a grocery product -> sceneKind: "hand_with_product"; if loose/unwrapped bulk (dal, soap bar, tea, produce) -> sceneKind: "loose_grocery"; else -> sceneKind: "product".
-Return JSON only:
-{"sceneKind": "product"|"hand_with_product"|"loose_grocery"|"person"|"receipt"|"shelf"|"object", "sceneSummary": string, "visualTags": string[], "name": string (empty "" when person/receipt/object, else exact brand+item e.g. "Parachute 100% Pure Coconut Oil", "Lux Bath Soap", "Toor Dal (Loose)"), "productType": string (e.g. "Bath Soap Bar", "Dishwash Bar", "Dishwash Liquid", "Fabric Liquid", "Hair Oil", "Cooking Oil", "Tea Powder", "Dal / Pulses", "Spices / Masala Pack", "Flour / Atta", "Person", "Receipt"), "unit": string (e.g. "75 g", "500 ml", "600 ml", "1 L", "5 kg", "kg"), "priceInr": number (0 if not visible), "category": one of ${JSON.stringify(cats)}, "barcode": string or "", "promoText": string or "", "aliases": string, "rawText": string}.`;
+      ? `You are Winsor AI analyzing ${angleCount} angled photos of the SAME scene/product (front, rotated side with ml/g, back MRP/barcode). Combine details across all angles.`
+      : `You are Winsor AI, an intelligent fast kirana vision camera that identifies people, hands holding items, grocery packs, loose grains/dal, soap bars, receipts, or non-grocery objects.`;
+  const catalogHint = products.length
+    ? `\nStore SKUs (prefer exact match if same brand & size): ${products
+        .filter((p) => p.active)
+        .slice(0, 28)
+        .map((p) => `${p.name} (${p.unit})`)
+        .join(", ")}.`
+    : "";
+  return `${multiNote}${catalogHint}
+Classify accurately:
+- Person/face without a clear product -> sceneKind:"person", name:"", sceneSummary:"Person in view — hold a grocery item to add stock", visualTags:["Person"].
+- Wholesale bill/invoice -> sceneKind:"receipt", name:"", sceneSummary:"Receipt / Dealer bill detected", visualTags:["Receipt","Bill"].
+- Non-grocery (phone/laptop/wall/counter) -> sceneKind:"object", name:"", sceneSummary:"Non-grocery: <object>", visualTags:["<object>"].
+- Holding item -> "hand_with_product"; unwrapped/bulk dal/soap/produce -> "loose_grocery"; packaged -> "product".
+Return compact JSON only (keep rawText under 60 chars):
+{"sceneKind":"product"|"hand_with_product"|"loose_grocery"|"person"|"receipt"|"shelf"|"object","sceneSummary":string,"visualTags":string[],"name":string,"productType":string,"unit":string,"priceInr":number,"category":one of ${JSON.stringify(cats)},"barcode":string,"promoText":string,"aliases":string,"rawText":string}`;
 }
 
+const WINSOR_VISION_SCHEMA = {
+  type: "object",
+  properties: {
+    sceneKind: {
+      type: "string",
+      enum: ["product", "hand_with_product", "loose_grocery", "person", "receipt", "shelf", "object"],
+    },
+    sceneSummary: { type: "string" },
+    visualTags: { type: "array", items: { type: "string" } },
+    name: { type: "string" },
+    productType: { type: "string" },
+    unit: { type: "string" },
+    priceInr: { type: "number" },
+    category: { type: "string" },
+    barcode: { type: "string" },
+    promoText: { type: "string" },
+    aliases: { type: "string" },
+    rawText: { type: "string" },
+  },
+  required: ["sceneKind", "sceneSummary", "visualTags", "name", "productType", "unit", "priceInr", "category"],
+};
+
 type VisionFrame = { mimeType: string; base64: string; buf: Buffer };
+
+let lastCloudVisionNote = "";
 
 async function runGeminiVision(
   frames: VisionFrame[],
   products: Product[],
   fast = false,
 ): Promise<ScannedProductDraft | undefined> {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
   if (!apiKey || !frames.length) return undefined;
-  const model =
-    (process.env.GEMINI_VISION_MODEL || "gemini-2.5-flash").trim();
+  const promptText = visionPrompt(frames.length, products);
+  const configured = (process.env.GEMINI_VISION_MODEL || "").trim();
+  const primaryModel = configured || "gemini-3.5-flash-lite";
+
+  // 1. Official @google/genai Interactions API with Gemini 3.x minimal thinking latency
+  try {
+    const ai = new GoogleGenAI({ apiKey });
+    const interaction = await Promise.race([
+      ai.interactions.create({
+        model: primaryModel,
+        input: [
+          { type: "text", text: promptText },
+          ...frames.map((f) => ({
+            type: "image" as const,
+            data: f.base64,
+            mime_type: f.mimeType,
+          })),
+        ],
+        store: false,
+        generation_config: {
+          thinking_level: fast ? "minimal" : "low",
+          temperature: 0.1,
+          max_output_tokens: fast ? 450 : 800,
+        },
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: WINSOR_VISION_SCHEMA,
+        },
+      }),
+      new Promise<never>((_, rej) =>
+        setTimeout(() => rej(new Error("timeout")), fast ? 4200 : 8500),
+      ),
+    ]);
+    if (interaction?.output_text) {
+      lastCloudVisionNote = "";
+      return draftFromAiJson(
+        safeParseAiJson(interaction.output_text),
+        products,
+        `Winsor AI Vision (${primaryModel})`,
+      );
+    }
+  } catch (err: any) {
+    lastCloudVisionNote = String(err?.message || "Interactions fallback").slice(0, 48);
+  }
+
+  // 2. Fallback to REST generateContent (for keys scoped to 2.5-flash or preview models)
+  const fallbackModel = configured || "gemini-2.5-flash";
   const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(fallbackModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -965,7 +1075,7 @@ async function runGeminiVision(
         contents: [
           {
             parts: [
-              { text: visionPrompt(frames.length) },
+              { text: promptText },
               ...frames.map((f) => ({
                 inlineData: { mimeType: f.mimeType, data: f.base64 },
               })),
@@ -975,22 +1085,26 @@ async function runGeminiVision(
         generationConfig: {
           responseMimeType: "application/json",
           temperature: 0.1,
-          maxOutputTokens: fast ? 180 : 280,
+          maxOutputTokens: fast ? 450 : 800,
           thinkingConfig: { thinkingBudget: 0 },
         },
       }),
-      signal: AbortSignal.timeout(fast ? 3800 : 8500),
+      signal: AbortSignal.timeout(fast ? 4200 : 8500),
     },
   );
-  if (!res.ok) return undefined;
+  if (!res.ok) {
+    lastCloudVisionNote = `Gemini HTTP ${res.status}`;
+    return undefined;
+  }
   const data: any = await res.json();
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
   if (!text) return undefined;
-  const cleaned = String(text)
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/```\s*$/, "")
-    .trim();
-  return draftFromAiJson(JSON.parse(cleaned), products, `Gemini Vision AI (${model})`);
+  lastCloudVisionNote = "";
+  return draftFromAiJson(
+    safeParseAiJson(text),
+    products,
+    `Winsor AI Vision (${fallbackModel})`,
+  );
 }
 
 async function runOpenAiCompatVision(
@@ -1020,7 +1134,7 @@ async function runOpenAiCompatVision(
         {
           role: "user",
           content: [
-            { type: "text", text: visionPrompt(frames.length) },
+            { type: "text", text: visionPrompt(frames.length, products) },
             ...frames.map((f) => ({
               type: "image_url",
               image_url: { url: `data:${f.mimeType};base64,${f.base64}` },
@@ -1189,8 +1303,8 @@ async function runOllamaVision(
         });
       }
       const compact = await visionPipe
-        .resize({ width: 448, height: 448, fit: "inside", withoutEnlargement: true })
-        .jpeg({ quality: 82 })
+        .resize({ width: 384, height: 384, fit: "inside", withoutEnlargement: true })
+        .jpeg({ quality: 80 })
         .toBuffer();
       return compact.toString("base64");
     }),
@@ -1200,22 +1314,22 @@ async function runOllamaVision(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       model,
-      prompt: visionPrompt(compactImages.length),
+      prompt: visionPrompt(compactImages.length, products),
       images: compactImages,
       format: "json",
-      options: { num_ctx: 3072, num_predict: 260 },
+      options: { num_ctx: 1536, num_predict: 260 },
       keep_alive: "30m",
       stream: false,
     }),
-    signal: AbortSignal.timeout(22000),
+    signal: AbortSignal.timeout(9000),
   });
   if (!res.ok) return undefined;
   const data: any = await res.json();
   if (!data?.response) return undefined;
   return draftFromAiJson(
-    JSON.parse(data.response),
+    safeParseAiJson(data.response),
     products,
-    "Ollama Vision (" + model + ")",
+    "Winsor Local Vision (" + model + ")",
   );
 }
 
@@ -1557,9 +1671,11 @@ export async function scanProductInput(
           : "No label or product detected — present item clearly in frame",
         visualTags: [combined ? "Low clarity" : "Ready"],
         suggestedAction: "show_product",
-        engine: combined
-          ? "Low-clarity text — hold packet steady inside frame or tap Capture manually"
-          : "No text detected — hold packet closer in good light",
+        engine:
+          (combined
+            ? "Low-clarity text — hold packet steady inside frame or tap Capture manually"
+            : "No text detected — hold packet closer in good light") +
+          (lastCloudVisionNote ? ` (${lastCloudVisionNote})` : ""),
       };
     }
     return initialDraft;

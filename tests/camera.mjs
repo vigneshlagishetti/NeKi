@@ -224,6 +224,23 @@ test("All camera & scanner routes: headers, RBAC guards, multi-angle 360, QR, pr
     assert.ok(qrElapsedMs < 1500, `QR decode took too long: ${qrElapsedMs}ms`);
 
     // 5. All productType classifications & rotations (90/180/270 + fast live + multi-side 360)
+    // Add Vim Bar 75g to catalog first and verify Vim Liquid 500ml does NOT mismatch it!
+    await owner.call("/api/action", {
+      key: randomUUID(),
+      op: "product",
+      previous: 0,
+      product: {
+        id: -1,
+        name: "Vim soap",
+        productType: "Dishwash Bar",
+        unit: "75 g",
+        price: 500,
+        stock: 20,
+        cat: 5,
+        aliases: "vim bar dishwash soap",
+        active: true,
+      },
+    });
     const vimLiqPng = await renderPacketPng({
       line1: "VIM DISHWASH LIQUID",
       line2: "500 ml MRP Rs 105",
@@ -234,6 +251,7 @@ test("All camera & scanner routes: headers, RBAC guards, multi-angle 360, QR, pr
       fast: true,
     });
     assert.equal(vimLiqRes.json.productType, "Dishwash Liquid");
+    assert.equal(vimLiqRes.json.matchedProductId, undefined, "Vim Liquid 500 ml must not falsely match Vim soap 75 g");
     assert.equal(vimLiqRes.json.price, 10500);
     assert.match(vimLiqRes.json.unit, /500\s*ml/i);
 
@@ -386,13 +404,13 @@ test("Real-time AI Camera, 360 Sweep, ProductPhotoPicker, Vision Search, Dealer 
     const luxPhoto = luxCard.locator("img[src*='/api/product-photo/']");
     await luxPhoto.waitFor();
 
-    // B. 360° Multi-Side Sweep & Jarvis Person Telemetry Detection in Chrome
+    // B. 360° Multi-Side Sweep & Winsor Person Telemetry Detection in Chrome
     await page.getByRole("button", { name: /Scan packet \/ Photo/i }).click();
     const dialog360 = page.getByRole("dialog", { name: /Scan packet to add stock/i });
     await dialog360.waitFor();
-    // Toggle Jarvis voice announcements on & verify accessible toggle
+    // Toggle Winsor voice announcements on & verify accessible toggle
     await page.evaluate(() => {
-      // Simulate blank scene with a face detected for Jarvis Person HUD test
+      // Simulate blank scene with a face detected for Winsor Person HUD test
       const origGUM = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
       (window).FaceDetector = class {
         async detect() {
@@ -415,8 +433,8 @@ test("Real-time AI Camera, 360 Sweep, ProductPhotoPicker, Vision Search, Dealer 
       };
     });
     await dialog360.getByRole("button", { name: "Use live camera" }).click();
-    await dialog360.getByRole("button", { name: /Enable Jarvis voice/i }).click();
-    await dialog360.locator(".ai-cam-live-card .jarvis-badge.kind-person").waitFor({ timeout: 10000 });
+    await dialog360.getByRole("button", { name: /Enable Winsor voice/i }).click();
+    await dialog360.locator(".ai-cam-live-card .winsor-badge.kind-person").waitFor({ timeout: 10000 });
     await dialog360.getByRole("button", { name: /360° Multi-Side/i }).click();
     // 4 angles captured & thumbnails rendered
     await dialog360.locator('img[alt="Side 2"]').waitFor({ timeout: 8000 });

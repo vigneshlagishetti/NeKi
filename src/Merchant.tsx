@@ -807,7 +807,7 @@ function ScanStockModal({
     const FaceDet = (window as any).FaceDetector;
     const faceDetector = FaceDet ? new FaceDet({ fastMode: true, maxDetectedFaces: 3 }) : undefined;
 
-    function speakJarvis(phrase: string) {
+    function speakWinsor(phrase: string) {
       if (!voiceSpeak || !phrase.trim() || !window.speechSynthesis) return;
       const now = Date.now();
       if (
@@ -910,7 +910,7 @@ function ScanStockModal({
 
       // Compact 512px JPEG (~20 KB) for near-instant real-time Vision AI inference
       const liveFrame = encodeVideoFrame(video, canvas, 512, 0.74);
-      setAutoNote("Jarvis Vision analyzing…");
+      setAutoNote("Winsor is analyzing…");
       const ok = await runScan(
         {
           image: liveFrame,
@@ -919,7 +919,7 @@ function ScanStockModal({
         },
         !force,
         faceCount,
-        speakJarvis,
+        speakWinsor,
       );
       if (ok && !cancelled && autoLock) {
         setPreview(encodeVideoFrame(video, canvas, 960, 0.86));
@@ -1038,29 +1038,29 @@ function ScanStockModal({
         d.confident && d.name && d.name !== "Scanned Item",
       );
       if (autoMode && !detected) {
-        const jarvisKind =
+        const winsorKind =
           d.sceneKind && d.sceneKind !== "blank"
             ? d.sceneKind
             : clientFaces > 0
               ? "person"
               : "blank";
-        if (jarvisKind !== "blank") {
+        if (winsorKind !== "blank") {
           const summaryText =
-            jarvisKind === "person" && !d.sceneSummary?.toLowerCase().includes("person")
+            winsorKind === "person" && !d.sceneSummary?.toLowerCase().includes("person")
               ? `Person in view (${clientFaces} face) — hold a grocery item to scan`
-              : String(d.sceneSummary || `${jarvisKind} detected`);
+              : String(d.sceneSummary || `${winsorKind} detected`);
           setLiveHit({
             name: "",
-            productType: d.productType || (jarvisKind === "person" ? "Person" : "Object"),
+            productType: d.productType || (winsorKind === "person" ? "Person" : "Object"),
             unit: d.unit || "1 pack",
             price: 0,
-            engine: String(d.engine || "Jarvis Vision").split(" (")[0],
-            sceneKind: jarvisKind,
+            engine: String(d.engine || "Winsor AI").split(" (")[0],
+            sceneKind: winsorKind,
             sceneSummary: summaryText,
             visualTags:
               Array.isArray(d.visualTags) && d.visualTags.length
                 ? d.visualTags
-                : jarvisKind === "person"
+                : winsorKind === "person"
                   ? ["Person"]
                   : [],
             suggestedAction: d.suggestedAction || "show_product",
@@ -1068,12 +1068,12 @@ function ScanStockModal({
           setAutoNote(summaryText);
           onSpeak?.(summaryText);
         } else {
-          setAutoNote("Jarvis scanning — present packet, bottle, receipt, or person");
+          setAutoNote("Winsor is scanning — present packet, bottle, receipt, or person");
         }
         return false;
       }
       if (autoMode && detected) {
-        const engShort = String(d.engine || "Jarvis AI").split(" (")[0];
+        const engShort = String(d.engine || "Winsor AI").split(" (")[0];
         setLiveHit({
           name: d.name,
           productType: d.productType || "",
@@ -1160,13 +1160,14 @@ function ScanStockModal({
 
   async function captureFrame() {
     dirtyRef.current = false;
+    liveAbortRef.current?.abort();
     const video = videoRef.current;
     if (!video || !(await waitForVideoFrame(video))) {
       notice("Camera frame not ready yet — hold steady and tap again", true);
       return;
     }
     const canvas = document.createElement("canvas");
-    const dataUrl = encodeVideoFrame(video, canvas, 960, 0.86);
+    const dataUrl = encodeVideoFrame(video, canvas, 768, 0.84);
     let detectedBarcode = "";
     try {
       const Detector = (window as any).BarcodeDetector;
@@ -1375,14 +1376,14 @@ function ScanStockModal({
               />
               <div className="ai-cam-hud row between">
                 <span className="ai-cam-pill">
-                  <Sparkles size={12} /> JARVIS AI Camera · {camRes}
+                  <Sparkles size={12} /> Winsor AI Camera · {camRes}
                 </span>
                 <div className="row" style={{ gap: 6 }}>
                   <button
                     type="button"
                     className={"ai-cam-icon" + (voiceSpeak ? " active" : "")}
-                    title={voiceSpeak ? "Mute Jarvis voice" : "Enable Jarvis voice announcements"}
-                    aria-label={voiceSpeak ? "Mute Jarvis voice" : "Enable Jarvis voice"}
+                    title={voiceSpeak ? "Mute Winsor voice" : "Enable Winsor voice announcements"}
+                    aria-label={voiceSpeak ? "Mute Winsor voice" : "Enable Winsor voice"}
                     onClick={() => setVoiceSpeak((v) => !v)}
                   >
                     {voiceSpeak ? <Volume2 size={14} /> : <VolumeX size={14} />}
@@ -1424,7 +1425,7 @@ function ScanStockModal({
                 </div>
               </div>
               <div className="ai-cam-reticle" aria-hidden="true">
-                {autoAiScan && <div className="jarvis-scanline" />}
+                {autoAiScan && <div className="winsor-scanline" />}
               </div>
               {liveHit && (
                 <div
@@ -1437,7 +1438,7 @@ function ScanStockModal({
                     <div className="row wrap" style={{ gap: 6 }}>
                       <span
                         className={
-                          "jarvis-badge kind-" + (liveHit.sceneKind || "product")
+                          "winsor-badge kind-" + (liveHit.sceneKind || "product")
                         }
                       >
                         {liveHit.sceneKind === "person"
@@ -1464,7 +1465,7 @@ function ScanStockModal({
                     {liveHit.visualTags && liveHit.visualTags.length > 0 && (
                       <div className="row wrap" style={{ gap: 4, marginTop: 2 }}>
                         {liveHit.visualTags.slice(0, 4).map((t) => (
-                          <span key={t} className="jarvis-tag">
+                          <span key={t} className="winsor-tag">
                             {t}
                           </span>
                         ))}
@@ -1600,7 +1601,7 @@ function ScanStockModal({
             </div>
           </div>
         )}
-        {scanning && <aside>AI Vision reading product shape, label &amp; net weight…</aside>}
+        {scanning && <aside>Winsor is analyzing product shape, label &amp; net weight…</aside>}
         {engine && (
           <aside className="stack">
             <div className="row between">
