@@ -2321,6 +2321,8 @@ video {
 }
 .merchant {
   width: min(1150px, 92vw);
+  max-width: 100%;
+  overflow-x: clip;
   margin: 30px auto 80px;
   display: flex;
   flex-direction: column;
@@ -6405,17 +6407,44 @@ a.outline {
 }
 
 /* Streamlined Product-First Merchant Inventory */
+.inv-workspace-card,
+.inv-catalog-header {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding: 12px !important;
+  gap: 8px !important;
+}
+
+.inv-title-row {
+  gap: 4px 8px;
+  align-items: center;
+}
+
+.inv-meta-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin: 4px 0 2px;
+}
+
 .inv-search-row {
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
   gap: 6px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .inv-search-row input[type="search"] {
-  flex: 1 1 auto;
+  width: 0;
+  flex: 1 1 0%;
   min-width: 0;
   min-height: 40px;
+  padding: 8px 10px;
+  font-size: 13.5px;
 }
 
 .inv-search-sub-actions {
@@ -6569,6 +6598,13 @@ a.outline {
   .merchant {
     width: 100%;
     max-width: 100%;
+    overflow-x: clip;
+  }
+
+  .merchant-hero-card {
+    padding: 12px 13px;
+    gap: 8px;
+    border-radius: 16px;
   }
 
   .inv-toolbar {
@@ -6577,6 +6613,7 @@ a.outline {
     width: 100%;
     min-width: 0;
     max-width: 100%;
+    margin: 2px 0 0;
   }
 
   .inv-filter-pills {

@@ -263,7 +263,7 @@ function UnifiedInventoryBar({
         <div className="inv-search-row">
           <input
             type="search"
-            placeholder="Enter item & qty or search (pindi)…"
+            placeholder="Enter item & qty or search…"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -5075,80 +5075,76 @@ export default function Merchant() {
           )}
           {page === "Inventory" && (
             <>
-              <UnifiedInventoryBar
-                query={q}
-                setQuery={Q}
-                onAiIds={setInvAiIds}
-              />
+              <div className="card stack inv-workspace-card">
+                <div className="inv-actions-bar">
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => setShowScan(true)}
+                  >
+                    <Camera size={16} /> Scan packet / Photo
+                  </button>
+                  <button
+                    className="outline"
+                    onClick={() =>
+                      openProductModal({
+                        id: -1,
+                        name: "",
+                        price: 0,
+                        unit: "1 pack",
+                        stock: 0,
+                        aliases: "",
+                        active: true,
+                        cat: 0,
+                      })
+                    }
+                  >
+                    Add product
+                  </button>
+                  <button
+                    type="button"
+                    className="outline"
+                    onClick={() => {
+                      setRateDeskTab("sheet");
+                      setShowRateDesk(true);
+                    }}
+                  >
+                    <TrendingUp size={16} /> Daily Rate &amp; Margin Desk
+                  </button>
+                  <button
+                    type="button"
+                    className="outline blue-tint"
+                    onClick={() => {
+                      setRateDeskTab("copilot");
+                      setShowRateDesk(true);
+                    }}
+                  >
+                    <FileText size={16} /> Scan Dealer Receipt (+Stock)
+                  </button>
+                </div>
 
-              <div className="inv-actions-bar">
                 <button
                   type="button"
-                  className="primary"
-                  onClick={() => setShowScan(true)}
-                >
-                  <Camera size={16} /> Scan packet / Photo
-                </button>
-                <button
-                  className="outline"
+                  className={
+                    "inv-smart-toggle blue-tint" +
+                    (invToolTab === "assistants" ? " active" : "")
+                  }
+                  style={{ width: "100%" }}
                   onClick={() =>
-                    openProductModal({
-                      id: -1,
-                      name: "",
-                      price: 0,
-                      unit: "1 pack",
-                      stock: 0,
-                      aliases: "",
-                      active: true,
-                      cat: 0,
-                    })
+                    setInvToolTab((cur) =>
+                      cur === "assistants" ? "none" : "assistants",
+                    )
                   }
                 >
-                  Add product
-                </button>
-                <button
-                  type="button"
-                  className="outline"
-                  onClick={() => {
-                    setRateDeskTab("sheet");
-                    setShowRateDesk(true);
-                  }}
-                >
-                  <TrendingUp size={16} /> Daily Rate &amp; Margin Desk
-                </button>
-                <button
-                  type="button"
-                  className="outline blue-tint"
-                  onClick={() => {
-                    setRateDeskTab("copilot");
-                    setShowRateDesk(true);
-                  }}
-                >
-                  <FileText size={16} /> Scan Dealer Receipt (+Stock)
+                  <Sparkles size={15} />
+                  <span>
+                    Smart Tools · Batches · CSV · AI Restock &amp; Telugu
+                    {lowStockItems.length + expiringBatches.length > 0
+                      ? ` (${lowStockItems.length + expiringBatches.length})`
+                      : ""}
+                  </span>
                 </button>
               </div>
-
-              <button
-                type="button"
-                className={
-                  "inv-smart-toggle blue-tint" +
-                  (invToolTab === "assistants" ? " active" : "")
-                }
-                style={{ width: "100%" }}
-                onClick={() =>
-                  setInvToolTab((cur) =>
-                    cur === "assistants" ? "none" : "assistants",
-                  )
-                }
-              >
-                <Sparkles size={15} />
-                <span>
-                  Smart Tools · Batches · CSV · AI Restock &amp; Telugu
-                  {lowStockItems.length + expiringBatches.length > 0
-                    ? ` (${lowStockItems.length + expiringBatches.length})`
-                    : ""}
-                </span>
-              </button>
 
               {invToolTab === "assistants" && (() => {
                 const activeProds = s.products.filter((p) => p.active);
@@ -5310,63 +5306,71 @@ export default function Merchant() {
                 );
               })()}
 
-              <div className="inv-toolbar">
-                <div className="inv-filter-pills">
-                  <button
-                    type="button"
-                    className={"pill-btn" + (invFilter === "All" ? " active" : "")}
-                    onClick={() => setInvFilter("All")}
+              <div className="card stack inv-catalog-header">
+                <UnifiedInventoryBar
+                  query={q}
+                  setQuery={Q}
+                  onAiIds={setInvAiIds}
+                />
+
+                <div className="inv-toolbar">
+                  <div className="inv-filter-pills">
+                    <button
+                      type="button"
+                      className={"pill-btn" + (invFilter === "All" ? " active" : "")}
+                      onClick={() => setInvFilter("All")}
+                    >
+                      All ({s.products.length})
+                    </button>
+                    <button
+                      type="button"
+                      className={"pill-btn" + (invFilter === "InStock" ? " active" : "")}
+                      onClick={() => setInvFilter("InStock")}
+                    >
+                      In Stock ({s.products.filter((p) => p.stock > 0).length})
+                    </button>
+                    <button
+                      type="button"
+                      className={"pill-btn" + (invFilter === "LowStock" ? " active" : "")}
+                      onClick={() => setInvFilter("LowStock")}
+                    >
+                      Low ({lowStockItems.length})
+                    </button>
+                    <button
+                      type="button"
+                      className={"pill-btn" + (invFilter === "OutStock" ? " active" : "")}
+                      onClick={() => setInvFilter("OutStock")}
+                    >
+                      Out ({s.products.filter((p) => p.stock === 0).length})
+                    </button>
+                    <button
+                      type="button"
+                      className={"pill-btn" + (invFilter === "Inactive" ? " active" : "")}
+                      onClick={() => setInvFilter("Inactive")}
+                    >
+                      Old MRP ({s.products.filter((p) => !p.active).length})
+                    </button>
+                  </div>
+                  <select
+                    aria-label="Filter inventory category"
+                    className="inv-cat-select"
+                    value={invCat}
+                    onChange={(e) => setInvCat(Number(e.target.value))}
                   >
-                    All ({s.products.length})
-                  </button>
-                  <button
-                    type="button"
-                    className={"pill-btn" + (invFilter === "InStock" ? " active" : "")}
-                    onClick={() => setInvFilter("InStock")}
-                  >
-                    In Stock ({s.products.filter((p) => p.stock > 0).length})
-                  </button>
-                  <button
-                    type="button"
-                    className={"pill-btn" + (invFilter === "LowStock" ? " active" : "")}
-                    onClick={() => setInvFilter("LowStock")}
-                  >
-                    Low ({lowStockItems.length})
-                  </button>
-                  <button
-                    type="button"
-                    className={"pill-btn" + (invFilter === "OutStock" ? " active" : "")}
-                    onClick={() => setInvFilter("OutStock")}
-                  >
-                    Out ({s.products.filter((p) => p.stock === 0).length})
-                  </button>
-                  <button
-                    type="button"
-                    className={"pill-btn" + (invFilter === "Inactive" ? " active" : "")}
-                    onClick={() => setInvFilter("Inactive")}
-                  >
-                    Old MRP ({s.products.filter((p) => !p.active).length})
-                  </button>
+                    <option value={-1}>All categories</option>
+                    {cats.map((c, i) => (
+                      <option key={c} value={i}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <select
-                  aria-label="Filter inventory category"
-                  className="inv-cat-select"
-                  value={invCat}
-                  onChange={(e) => setInvCat(Number(e.target.value))}
-                >
-                  <option value={-1}>All categories</option>
-                  {cats.map((c, i) => (
-                    <option key={c} value={i}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
+                {lowStockItems.length > 0 && invFilter === "LowStock" && (
+                  <small className="workflow-help">
+                    Out / low stock: {lowStockItems.map((p) => p.name).join(", ")}
+                  </small>
+                )}
               </div>
-              {lowStockItems.length > 0 && invFilter === "LowStock" && (
-                <small className="workflow-help">
-                  Out / low stock: {lowStockItems.map((p) => p.name).join(", ")}
-                </small>
-              )}
               {showScan && (
                 <ScanStockModal
                   products={s.products}
@@ -5460,39 +5464,49 @@ export default function Merchant() {
                       >
                         <Photo p={p} />
                         <div className="grow">
-                          <div className="row wrap">
+                          <div className="row wrap inv-title-row">
                             <b>{p.name}</b>
                             {teLabel && (
                               <span className="te-pill">{teLabel}</span>
                             )}
-                            {p.productType && (
-                              <span className="type-pill">{p.productType}</span>
-                            )}
-                            {p.promo && (
-                              <span className="promo-pill">
-                                {formatPromoBadge(p.promo)}
-                              </span>
-                            )}
-                            {!p.active && (
-                              <span className="inv-badge out">
-                                {p.supersededById !== undefined ? "Old MRP · Inactive" : "Inactive"}
-                              </span>
-                            )}
-                            {p.active && p.supersedesProductId !== undefined && (
-                              <span className="inv-badge ok">New MRP</span>
-                            )}
-                            {p.pricingRule && p.pricingRule.mode !== "manual" && (
-                              <span className="inv-badge blue-tint">
-                                {formatPricingRule(p.pricingRule)}
-                              </span>
-                            )}
-                            {p.costPrice !== undefined && p.price < p.costPrice && (
-                              <span className="inv-badge out">Below cost</span>
-                            )}
-                            {squeezed && p.price >= (p.costPrice || 0) && (
-                              <span className="inv-badge low">Thin margin</span>
-                            )}
                           </div>
+                          {(p.productType ||
+                            p.promo ||
+                            !p.active ||
+                            p.supersedesProductId !== undefined ||
+                            (p.pricingRule && p.pricingRule.mode !== "manual") ||
+                            (p.costPrice !== undefined && p.price < p.costPrice) ||
+                            (squeezed && p.price >= (p.costPrice || 0))) && (
+                            <div className="inv-meta-chips">
+                              {p.productType && (
+                                <span className="type-pill">{p.productType}</span>
+                              )}
+                              {p.promo && (
+                                <span className="promo-pill">
+                                  {formatPromoBadge(p.promo)}
+                                </span>
+                              )}
+                              {!p.active && (
+                                <span className="inv-badge out">
+                                  {p.supersededById !== undefined ? "Old MRP · Inactive" : "Inactive"}
+                                </span>
+                              )}
+                              {p.active && p.supersedesProductId !== undefined && (
+                                <span className="inv-badge ok">New MRP</span>
+                              )}
+                              {p.pricingRule && p.pricingRule.mode !== "manual" && (
+                                <span className="inv-badge blue-tint">
+                                  {formatPricingRule(p.pricingRule)}
+                                </span>
+                              )}
+                              {p.costPrice !== undefined && p.price < p.costPrice && (
+                                <span className="inv-badge out">Below cost</span>
+                              )}
+                              {squeezed && p.price >= (p.costPrice || 0) && (
+                                <span className="inv-badge low">Thin margin</span>
+                              )}
+                            </div>
+                          )}
                           <small>
                             {money(p.price)} / {p.unit}
                             {p.mrpPrice ? " · MRP " + money(p.mrpPrice) : ""}
