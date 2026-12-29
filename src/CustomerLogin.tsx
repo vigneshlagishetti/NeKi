@@ -9,7 +9,7 @@ import {
   Store,
 } from "lucide-react";
 import { Auth, Brand, customerPath, portalLinkProps, SiteFooter, useApp } from "./shared";
-import { InstallAppButton, NotificationPromptBanner } from "./push";
+import { InstallAppButton } from "./push";
 import { time } from "./model";
 
 export default function CustomerLogin() {
@@ -53,22 +53,11 @@ export default function CustomerLogin() {
                 <span>Open store</span>
               </a>
             )}
-            <a className="outline login-top-btn" href={customerPath("/apply")}>
-              Open a shop ↗
-            </a>
-            <a
-              className="outline login-top-btn"
-              href="/merchant/"
-              {...portalLinkProps("/merchant")}
-            >
-              Merchant login ↗
-            </a>
           </div>
         </div>
       </header>
 
       <main className="wrap shop login-page">
-        <NotificationPromptBanner roleLabel="customer" />
         <div className="login-shell">
           <section className="login-welcome">
             <div className="welcome-badge">
@@ -164,8 +153,9 @@ export default function CustomerLogin() {
               />
             )}
             <div className="login-portal-footer row between wrap">
-              <small>Managing a store?</small>
-              <div className="row wrap">
+              <small>Store partner?</small>
+              <div className="row wrap" style={{ gap: 10 }}>
+                <a href={customerPath("/apply")}>Open a shop ↗</a>
                 <a href="/merchant/" {...portalLinkProps("/merchant")}>Merchant Portal ↗</a>
                 <a href="/admin/" {...portalLinkProps("/admin")}>Admin ↗</a>
               </div>

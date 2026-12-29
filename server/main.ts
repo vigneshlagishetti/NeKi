@@ -68,6 +68,7 @@ import {
   assertNotLocked,
   assertStrongPassword,
   authenticatePlatformAdmin,
+  authenticatePlatformAdminWithTotp,
   buildSupabaseGoogleAuthUrl,
   buildTotpUri,
   changeAuthenticatedPassword,
@@ -78,6 +79,7 @@ import {
   generateTotpSecret,
   getAuthCapabilities,
   getCustomerTotpSecret,
+  getIdleTimeoutMs,
   getSession,
   hashPassword,
   issueMobileOtp,
@@ -241,6 +243,7 @@ function setSessionCookie(
   res: Response,
   name: string,
   sessionId: string,
+  maxAgeMs = getIdleTimeoutMs(),
 ) {
   const isHttps =
     req.secure || req.headers["x-forwarded-proto"] === "https";
@@ -249,7 +252,7 @@ function setSessionCookie(
     httpOnly: true,
     sameSite: "lax",
     secure: isHttps,
-    maxAge: 43200000,
+    maxAge: maxAgeMs,
   });
 }
 
@@ -433,7 +436,7 @@ class Api {
           kind: "customer",
           subject: `customer:${out.user.phone}`,
           user: out.user,
-          expires: Date.now() + 43200000,
+          expires: Date.now() + getIdleTimeoutMs(),
         });
         setSessionCookie(req, res, "neki_user", sid);
         return res.redirect("/");
@@ -1099,7 +1102,9 @@ class Api {
   ) {
     const id = await identity(req, undefined, true);
     const valid = Boolean(id.admin || id.staff || id.user);
-    if (!valid && id.key) {
+    if (valid && id.key) {
+      setSessionCookie(req, res, id.cookie, id.key);
+    } else if (!valid && id.key) {
       res.clearCookie(id.cookie);
     }
     return { active: valid };
@@ -1668,7 +1673,7 @@ class Api {
         const freshTok = issueSessionToken();
         await saveSession(db, freshTok, {
           ...curSession,
-          expires: Date.now() + 43200000,
+          expires: Date.now() + getIdleTimeoutMs(),
           createdAt: Date.now(),
         });
         setSessionCookie(req, res, id.cookie, freshTok);
@@ -1744,46 +1749,74 @@ class Api {
         const lockKey =
           "admin:" + String(a.username || a.adminId || "adm_primary").trim().toLowerCase();
         await assertNotLocked(db, lockKey);
-        const adminAcc = await authenticatePlatformAdmin(
-          db,
-          a.username || a.adminId,
-          String(a.password || ""),
-        );
-        if (!adminAcc) {
-          const fail = await recordAuthFailure(db, lockKey);
-          await writeAudit(db, {
-            actorRole: "PlatformAdmin",
-            actorId: lockKey,
-            storeId: "platform",
-            action: fail.locked ? "security_lockout" : "login_failed",
-            target: lockKey,
-            reason: `Failed admin login (${fail.fails}/5)`,
-          });
-          if (fail.locked || fail.fails >= 3) {
-            await writeCompliance(db, {
-              severity: fail.locked ? "critical" : "warning",
-              category: fail.locked ? "lockout" : "auth",
+        let adminAcc: Awaited<ReturnType<typeof authenticatePlatformAdmin>>;
+        if (a.authType === "totp") {
+          const authTotp = await authenticatePlatformAdminWithTotp(
+            db,
+            a.username || a.adminId,
+            String(a.totpCode || a.code || ""),
+          );
+          if (authTotp.status === "not_enabled") {
+            check(
+              false,
+              "2FA Authenticator is not enabled on this Admin account yet. Sign in with User ID & Password first.",
+            );
+          }
+          if (authTotp.status !== "ok" || !authTotp.admin) {
+            const fail = await recordAuthFailure(db, lockKey);
+            await writeAudit(db, {
               actorRole: "PlatformAdmin",
               actorId: lockKey,
               storeId: "platform",
-              title: fail.locked
-                ? "Platform Admin Account Locked"
-                : "Repeated Failed Admin Logins",
-              detail: `${fail.fails}/5 consecutive wrong Admin login attempts${fail.locked ? " — locked for 15 min" : ""}`,
-              ip,
+              action: fail.locked ? "security_lockout" : "login_failed",
+              target: lockKey,
+              reason: `Failed admin 2FA login (${fail.fails}/5)`,
             });
-            revision++;
-            notifyStore("all");
+            check(false, "Invalid User ID or 6-digit 2FA Authenticator code");
           }
-          check(false, "Wrong platform admin ID or password");
-        }
-        if (adminAcc.totpSecret) {
-          if (!a.totpCode) {
-            return { totpRequired: true };
+          adminAcc = authTotp.admin;
+        } else {
+          adminAcc = await authenticatePlatformAdmin(
+            db,
+            a.username || a.adminId,
+            String(a.password || ""),
+          );
+          if (!adminAcc) {
+            const fail = await recordAuthFailure(db, lockKey);
+            await writeAudit(db, {
+              actorRole: "PlatformAdmin",
+              actorId: lockKey,
+              storeId: "platform",
+              action: fail.locked ? "security_lockout" : "login_failed",
+              target: lockKey,
+              reason: `Failed admin login (${fail.fails}/5)`,
+            });
+            if (fail.locked || fail.fails >= 3) {
+              await writeCompliance(db, {
+                severity: fail.locked ? "critical" : "warning",
+                category: fail.locked ? "lockout" : "auth",
+                actorRole: "PlatformAdmin",
+                actorId: lockKey,
+                storeId: "platform",
+                title: fail.locked
+                  ? "Platform Admin Account Locked"
+                  : "Repeated Failed Admin Logins",
+                detail: `${fail.fails}/5 consecutive wrong Admin login attempts${fail.locked ? " — locked for 15 min" : ""}`,
+                ip,
+              });
+              revision++;
+              notifyStore("all");
+            }
+            check(false, "Wrong platform admin ID or password");
           }
-          if (!verifyTotpCode(adminAcc.totpSecret, String(a.totpCode))) {
-            await recordAuthFailure(db, lockKey);
-            check(false, "Invalid 2FA authenticator code");
+          if (adminAcc.totpSecret) {
+            if (!a.totpCode) {
+              return { totpRequired: true };
+            }
+            if (!verifyTotpCode(adminAcc.totpSecret, String(a.totpCode))) {
+              await recordAuthFailure(db, lockKey);
+              check(false, "Invalid 2FA authenticator code");
+            }
           }
         }
         await clearAuthFailure(db, lockKey);
@@ -1793,14 +1826,18 @@ class Api {
           storeId: "platform",
           action: "login_success",
           target: adminAcc.username,
-          reason: adminAcc.totpSecret ? "Admin login with 2FA" : "Admin login",
+          reason: a.authType === "totp"
+            ? "Admin signed in with 2FA"
+            : adminAcc.totpSecret
+              ? "Admin login with 2FA"
+              : "Admin login",
         });
         sessionData = {
           kind: "admin",
           subject: `admin:${adminAcc.username}`,
           adminId: adminAcc.username,
           adminRole: adminAcc.role,
-          expires: Date.now() + 43200000,
+          expires: Date.now() + getIdleTimeoutMs(),
         };
       } else if (id.mode === "merchant") {
         limit(ip + "admin", 12);
@@ -1865,7 +1902,7 @@ class Api {
             memberId: authTotp.member.id,
             staffName: authTotp.member.name,
             staffRole: authTotp.member.role,
-            expires: Date.now() + 43200000,
+            expires: Date.now() + getIdleTimeoutMs(),
           };
         } else {
           const member = await authenticateStaff(
@@ -1919,7 +1956,7 @@ class Api {
             memberId: member.id,
             staffName: member.name,
             staffRole: member.role,
-            expires: Date.now() + 43200000,
+            expires: Date.now() + getIdleTimeoutMs(),
           };
         }
       } else {
@@ -2131,7 +2168,7 @@ class Api {
           kind: "customer",
           subject: `customer:${person.phone}`,
           user: person,
-          expires: Date.now() + 43200000,
+          expires: Date.now() + getIdleTimeoutMs(),
         };
       }
       await deleteSession(db, id.key);
@@ -2292,7 +2329,7 @@ class Api {
           memberId: "admin:" + id.adminId,
           staffName: `${id.adminId || "Admin"} (Platform Admin)`,
           staffRole: "Owner",
-          expires: Date.now() + 43200000,
+          expires: Date.now() + getIdleTimeoutMs(),
         });
         setSessionCookie(req, res, "neki_staff", merchToken);
         await writeAudit(db, {

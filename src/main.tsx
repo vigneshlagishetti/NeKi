@@ -311,12 +311,24 @@ function App() {
   }, []);
 
   const isAuthed = Boolean(state?.user || state?.staff || state?.admin);
-  const idleTimeoutMs = state?.auth?.idleTimeoutMs || 15 * 60 * 1000;
+  const idleTimeoutMs = state?.auth?.idleTimeoutMs || 2 * 24 * 60 * 60 * 1000;
 
   useEffect(() => {
     if (!isAuthed) return;
     lastUserActivity.current = Date.now();
     lastServerTouch.current = Date.now();
+    const touchServer = () => {
+      fetch("/api/session/touch", {
+        method: "POST",
+        headers: buildHeaders(),
+      })
+        .then((r) => r.json())
+        .then((d) => {
+          if (d && d.active === false) refresh(true);
+        })
+        .catch(() => {});
+    };
+    touchServer();
     const bump = () => {
       lastUserActivity.current = Date.now();
     };
@@ -330,27 +342,19 @@ function App() {
         intentionalLogout.current = true;
         act({ op: "logout" }, () => {
           notice(
-            "Session expired due to inactivity. Please sign in again.",
+            "Session expired after 2 days of inactivity. Please sign in again.",
             true,
           );
         });
         return;
       }
       if (
-        idleFor < 60000 &&
+        idleFor < 120000 &&
         now - lastServerTouch.current >= 60000 &&
         !lock.current
       ) {
         lastServerTouch.current = now;
-        fetch("/api/session/touch", {
-          method: "POST",
-          headers: buildHeaders(),
-        })
-          .then((r) => r.json())
-          .then((d) => {
-            if (d && d.active === false) refresh(true);
-          })
-          .catch(() => {});
+        touchServer();
       }
     }, 10000);
     return () => {

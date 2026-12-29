@@ -427,6 +427,9 @@ export function Auth({ after }: { after?: () => void }) {
   const [merchantAuthMode, setMerchantAuthMode] = useState<"password" | "totp">(
     "password",
   );
+  const [adminAuthMode, setAdminAuthMode] = useState<"password" | "totp">(
+    "password",
+  );
   const [showPw, setShowPw] = useState(false);
   const [needsTotp, setNeedsTotp] = useState(false);
   const [mfaToken, setMfaToken] = useState("");
@@ -445,6 +448,12 @@ export function Auth({ after }: { after?: () => void }) {
     [storePick, setStorePick] = useState(state.store?.id || "pooja");
 
   const isCustomer = !merchant && !isAdmin;
+
+  useEffect(() => {
+    if (!otpAvailable && authMode === "otp") {
+      setAuthMode("userid");
+    }
+  }, [otpAvailable, authMode]);
 
   const exitForgot = () => {
     setForgotMode(false);
@@ -852,8 +861,14 @@ export function Auth({ after }: { after?: () => void }) {
             ...(merchant && merchantAuthMode === "totp"
               ? { authType: "totp", totpCode: totpCode.trim() }
               : {}),
+            ...(isAdmin && adminAuthMode === "totp"
+              ? { authType: "totp", totpCode: totpCode.trim() }
+              : {}),
             ...(isAdmin && username.trim() ? { username: username.trim() } : {}),
-            ...(merchantAuthMode !== "totp" && needsTotp && totpCode.trim()
+            ...(merchantAuthMode !== "totp" &&
+            adminAuthMode !== "totp" &&
+            needsTotp &&
+            totpCode.trim()
               ? { totpCode: totpCode.trim() }
               : {}),
             phone: merchant && !staffLogin ? "" : phone,
@@ -875,21 +890,23 @@ export function Auth({ after }: { after?: () => void }) {
       {isAdmin ? (
         <>
           <div className="auth-head">
-            <h2>Platform Admin Sign in</h2>
+            <h2>Platform Admin</h2>
             <small className="auth-sub">
-              Operations, compliance alerts &amp; store oversight
+              {adminAuthMode === "totp"
+                ? "Sign in using your User ID and 6-digit 2FA code"
+                : "Sign in with your administrator User ID & password"}
             </small>
           </div>
           {state.defaultAdminPassword && (
-            <aside className="auth-info-note">
-              Dev credentials · ID <b>vignesh</b> · Password <b>neki-admin</b>
+            <aside className="auth-info-note auth-dev-hint">
+              Dev credentials · User ID <b>vignesh</b> · Password <b>neki-admin</b>
             </aside>
           )}
           <label>
-            Admin ID
+            User ID
             <input
               maxLength={32}
-              placeholder="e.g. vignesh (optional for owner)"
+              placeholder="Enter admin user ID (e.g. vignesh)"
               autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
@@ -901,14 +918,16 @@ export function Auth({ after }: { after?: () => void }) {
           <div className="auth-head">
             <h2>Store Partner Sign in</h2>
             <small className="auth-sub">
-              {staffLogin
-                ? "Sign in with your registered staff phone"
-                : "Sign in to manage orders, inventory & UPI settlements"}
+              {merchantAuthMode === "totp"
+                ? "Enter your 6-digit store 2FA Authenticator code"
+                : staffLogin
+                  ? "Sign in with your registered staff phone"
+                  : `Manage ${state.store?.name || "your store"} orders & inventory`}
             </small>
           </div>
           {state.defaultPassword && (
-            <aside className="auth-info-note">
-              Dev store password: <b>neki-demo</b>
+            <aside className="auth-info-note auth-dev-hint">
+              Dev store password · <b>neki-demo</b>
             </aside>
           )}
           {state.stores && state.stores.length > 1 && (
@@ -965,39 +984,6 @@ export function Auth({ after }: { after?: () => void }) {
               />
             </label>
           )}
-          <div className="auth-segmented" role="tablist" aria-label="Merchant login method">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={merchantAuthMode === "password"}
-              className={
-                "auth-seg-btn " + (merchantAuthMode === "password" ? "active" : "")
-              }
-              onClick={() => {
-                setMerchantAuthMode("password");
-                clearMfa();
-              }}
-            >
-              <KeyRound size={14} />
-              <span>Password</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={merchantAuthMode === "totp"}
-              className={
-                "auth-seg-btn " + (merchantAuthMode === "totp" ? "active" : "")
-              }
-              onClick={() => {
-                setMerchantAuthMode("totp");
-                clearMfa();
-                S("");
-              }}
-            >
-              <ShieldCheck size={14} />
-              <span>2FA Code</span>
-            </button>
-          </div>
         </>
       ) : (
         <>
@@ -1102,82 +1088,61 @@ export function Auth({ after }: { after?: () => void }) {
             </div>
           ) : (
             <>
-              <div className="auth-segmented" role="tablist" aria-label="Sign in method">
-                {otpAvailable && (
+              {(authMode === "otp" || authMode === "userid") ? (
+                otpAvailable && (
+                  <div className="auth-segmented" role="tablist" aria-label="Sign in method">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={authMode === "otp"}
+                      className={"auth-seg-btn " + (authMode === "otp" ? "active" : "")}
+                      onClick={() => {
+                        setAuthMode("otp");
+                        clearMfa();
+                        S("");
+                      }}
+                    >
+                      <Smartphone size={14} />
+                      <span>Mobile OTP</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={authMode === "userid"}
+                      className={"auth-seg-btn " + (authMode === "userid" ? "active" : "")}
+                      onClick={() => {
+                        setAuthMode("userid");
+                        clearMfa();
+                        S("");
+                      }}
+                    >
+                      <UserCheck size={14} />
+                      <span>Password</span>
+                    </button>
+                  </div>
+                )
+              ) : (
+                <div className="auth-submode-bar">
+                  <span className="auth-submode-pill">
+                    {authMode === "pin"
+                      ? "Quick PIN Sign in"
+                      : authMode === "email"
+                        ? "Email OTP Sign in"
+                        : "2FA Authenticator Sign in"}
+                  </span>
                   <button
                     type="button"
-                    role="tab"
-                    aria-selected={authMode === "otp"}
-                    className={"auth-seg-btn " + (authMode === "otp" ? "active" : "")}
+                    className="auth-link-btn"
                     onClick={() => {
-                      setAuthMode("otp");
+                      setAuthMode(otpAvailable ? "otp" : "userid");
                       clearMfa();
                       S("");
                     }}
                   >
-                    <Smartphone size={14} />
-                    <span>OTP</span>
+                    ← Back
                   </button>
-                )}
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={authMode === "userid"}
-                  className={"auth-seg-btn " + (authMode === "userid" ? "active" : "")}
-                  onClick={() => {
-                    setAuthMode("userid");
-                    clearMfa();
-                    S("");
-                  }}
-                >
-                  <UserCheck size={14} />
-                  <span>Password</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={authMode === "pin"}
-                  className={"auth-seg-btn " + (authMode === "pin" ? "active" : "")}
-                  onClick={() => {
-                    setAuthMode("pin");
-                    clearMfa();
-                    S("");
-                  }}
-                >
-                  <KeyRound size={14} />
-                  <span>PIN</span>
-                </button>
-                {caps?.emailOtp && (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={authMode === "email"}
-                    className={"auth-seg-btn " + (authMode === "email" ? "active" : "")}
-                    onClick={() => {
-                      setAuthMode("email");
-                      clearMfa();
-                      S("");
-                    }}
-                  >
-                    <Mail size={14} />
-                    <span>Email</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={authMode === "totp"}
-                  className={"auth-seg-btn " + (authMode === "totp" ? "active" : "")}
-                  onClick={() => {
-                    setAuthMode("totp");
-                    clearMfa();
-                    S("");
-                  }}
-                >
-                  <ShieldCheck size={14} />
-                  <span>2FA</span>
-                </button>
-              </div>
+                </div>
+              )}
 
               {authMode === "userid" && (
                 <div className="stack">
@@ -1385,7 +1350,8 @@ export function Auth({ after }: { after?: () => void }) {
           )}
         </>
       )}
-      {((isAdmin || (merchant && merchantAuthMode === "password"))) && (
+      {((isAdmin && adminAuthMode === "password" && !needsTotp) ||
+        (merchant && merchantAuthMode === "password" && !needsTotp)) && (
         <div className="stack auth-field">
           <div className="row between auth-label-row">
             <label htmlFor="auth-staff-pw">Password</label>
@@ -1421,7 +1387,8 @@ export function Auth({ after }: { after?: () => void }) {
           </div>
         </div>
       )}
-      {merchant && merchantAuthMode === "totp" && (
+      {((merchant && merchantAuthMode === "totp") ||
+        (isAdmin && adminAuthMode === "totp")) && (
         <div className="stack auth-field">
           <label>
             6-digit 2FA Authenticator Code
@@ -1437,7 +1404,9 @@ export function Auth({ after }: { after?: () => void }) {
             />
           </label>
           <small className="auth-sub">
-            Sign in directly with your store Authenticator App code (enable 2FA inside Store Security first).
+            {isAdmin
+              ? "Optional 2FA login (enable 2FA inside Control Tower Security first)."
+              : "Optional 2FA login (enable 2FA inside Store Settings first)."}
           </small>
         </div>
       )}
@@ -1455,7 +1424,9 @@ export function Auth({ after }: { after?: () => void }) {
           />
         </label>
       )}
-      {((merchant && merchantAuthMode === "password") || isAdmin || (isCustomer && !registerMode && authMode !== "totp")) &&
+      {((merchant && merchantAuthMode === "password") ||
+        (isAdmin && adminAuthMode === "password") ||
+        (isCustomer && !registerMode && authMode !== "totp")) &&
         needsTotp && (
         <div className="stack">
           <aside className="auth-info-note">
@@ -1480,7 +1451,9 @@ export function Auth({ after }: { after?: () => void }) {
         {isAdmin
           ? needsTotp
             ? "Verify 2FA & open admin"
-            : "Open platform admin"
+            : adminAuthMode === "totp"
+              ? "Sign in with 2FA"
+              : "Open platform admin"
           : merchant
             ? merchantAuthMode === "totp"
               ? "Sign in with 2FA"
@@ -1505,26 +1478,108 @@ export function Auth({ after }: { after?: () => void }) {
                           ? "Verify & continue"
                           : "Get OTP"}
       </button>
-      {isCustomer && needsTotp && (
+      {merchant && !needsTotp && (
         <button
           type="button"
-          className="auth-link-btn"
-          onClick={() => clearMfa()}
-        >
-          Cancel 2FA &amp; choose another method
-        </button>
-      )}
-      {isCustomer && !registerMode && authMode === "otp" && (otpSent || code) && (
-        <button
-          type="button"
-          className="auth-link-btn"
+          className="auth-alt-toggle"
           onClick={() => {
-            setCode("");
-            setOtpSent(false);
+            setMerchantAuthMode(
+              merchantAuthMode === "password" ? "totp" : "password",
+            );
+            clearMfa();
+            S("");
           }}
         >
-          Change mobile number or resend OTP
+          <ShieldCheck size={14} />
+          <span>
+            {merchantAuthMode === "password"
+              ? "Sign in with 2FA Authenticator instead"
+              : "Use store password instead"}
+          </span>
         </button>
+      )}
+      {isAdmin && !needsTotp && (
+        <button
+          type="button"
+          className="auth-alt-toggle"
+          onClick={() => {
+            setAdminAuthMode(adminAuthMode === "password" ? "totp" : "password");
+            clearMfa();
+            S("");
+          }}
+        >
+          <ShieldCheck size={14} />
+          <span>
+            {adminAuthMode === "password"
+              ? "Sign in with 2FA Authenticator instead"
+              : "Use User ID & Password instead"}
+          </span>
+        </button>
+      )}
+      {(needsTotp || (isCustomer && !registerMode && authMode === "otp" && (otpSent || code))) && (
+        <div className="row center wrap" style={{ gap: 12 }}>
+          {needsTotp && (
+            <button
+              type="button"
+              className="auth-link-btn"
+              onClick={() => clearMfa()}
+            >
+              Cancel 2FA
+            </button>
+          )}
+          {isCustomer && !registerMode && authMode === "otp" && (otpSent || code) && (
+            <button
+              type="button"
+              className="auth-link-btn"
+              onClick={() => {
+                setCode("");
+                setOtpSent(false);
+              }}
+            >
+              Resend or change mobile
+            </button>
+          )}
+        </div>
+      )}
+      {isCustomer && !registerMode && !needsTotp && (authMode === "otp" || authMode === "userid") && (
+        <div className="auth-alt-methods">
+          <span className="auth-alt-label">Other options:</span>
+          <button
+            type="button"
+            className="auth-alt-chip"
+            onClick={() => {
+              setAuthMode("pin");
+              clearMfa();
+              S("");
+            }}
+          >
+            <KeyRound size={12} /> Quick PIN
+          </button>
+          {caps?.emailOtp && (
+            <button
+              type="button"
+              className="auth-alt-chip"
+              onClick={() => {
+                setAuthMode("email");
+                clearMfa();
+                S("");
+              }}
+            >
+              <Mail size={12} /> Email code
+            </button>
+          )}
+          <button
+            type="button"
+            className="auth-alt-chip"
+            onClick={() => {
+              setAuthMode("totp");
+              clearMfa();
+              S("");
+            }}
+          >
+            <ShieldCheck size={12} /> 2FA Code
+          </button>
+        </div>
       )}
       {isCustomer && !registerMode && caps?.googleOAuth && (
         <>
@@ -1582,6 +1637,9 @@ export function Auth({ after }: { after?: () => void }) {
           )}
         </div>
       )}
+      <small className="login-session-note">
+        Stays signed in for 2 days of inactivity.
+      </small>
     </form>
   );
 }

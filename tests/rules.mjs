@@ -20,6 +20,7 @@ import {
   assertStrongPassword,
   assertStrongPin,
   authenticatePlatformAdmin,
+  authenticatePlatformAdminWithTotp,
   changeAuthenticatedPassword,
   clearAuthFailure,
   completePasswordReset,
@@ -770,7 +771,33 @@ test("durable scrypt auth, customer PIN login, and persistent DB sessions surviv
     assert.equal(verifyTotpCode(secret, validTotp), true);
     assert.equal(verifyTotpCode(secret, "000001"), false);
 
-    // Direct 2FA login helpers for Merchant & Customer
+    // Direct 2FA login helpers for Merchant, Customer & Admin
+    const beforeMfaAdmin = await authenticatePlatformAdminWithTotp(
+      db,
+      "vignesh",
+      validTotp,
+    );
+    assert.equal(beforeMfaAdmin.status, "not_enabled");
+    await db.query(
+      "update platform_admins set totp_secret=$1 where id='adm_primary'",
+      [secret],
+    );
+    const badMfaAdmin = await authenticatePlatformAdminWithTotp(
+      db,
+      "vignesh",
+      "000001",
+    );
+    assert.equal(badMfaAdmin.status, "invalid");
+    const okMfaAdmin = await authenticatePlatformAdminWithTotp(
+      db,
+      "vignesh",
+      validTotp,
+    );
+    assert.equal(okMfaAdmin.status, "ok");
+    await db.query(
+      "update platform_admins set totp_secret=null where id='adm_primary'",
+    );
+
     const beforeMfaStaff = await authenticateStaffWithTotp(
       db,
       "pooja",
@@ -927,14 +954,26 @@ test("durable scrypt auth, customer PIN login, and persistent DB sessions surviv
     assert.equal(passive?.lastActive, oldTs);
     const touched = await getSession(db, "sess_idle_check", { touch: true });
     assert.ok((touched?.lastActive || 0) > oldTs);
+    // Returning within 2 days (e.g. 36h) stays valid and rolls expiry forward another 2 days
+    const returningTs = Date.now() - 36 * 60 * 60 * 1000;
+    await saveSession(db, "sess_active_2d", {
+      kind: "customer",
+      subject: "customer:9876543211",
+      user: fullAcc,
+      createdAt: returningTs,
+      lastActive: returningTs,
+      expires: Date.now() + 12 * 60 * 60 * 1000,
+    });
+    const renewed = await getSession(db, "sess_active_2d", { touch: true });
+    assert.ok(renewed && renewed.expires > Date.now() + 36 * 60 * 60 * 1000);
 
-    // Expired idle token returns undefined and deletes row from user_sessions
+    // Expired idle token (> 2 days inactivity) returns undefined and deletes row from user_sessions
     await saveSession(db, "sess_idle", {
       kind: "customer",
       subject: "customer:9876543211",
       user: fullAcc,
-      createdAt: Date.now() - 40 * 60 * 1000,
-      lastActive: Date.now() - 35 * 60 * 1000,
+      createdAt: Date.now() - 50 * 60 * 60 * 1000,
+      lastActive: Date.now() - 49 * 60 * 60 * 1000,
       expires: Date.now() + 60000,
     });
     assert.equal(await getSession(db, "sess_idle"), undefined);

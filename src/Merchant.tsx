@@ -4752,26 +4752,9 @@ export default function Merchant() {
             )}
           </div>
         </div>
-        {!s.staff && (
-          <div className="merchant-topbar-links">
-            <InstallAppButton roleLabel="merchant" className="outline topbar-pill" />
-            <a
-              className="topbar-link"
-              href={s.store ? "/shop/store/" + storeCode : "/shop/"}
-              {...portalLinkProps("/shop/")}
-            >
-              {te ? "షాప్ చూడండి ↗" : "Shop view ↗"}
-            </a>
-            <a className="topbar-link" href="/shop/login" {...portalLinkProps("/shop/login")}>
-              Customer login ↗
-            </a>
-          </div>
-        )}
       </header>
       {!s.staff ? (
-        <div className="stack">
-          <NotificationPromptBanner roleLabel="merchant" />
-          <div className="portal-login-grid">
+        <div className="portal-login-grid">
           <section className="login-welcome merchant-welcome">
             <div className="welcome-badge">
               <span className="dot" />
@@ -4811,7 +4794,20 @@ export default function Merchant() {
           </section>
           <div className="card login-portal-card">
             <Auth />
-          </div>
+            <div className="login-portal-footer row between wrap">
+              <InstallAppButton roleLabel="merchant" className="outline topbar-pill" />
+              <div className="row wrap" style={{ gap: 10 }}>
+                <a
+                  href={s.store ? "/shop/store/" + storeCode : "/shop/"}
+                  {...portalLinkProps("/shop/")}
+                >
+                  {te ? "షాప్ ↗" : "Shop view ↗"}
+                </a>
+                <a href="/shop/login" {...portalLinkProps("/shop/login")}>
+                  Customer login ↗
+                </a>
+              </div>
+            </div>
           </div>
         </div>
       ) : (

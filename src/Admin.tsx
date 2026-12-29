@@ -540,28 +540,9 @@ export default function Admin() {
             )}
           </div>
         </div>
-        {!s.admin && (
-          <div className="merchant-topbar-links">
-            <InstallAppButton roleLabel="admin" className="outline topbar-pill" />
-            <a className="topbar-link" href="/shop/" {...portalLinkProps("/shop/")}>
-              Stores ↗
-            </a>
-            <a className="topbar-link" href="/shop/login" {...portalLinkProps("/shop/login")}>
-              Customer login ↗
-            </a>
-            <a className="topbar-link" href="/merchant/" {...portalLinkProps("/merchant")}>
-              Merchant portal ↗
-            </a>
-            <a className="topbar-link" href="/shop/apply" {...portalLinkProps("/shop/apply")}>
-              Partner apply ↗
-            </a>
-          </div>
-        )}
       </header>
       {!s.admin ? (
-        <div className="stack">
-          <NotificationPromptBanner roleLabel="admin" />
-          <div className="portal-login-grid">
+        <div className="portal-login-grid">
           <section className="login-welcome admin-welcome">
             <div className="welcome-badge">
               <span className="dot" />
@@ -601,7 +582,20 @@ export default function Admin() {
           </section>
           <div className="card login-portal-card">
             <Auth />
-          </div>
+            <div className="login-portal-footer row between wrap">
+              <InstallAppButton roleLabel="admin" className="outline topbar-pill" />
+              <div className="row wrap" style={{ gap: 10 }}>
+                <a href="/merchant/" {...portalLinkProps("/merchant")}>
+                  Merchant ↗
+                </a>
+                <a href="/shop/" {...portalLinkProps("/shop/")}>
+                  Stores ↗
+                </a>
+                <a href="/shop/apply" {...portalLinkProps("/shop/apply")}>
+                  Partner apply ↗
+                </a>
+              </div>
+            </div>
           </div>
         </div>
       ) : (

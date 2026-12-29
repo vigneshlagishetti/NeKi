@@ -103,11 +103,13 @@ export function verifyPassword(password: string, stored: string): boolean {
   );
 }
 
+export const TWO_DAYS_MS = 2 * 24 * 60 * 60 * 1000;
+
 export function getIdleTimeoutMs(): number {
   const rawMs = Number(process.env.NEKI_IDLE_MS || 0);
   if (Number.isFinite(rawMs) && rawMs >= 50) return rawMs;
-  const mins = Number(process.env.NEKI_IDLE_MINUTES || 15);
-  const clampedMins = Math.min(120, Math.max(1, Number.isFinite(mins) ? mins : 15));
+  const mins = Number(process.env.NEKI_IDLE_MINUTES || 2880);
+  const clampedMins = Math.min(43200, Math.max(1, Number.isFinite(mins) ? mins : 2880));
   return clampedMins * 60 * 1000;
 }
 
@@ -126,9 +128,10 @@ export async function getSession(
     if (cached.expires > now && !idleExpired) {
       if (opts?.touch && now - prevActive >= 1000) {
         cached.lastActive = now;
+        cached.expires = Math.max(cached.expires, now + idleMs);
         await db.query(
-          "update user_sessions set data=$2::jsonb where token=$1",
-          [key, JSON.stringify(cached)],
+          "update user_sessions set data=$2::jsonb, expires=$3 where token=$1",
+          [key, JSON.stringify(cached), cached.expires],
         );
       }
       return cached;
@@ -141,20 +144,27 @@ export async function getSession(
   );
   const row = res.rows[0];
   if (!row) return undefined;
-  const expires = Number(row.expires);
+  const prevExpires = Number(row.expires);
   const lastActive = Number(row.data?.lastActive || row.data?.createdAt || 0);
   const idleExpired = lastActive > 0 && now - lastActive > idleMs;
-  if (expires <= now || idleExpired) {
+  if (prevExpires <= now || idleExpired) {
     await db.query("delete from user_sessions where token=$1", [key]);
     return undefined;
   }
   const nextActive = opts?.touch ? now : lastActive || now;
-  const sess: Session = { ...row.data, expires, lastActive: nextActive };
+  const nextExpires = opts?.touch
+    ? Math.max(prevExpires, now + idleMs)
+    : prevExpires;
+  const sess: Session = {
+    ...row.data,
+    expires: nextExpires,
+    lastActive: nextActive,
+  };
   sessionCache.set(key, sess);
   if (opts?.touch && now - lastActive >= 1000) {
     await db.query(
-      "update user_sessions set data=$2::jsonb where token=$1",
-      [key, JSON.stringify(sess)],
+      "update user_sessions set data=$2::jsonb, expires=$3 where token=$1",
+      [key, JSON.stringify(sess), nextExpires],
     );
   }
   return sess;
@@ -1132,6 +1142,46 @@ export async function authenticatePlatformAdmin(
     totpSecret: r.totp_secret || undefined,
     active: Boolean(r.active),
     createdAt: Number(r.created_at),
+  };
+}
+
+export async function authenticatePlatformAdminWithTotp(
+  db: DbClient,
+  username: string | undefined,
+  code: string,
+): Promise<{
+  status: "ok" | "not_found" | "not_enabled" | "invalid";
+  admin?: PlatformAdmin;
+}> {
+  const cleanUser = String(username || "")
+    .trim()
+    .toLowerCase();
+  const res = cleanUser
+    ? await db.query(
+        "select * from platform_admins where lower(username)=lower($1) and active=true limit 1",
+        [cleanUser],
+      )
+    : await db.query(
+        "select * from platform_admins where id='adm_primary' and active=true limit 1",
+      );
+  const r: any = res.rows[0];
+  if (!r) return { status: "not_found" };
+  if (!r.totp_secret) return { status: "not_enabled" };
+  if (!verifyTotpCode(String(r.totp_secret), String(code || ""))) {
+    return { status: "invalid" };
+  }
+  return {
+    status: "ok",
+    admin: {
+      id: r.id,
+      username: r.username,
+      name: r.name,
+      role: r.role === "SuperAdmin" ? "SuperAdmin" : "Admin",
+      hasTotp: true,
+      totpSecret: String(r.totp_secret),
+      active: Boolean(r.active),
+      createdAt: Number(r.created_at),
+    },
   };
 }
 
