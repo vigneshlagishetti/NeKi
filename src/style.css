@@ -670,6 +670,14 @@ section {
   max-width: 95%;
   margin: auto auto 9px;
   object-fit: contain;
+  background: #ffffff;
+  border-radius: 12px;
+  padding: 6px;
+  transition: transform 0.2s ease;
+}
+
+.product:hover .plink .photo {
+  transform: scale(1.03);
 }
 .product .between {
   flex-wrap: wrap;
@@ -1631,7 +1639,12 @@ dialog::backdrop {
   text-align: center;
 }
 .detail .photo {
-  height: 175px;
+  height: 185px;
+  background: #ffffff;
+  border: 1px solid #e2ebe5;
+  border-radius: 16px;
+  padding: 12px;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.06);
 }
 .item {
   border-bottom: 1px solid var(--edge);
@@ -1639,9 +1652,13 @@ dialog::backdrop {
   font-size: 14px;
 }
 .item .photo {
-  width: 44px;
-  height: 48px;
+  width: 50px;
+  height: 50px;
   object-fit: contain;
+  background: #ffffff;
+  border: 1px solid #e6eee8;
+  border-radius: 10px;
+  padding: 3px;
 }
 .item small {
   margin-top: 4px;
@@ -6512,6 +6529,11 @@ a.outline {
 }
 
 @media (max-width: 480px) {
+  .inv-smart-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .inv-te-edit-row {
     grid-template-columns: 1fr;
   }
@@ -6592,6 +6614,62 @@ a.outline {
 .inv-quick-compact {
   padding: 10px 12px !important;
   gap: 6px !important;
+}
+
+.studio-photo-box {
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: #f8fbff;
+  border: 1px solid #d5e2f3;
+}
+
+.studio-preview-frame {
+  width: 76px;
+  height: 76px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid #dbe4ea;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  flex-shrink: 0;
+  padding: 4px;
+}
+
+.studio-preview-frame .photo,
+.studio-preview-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.studio-empty-label {
+  font-size: 11px;
+  color: #64748b;
+  text-align: center;
+}
+
+.studio-actions-row {
+  gap: 6px;
+}
+
+.studio-actions-row button,
+.studio-actions-row label {
+  min-height: 33px !important;
+  padding: 4px 10px !important;
+  font-size: 12px !important;
+}
+
+.studio-status-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #0e6b4a;
+  font-size: 12px;
+  font-weight: 700;
 }
 
 @media (max-width: 640px) {

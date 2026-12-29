@@ -1951,3 +1951,505 @@ export async function scanListPhoto(
     await Promise.all(files.map((f) => unlink(f).catch(() => {})));
   }
 }
+
+export type StudioPhotoMode = "standard" | "ai_pro";
+
+export type StudioPhotoResult = {
+  image: string;
+  enhanced: boolean;
+  bgRemoved: boolean;
+  boundsUsed: boolean;
+  engine: string;
+  elapsedMs: number;
+};
+
+async function runNanoBananaStudioEdit(
+  uprightBuf: Buffer,
+): Promise<Buffer | undefined> {
+  const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
+  if (!geminiKey) return undefined;
+  const jpg = await sharp(uprightBuf)
+    .resize({ width: 768, height: 768, fit: "inside", withoutEnlargement: true })
+    .jpeg({ quality: 88 })
+    .toBuffer();
+  const base64Img = jpg.toString("base64");
+  const { ai } = getGeminiVisionClients(geminiKey);
+  const prompt =
+    "Edit this grocery or household product photo into a crisp Amazon e-commerce main catalog image: completely remove any hands, fingers, tables, counters, shelves, or room background; stand the single primary product upright, straight, clean, and centered on a pure solid white (#FFFFFF) studio background with balanced bright studio lighting and a soft faint natural shadow underneath the base. Preserve the exact brand logo, colors, typography, and printed net weight labels accurately.";
+  for (const model of ["gemini-3.1-flash-image", "gemini-nano-banana-2.1"]) {
+    try {
+      const interaction: any = await Promise.race([
+        ai.interactions.create({
+          model,
+          input: [
+            { type: "text", text: prompt },
+            {
+              type: "image",
+              mime_type: "image/jpeg",
+              data: base64Img,
+            },
+          ],
+          store: false,
+        }),
+        new Promise<never>((_, rej) =>
+          setTimeout(() => rej(new Error("timeout")), 8500),
+        ),
+      ]);
+      const outData =
+        interaction?.output_image?.data ||
+        interaction?.outputs?.find?.((o: any) => o?.type === "image" && o?.data)?.data;
+      if (typeof outData === "string" && outData.length > 200) {
+        return Buffer.from(outData, "base64");
+      }
+    } catch {
+      // Try next active Nano Banana model or fall back to exact pixel cutout
+    }
+  }
+  return undefined;
+}
+
+async function detectProductSubjectBox(
+  buf: Buffer,
+): Promise<[number, number, number, number] | undefined> {
+  const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
+  if (!geminiKey) return undefined;
+  try {
+    const thumb = await sharp(buf)
+      .rotate()
+      .resize({ width: 384, height: 384, fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: 72 })
+      .toBuffer();
+    const { aiBeta } = getGeminiVisionClients(geminiKey);
+    const configured = (process.env.GEMINI_VISION_MODEL || "").trim();
+    const model = configured || "gemini-3.1-flash-lite-preview";
+    const res = await Promise.race([
+      aiBeta.models.generateContent({
+        model,
+        contents: [
+          'Locate ONLY the primary retail product (bottle, packet, soap, box, jar, or pouch) in this photo. Exclude hands, fingers, table, shelves, and room background. Reply with JSON: {"box_2d":[ymin,xmin,ymax,xmax]} where coordinates are integers 0..1000.',
+          {
+            inlineData: {
+              mimeType: "image/jpeg",
+              data: thumb.toString("base64"),
+            },
+          },
+        ],
+        config: {
+          responseMimeType: "application/json",
+          temperature: 0.05,
+          maxOutputTokens: 90,
+          thinkingConfig: { thinkingLevel: "minimal" as any },
+        },
+      }),
+      new Promise<never>((_, rej) =>
+        setTimeout(() => rej(new Error("timeout")), 2200),
+      ),
+    ]);
+    const parsed = safeParseAiJson(res?.text || "");
+    const b = Array.isArray(parsed?.box_2d) ? parsed.box_2d.map(Number) : undefined;
+    if (
+      b &&
+      b.length === 4 &&
+      b.every((n: number) => Number.isFinite(n)) &&
+      b[0] >= 0 &&
+      b[1] >= 0 &&
+      b[2] <= 1000 &&
+      b[3] <= 1000 &&
+      b[2] - b[0] >= 80 &&
+      b[3] - b[1] >= 80 &&
+      (b[2] - b[0]) * (b[3] - b[1]) >= 25000
+    ) {
+      return [b[0], b[1], b[2], b[3]];
+    }
+  } catch {
+    // Fall back silently to deterministic cutout
+  }
+  return undefined;
+}
+
+/**
+ * Converts a camera/uploaded grocery photo into an Amazon-style white-background
+ * product studio image (`#FFFFFF`, auto-cropped, color & lighting boosted, grounded shadow)
+ * without distorting printed packet labels or logos.
+ */
+export async function enhanceAmazonStudioPhoto(
+  imageDataUrl: string,
+  mode: StudioPhotoMode = "standard",
+): Promise<StudioPhotoResult> {
+  const started = Date.now();
+  const match = String(imageDataUrl || "").match(
+    /^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/,
+  );
+  if (!match) throw new Error("Unsupported image format");
+  const rawBuf = Buffer.from(match[2], "base64");
+  if (!rawBuf.length || rawBuf.length > 12_000_000) {
+    throw new Error("Photo size must be under 12 MB");
+  }
+
+  // Normalize upright RGB working image + parallel AI subject box lookup
+  const uprightBuf = await sharp(rawBuf, { limitInputPixels: 24_000_000 })
+    .rotate()
+    .resize({ width: 900, height: 900, fit: "inside", withoutEnlargement: true })
+    .removeAlpha()
+    .toBuffer();
+
+  if (mode === "ai_pro") {
+    const proBuf = await runNanoBananaStudioEdit(uprightBuf);
+    if (proBuf?.length) {
+      try {
+        const trimmed = await sharp(proBuf)
+          .rotate()
+          .flatten({ background: "#ffffff" })
+          .trim({ threshold: 14 })
+          .resize(680, 680, { fit: "inside" })
+          .toBuffer();
+        const canvasSize = 800;
+        const proOut = await sharp({
+          create: {
+            width: canvasSize,
+            height: canvasSize,
+            channels: 3,
+            background: { r: 255, g: 255, b: 255 },
+          },
+        })
+          .composite([{ input: trimmed, gravity: "center" }])
+          .jpeg({ quality: 90 })
+          .toBuffer();
+        return {
+          image: `data:image/jpeg;base64,${proOut.toString("base64")}`,
+          enhanced: true,
+          bgRemoved: true,
+          boundsUsed: true,
+          engine: "Nano Banana AI Studio Pro",
+          elapsedMs: Date.now() - started,
+        };
+      } catch {
+        // Fall through cleanly to pixel-exact studio cutout
+      }
+    }
+  }
+
+  const [hiMeta, geminiBox] = await Promise.all([
+    sharp(uprightBuf).metadata(),
+    detectProductSubjectBox(uprightBuf),
+  ]);
+
+  const hiW = hiMeta.width || 640;
+  const hiH = hiMeta.height || 640;
+
+  // Work on a compact mask grid (max 360px) for fast deterministic cutout
+  const scale = Math.min(1, 360 / Math.max(hiW, hiH));
+  const mw = Math.max(24, Math.round(hiW * scale));
+  const mh = Math.max(24, Math.round(hiH * scale));
+  const { data: smallRgb } = await sharp(uprightBuf)
+    .resize(mw, mh, { fit: "fill" })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  // Compute luminance + Sobel edge magnitude at every mask pixel
+  const total = mw * mh;
+  const lum = new Float32Array(total);
+  for (let i = 0; i < total; i++) {
+    const o = i * 3;
+    lum[i] =
+      0.299 * smallRgb[o] + 0.587 * smallRgb[o + 1] + 0.114 * smallRgb[o + 2];
+  }
+  const edge = new Float32Array(total);
+  for (let y = 1; y < mh - 1; y++) {
+    for (let x = 1; x < mw - 1; x++) {
+      const idx = y * mw + x;
+      const gx =
+        -lum[idx - mw - 1] +
+        lum[idx - mw + 1] -
+        2 * lum[idx - 1] +
+        2 * lum[idx + 1] -
+        lum[idx + mw - 1] +
+        lum[idx + mw + 1];
+      const gy =
+        -lum[idx - mw - 1] -
+        2 * lum[idx - mw] -
+        lum[idx - mw + 1] +
+        lum[idx + mw - 1] +
+        2 * lum[idx + mw] +
+        lum[idx + mw + 1];
+      edge[idx] = Math.hypot(gx, gy) * 0.25;
+    }
+  }
+
+  // Convert optional normalized [ymin, xmin, ymax, xmax] -> pixel bounds + protected inner core
+  const box = geminiBox
+    ? {
+        ymin: Math.max(0, Math.floor((geminiBox[0] / 1000) * mh) - Math.round(mh * 0.025)),
+        xmin: Math.max(0, Math.floor((geminiBox[1] / 1000) * mw) - Math.round(mw * 0.025)),
+        ymax: Math.min(mh - 1, Math.ceil((geminiBox[2] / 1000) * mh) + Math.round(mh * 0.025)),
+        xmax: Math.min(mw - 1, Math.ceil((geminiBox[3] / 1000) * mw) + Math.round(mw * 0.025)),
+      }
+    : undefined;
+  const core = box
+    ? {
+        ymin: Math.round(box.ymin + (box.ymax - box.ymin) * 0.22),
+        ymax: Math.round(box.ymax - (box.ymax - box.ymin) * 0.22),
+        xmin: Math.round(box.xmin + (box.xmax - box.xmin) * 0.22),
+        xmax: Math.round(box.xmax - (box.xmax - box.xmin) * 0.22),
+      }
+    : {
+        ymin: Math.round(mh * 0.34),
+        ymax: Math.round(mh * 0.66),
+        xmin: Math.round(mw * 0.34),
+        xmax: Math.round(mw * 0.66),
+      };
+
+  // Sample border background color anchors (top, bottom, left, right margins)
+  const bgSamples: [number, number, number][] = [];
+  const sampleStep = Math.max(2, Math.floor(Math.min(mw, mh) / 28));
+  const addBorderSample = (x: number, y: number) => {
+    const o = (y * mw + x) * 3;
+    bgSamples.push([smallRgb[o], smallRgb[o + 1], smallRgb[o + 2]]);
+  };
+  for (let x = 0; x < mw; x += sampleStep) {
+    addBorderSample(x, 0);
+    addBorderSample(x, Math.min(mh - 1, 2));
+    addBorderSample(x, mh - 1);
+    addBorderSample(x, Math.max(0, mh - 3));
+  }
+  for (let y = 0; y < mh; y += sampleStep) {
+    addBorderSample(0, y);
+    addBorderSample(Math.min(mw - 1, 2), y);
+    addBorderSample(mw - 1, y);
+    addBorderSample(Math.max(0, mw - 3), y);
+  }
+
+  const colorDist = (
+    o: number,
+    refR: number,
+    refG: number,
+    refB: number,
+  ): number => {
+    const dr = smallRgb[o] - refR;
+    const dg = smallRgb[o + 1] - refG;
+    const db = smallRgb[o + 2] - refB;
+    return Math.sqrt(dr * dr + dg * dg + db * db);
+  };
+
+  const minBgClusterDist = (o: number): number => {
+    let best = 999;
+    for (let s = 0; s < bgSamples.length; s++) {
+      const d = colorDist(o, bgSamples[s][0], bgSamples[s][1], bgSamples[s][2]);
+      if (d < best) {
+        best = d;
+        if (best <= 8) break;
+      }
+    }
+    return best;
+  };
+
+  // Multi-seed edge-aware BFS flood fill from all outer edges (plus outside Gemini subject box)
+  const bgMask = new Uint8Array(total); // 1 = background
+  const queue = new Int32Array(total);
+  let qHead = 0;
+  let qTail = 0;
+
+  const pushBg = (idx: number) => {
+    if (bgMask[idx]) return;
+    bgMask[idx] = 1;
+    queue[qTail++] = idx;
+  };
+
+  for (let x = 0; x < mw; x++) {
+    pushBg(x);
+    pushBg((mh - 1) * mw + x);
+  }
+  for (let y = 1; y < mh - 1; y++) {
+    pushBg(y * mw);
+    pushBg(y * mw + (mw - 1));
+  }
+  // Any region strictly outside Gemini's product bounding box (+ margin) is erased cleanly
+  if (box) {
+    for (let y = 0; y < mh; y++) {
+      for (let x = 0; x < mw; x++) {
+        if (x < box.xmin || x > box.xmax || y < box.ymin || y > box.ymax) {
+          pushBg(y * mw + x);
+        }
+      }
+    }
+  }
+
+  while (qHead < qTail) {
+    const cur = queue[qHead++];
+    const cx = cur % mw;
+    const cy = (cur - cx) / mw;
+    const co = cur * 3;
+    const curOutsideBox = Boolean(
+      box && (cx < box.xmin || cx > box.xmax || cy < box.ymin || cy > box.ymax),
+    );
+    const nbrs = [
+      cx > 0 ? cur - 1 : -1,
+      cx < mw - 1 ? cur + 1 : -1,
+      cy > 0 ? cur - mw : -1,
+      cy < mh - 1 ? cur + mw : -1,
+    ];
+    for (let k = 0; k < 4; k++) {
+      const nxt = nbrs[k];
+      if (nxt < 0 || bgMask[nxt]) continue;
+      const nx = nxt % mw;
+      const ny = (nxt - nx) / mw;
+      // Never punch into the protected core center unless the center color itself is near-identical flat border white/gray
+      const inCore =
+        nx >= core.xmin && nx <= core.xmax && ny >= core.ymin && ny <= core.ymax;
+      const no = nxt * 3;
+      const stepDiff = colorDist(no, smallRgb[co], smallRgb[co + 1], smallRgb[co + 2]);
+      const borderDist = minBgClusterDist(no);
+      const edgeMag = edge[nxt];
+
+      if (inCore) continue;
+      if (curOutsideBox && edgeMag < 28 && stepDiff < 42) {
+        pushBg(nxt);
+        continue;
+      }
+      if (edgeMag < 18 && (borderDist < 34 || stepDiff < 18) && borderDist < 62) {
+        pushBg(nxt);
+      }
+    }
+  }
+
+  // Smooth alpha map (0..255): 1-ring boundary feathering
+  const alphaSmall = Buffer.alloc(total);
+  let fgCount = 0;
+  let fgMinX = mw;
+  let fgMaxX = 0;
+  let fgMinY = mh;
+  let fgMaxY = 0;
+
+  for (let y = 0; y < mh; y++) {
+    for (let x = 0; x < mw; x++) {
+      const idx = y * mw + x;
+      if (!bgMask[idx]) {
+        // Count how many 4-neighbors are background for smooth anti-aliased edge
+        let bgNbr = 0;
+        if (x === 0 || bgMask[idx - 1]) bgNbr++;
+        if (x === mw - 1 || bgMask[idx + 1]) bgNbr++;
+        if (y === 0 || bgMask[idx - mw]) bgNbr++;
+        if (y === mh - 1 || bgMask[idx + mw]) bgNbr++;
+        alphaSmall[idx] = bgNbr >= 3 ? 90 : bgNbr >= 2 ? 175 : bgNbr === 1 ? 228 : 255;
+        fgCount++;
+        if (x < fgMinX) fgMinX = x;
+        if (x > fgMaxX) fgMaxX = x;
+        if (y < fgMinY) fgMinY = y;
+        if (y > fgMaxY) fgMaxY = y;
+      }
+    }
+  }
+
+  const fgRatio = fgCount / Math.max(1, total);
+  const validCutout =
+    fgRatio >= 0.04 &&
+    fgMaxX - fgMinX >= Math.round(mw * 0.12) &&
+    fgMaxY - fgMinY >= Math.round(mh * 0.12);
+
+  // Enhance lighting, clarity, and sharpness on product RGB (preserving label text pixels)
+  const enhancedRgbBuf = await sharp(uprightBuf)
+    .modulate({ brightness: 1.04, saturation: 1.11 })
+    .linear(1.06, -5)
+    .sharpen({ sigma: 0.85, m1: 0.7, m2: 1.3 })
+    .toBuffer();
+
+  const canvasSize = 800;
+  const targetFit = 672; // ~84% Amazon main-image frame fill
+
+  if (!validCutout) {
+    // Edge case (e.g., blank uniform input or borderless full-frame texture): clean white studio center
+    const fitted = await sharp(enhancedRgbBuf)
+      .resize(targetFit, targetFit, { fit: "inside" })
+      .toBuffer();
+    const out = await sharp({
+      create: {
+        width: canvasSize,
+        height: canvasSize,
+        channels: 3,
+        background: { r: 255, g: 255, b: 255 },
+      },
+    })
+      .composite([{ input: fitted, gravity: "center" }])
+      .jpeg({ quality: 90 })
+      .toBuffer();
+    return {
+      image: `data:image/jpeg;base64,${out.toString("base64")}`,
+      enhanced: true,
+      bgRemoved: false,
+      boundsUsed: Boolean(geminiBox),
+      engine: geminiBox ? "Vinsa Amazon Studio (Gemini Focus)" : "Vinsa Amazon Studio",
+      elapsedMs: Date.now() - started,
+    };
+  }
+
+  // Upscale soft alpha mask smoothly to hi-res and attach as alpha channel
+  const hiAlpha = await sharp(alphaSmall, {
+    raw: { width: mw, height: mh, channels: 1 },
+  })
+    .resize(hiW, hiH, { kernel: "cubic" })
+    .blur(0.75)
+    .toBuffer();
+
+  const cutLeft = Math.max(0, Math.floor((fgMinX / mw) * hiW) - 4);
+  const cutTop = Math.max(0, Math.floor((fgMinY / mh) * hiH) - 4);
+  const cutRight = Math.min(hiW, Math.ceil(((fgMaxX + 1) / mw) * hiW) + 4);
+  const cutBottom = Math.min(hiH, Math.ceil(((fgMaxY + 1) / mh) * hiH) + 4);
+  const cutW = Math.max(16, cutRight - cutLeft);
+  const cutH = Math.max(16, cutBottom - cutTop);
+
+  const cutoutPng = await sharp(enhancedRgbBuf)
+    .joinChannel(hiAlpha, { raw: { width: hiW, height: hiH, channels: 1 } })
+    .extract({ left: cutLeft, top: cutTop, width: cutW, height: cutH })
+    .resize(targetFit, targetFit, { fit: "inside" })
+    .png()
+    .toBuffer();
+
+  const cutMeta = await sharp(cutoutPng).metadata();
+  const cw = cutMeta.width || targetFit;
+  const ch = cutMeta.height || targetFit;
+  const ox = Math.round((canvasSize - cw) / 2);
+  const oy = Math.max(24, Math.round((canvasSize - ch) / 2) - 8);
+
+  // Subtle realistic elliptical contact shadow under base of cutout (Amazon look)
+  const shadowRx = Math.max(30, Math.round(cw * 0.42));
+  const shadowRy = Math.max(8, Math.round(Math.min(20, ch * 0.045)));
+  const shadowCy = Math.min(canvasSize - shadowRy - 12, oy + ch - Math.round(shadowRy * 0.35));
+  const shadowSvg = Buffer.from(
+    `<svg width="${canvasSize}" height="${canvasSize}" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <radialGradient id="s" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#0f172a" stop-opacity="0.16"/>
+          <stop offset="65%" stop-color="#0f172a" stop-opacity="0.06"/>
+          <stop offset="100%" stop-color="#0f172a" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <ellipse cx="${Math.round(canvasSize / 2)}" cy="${shadowCy}" rx="${shadowRx}" ry="${shadowRy}" fill="url(#s)"/>
+    </svg>`,
+  );
+
+  const studioJpeg = await sharp({
+    create: {
+      width: canvasSize,
+      height: canvasSize,
+      channels: 3,
+      background: { r: 255, g: 255, b: 255 },
+    },
+  })
+    .composite([
+      { input: shadowSvg, left: 0, top: 0 },
+      { input: cutoutPng, left: ox, top: oy },
+    ])
+    .jpeg({ quality: 90 })
+    .toBuffer();
+
+  return {
+    image: `data:image/jpeg;base64,${studioJpeg.toString("base64")}`,
+    enhanced: true,
+    bgRemoved: true,
+    boundsUsed: Boolean(geminiBox),
+    engine: geminiBox
+      ? "Vinsa Amazon Studio AI (BG Removed + Enhanced)"
+      : "Vinsa Amazon Studio (BG Removed + Enhanced)",
+    elapsedMs: Date.now() - started,
+  };
+}

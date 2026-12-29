@@ -328,6 +328,70 @@ test("All camera & scanner routes: headers, RBAC guards, multi-angle 360, QR, pr
     assert.match(billScan.json.text || "", /sunflower oil/i);
     assert.match(billScan.json.text || "", /165/);
     assert.match(billScan.json.text || "", /12/);
+
+    // 8. POST /api/ai/studio-photo (Amazon white background cutout + RBAC guard)
+    const tablePhotoSvg = Buffer.from(
+      `<svg width="400" height="400" xmlns="http://www.w3.org/2000/svg">
+        <rect width="400" height="400" fill="#b45309"/>
+        <rect x="110" y="70" width="180" height="260" rx="14" fill="#1d4ed8"/>
+        <text x="200" y="210" font-size="24" font-weight="bold" fill="#ffffff" text-anchor="middle" font-family="Arial">PARACHUTE</text>
+      </svg>`,
+    );
+    const tablePhotoPng = await sharp(tablePhotoSvg).png().toBuffer();
+    const tableDataUrl = `data:image/png;base64,${tablePhotoPng.toString("base64")}`;
+
+    const custStudio = await customer.call(
+      "/api/ai/studio-photo",
+      { image: tableDataUrl },
+      false,
+    );
+    assert.equal(custStudio.ok, false, "Customer must not call studio-photo");
+
+    const studioRes = await owner.call("/api/ai/studio-photo", {
+      image: tableDataUrl,
+    });
+    assert.equal(studioRes.ok, true, "Merchant studio-photo must succeed");
+    assert.equal(studioRes.json.bgRemoved, true);
+    assert.match(studioRes.json.image || "", /^data:image\/jpeg;base64,/);
+    const outBuf = Buffer.from(studioRes.json.image.split(",")[1], "base64");
+    const outPixels = await sharp(outBuf).raw().toBuffer({ resolveWithObject: true });
+    const tlIdx = 0; // (0, 0) top-left corner must now be pure white studio #FFFFFF
+    assert.ok(
+      outPixels.data[tlIdx] >= 245 &&
+        outPixels.data[tlIdx + 1] >= 245 &&
+        outPixels.data[tlIdx + 2] >= 245,
+      `Expected pure white corner after BG removal, got rgb(${outPixels.data[tlIdx]},${outPixels.data[tlIdx + 1]},${outPixels.data[tlIdx + 2]})`,
+    );
+    // Center product pixel remains intact blue bottle
+    const midIdx = (400 * outPixels.info.width + 400) * outPixels.info.channels;
+    assert.ok(
+      outPixels.data[midIdx + 2] > outPixels.data[midIdx],
+      "Center product blue bottle pixel must remain preserved",
+    );
+
+    // 9. POST /api/ai/batch-studio-photos converts saved custom store photos to white-BG Amazon look
+    const stInit = await (await fetch(`${url}/api/state`)).json();
+    const firstProd = stInit.products[0];
+    await owner.call("/api/action", {
+      key: randomUUID(),
+      op: "product",
+      previous: firstProd.stock,
+      photo: tableDataUrl,
+      product: firstProd,
+    });
+    const batchRes = await owner.call("/api/ai/batch-studio-photos", {
+      mode: "standard",
+    });
+    assert.equal(batchRes.ok, true, "Batch studio cleanup must succeed");
+    assert.ok(batchRes.json.updatedCount >= 1, "At least 1 custom product photo updated");
+    const savedWebpResp = await fetch(`${url}/api/product-photo/pooja/${firstProd.id}`);
+    assert.equal(savedWebpResp.ok, true);
+    const savedWebpBuf = Buffer.from(await savedWebpResp.arrayBuffer());
+    const savedPixels = await sharp(savedWebpBuf).raw().toBuffer({ resolveWithObject: true });
+    assert.ok(
+      savedPixels.data[0] >= 245 && savedPixels.data[1] >= 245 && savedPixels.data[2] >= 245,
+      "Batch-converted product photo corner must be studio white #FFFFFF",
+    );
   } finally {
     srv.kill();
     await once(srv, "exit");
@@ -454,6 +518,7 @@ test("Real-time AI Camera, 360 Sweep, ProductPhotoPicker, Vision Search, Dealer 
     await dialog360.locator('img[alt="Side 4"]').waitFor({ timeout: 12000 });
     // Closes camera cleanly after sweep finishes and scans all 4 sides
     await dialog360.locator('img[alt="Scanned packet"]').waitFor();
+    await dialog360.getByText(/360° frames used for AI label reading only/i).waitFor();
     await dialog360.getByRole("button", { name: "Close" }).click();
 
     // C. ProductPhotoPicker in Edit Modal (Capture -> Snap photo -> Save -> Remove custom photo)

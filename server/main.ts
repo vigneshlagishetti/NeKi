@@ -162,7 +162,11 @@ import {
   writeAudit,
   writeCompliance,
 } from "./platform";
-import { scanListPhoto, scanProductInput } from "./scanner";
+import {
+  enhanceAmazonStudioPhoto,
+  scanListPhoto,
+  scanProductInput,
+} from "./scanner";
 
 process.loadEnvFile &&
   require("node:fs").existsSync(".env") &&
@@ -1061,6 +1065,123 @@ class Api {
     } catch (err: any) {
       throw new BadRequestException(err?.message || "Could not read list");
     }
+  }
+
+  @Post("ai/studio-photo") async studioPhoto(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    limit((req.ip || "local") + ":studio_photo", 30);
+    const id = await identity(req);
+    check(id.staff && id.storeId, "Staff login required");
+    check(
+      id.staffRole === "Owner" || id.staffRole === "Manager",
+      "Owner or Manager role required",
+    );
+    check(
+      typeof body?.image === "string" &&
+        body.image.startsWith("data:image/") &&
+        body.image.length < 16_000_000,
+      "Upload or snap a valid product image under 12 MB",
+    );
+    const mode = body?.mode === "ai_pro" ? "ai_pro" : "standard";
+    try {
+      return await enhanceAmazonStudioPhoto(body.image, mode);
+    } catch (err: any) {
+      throw new BadRequestException(
+        err?.message || "Could not enhance product photo",
+      );
+    }
+  }
+
+  @Post("ai/batch-studio-photos") async batchStudioPhotos(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    const started = Date.now();
+    limit((req.ip || "local") + ":batch_studio", 8);
+    const id = await identity(req);
+    check(id.staff && id.storeId, "Staff login required");
+    check(
+      id.staffRole === "Owner" || id.staffRole === "Manager",
+      "Owner or Manager role required",
+    );
+    const store = await resolveTargetStore(req, body?.store, undefined, id.storeId);
+    const mode = body?.mode === "ai_pro" ? "ai_pro" : "standard";
+    const candidates = store.doc.products.filter((p) => Boolean(p.photo));
+    const updatedIds: number[] = [];
+    const engines = new Set<string>();
+
+    for (let i = 0; i < candidates.length; i += 3) {
+      const slice = candidates.slice(i, i + 3);
+      await Promise.all(
+        slice.map(async (prod) => {
+          try {
+            const media = await getMedia(db, "product", store.id, String(prod.id));
+            if (!media?.length) return;
+            const jpg = await sharp(media)
+              .rotate()
+              .flatten({ background: "#ffffff" })
+              .jpeg({ quality: 90 })
+              .toBuffer();
+            const studio = await enhanceAmazonStudioPhoto(
+              `data:image/jpeg;base64,${jpg.toString("base64")}`,
+              mode,
+            );
+            const rawB64 = studio.image.split(",")[1];
+            if (!rawB64) return;
+            const webp = await sharp(Buffer.from(rawB64, "base64"))
+              .resize({
+                width: 600,
+                height: 600,
+                fit: "contain",
+                background: { r: 255, g: 255, b: 255, alpha: 1 },
+              })
+              .flatten({ background: "#ffffff" })
+              .webp({ quality: 90 })
+              .toBuffer();
+            await putMedia(db, "product", store.id, String(prod.id), webp);
+            updatedIds.push(prod.id);
+            engines.add(studio.engine);
+          } catch {
+            // Skip unreadable image smoothly without failing entire batch
+          }
+        }),
+      );
+    }
+
+    if (updatedIds.length > 0) {
+      await db.transaction(async (tx) => {
+        const locked = await lockStoreForUpdate(tx, store.id);
+        if (!locked) return;
+        const ts = Date.now();
+        for (const pid of updatedIds) {
+          const item = locked.doc.products.find((p) => p.id === pid);
+          if (item) {
+            item.photo = Math.max((item.photo || 1) + 1, ts);
+          }
+        }
+        await saveStoreDoc(tx, locked);
+      });
+      await writeAudit(db, {
+        actorRole: "Merchant",
+        actorId: id.memberId || id.storeId!,
+        storeId: store.id,
+        action: "batch_studio_photos",
+        target: `${updatedIds.length} products`,
+        reason: `Converted ${updatedIds.length} product photos to Amazon white-background studio look (${mode})`,
+      });
+      revision++;
+      notifyStore(store.id);
+    }
+
+    return {
+      updatedCount: updatedIds.length,
+      totalCustomPhotos: candidates.length,
+      updatedIds,
+      engine: Array.from(engines)[0] || "Vinsa Amazon Studio",
+      elapsedMs: Date.now() - started,
+    };
   }
 
   @Post("scan-product") async scanProduct(
@@ -3092,12 +3213,18 @@ class Api {
           .rotate()
           .resize(
             a.op === "product"
-              ? { width: 480, height: 480, fit: "inside", withoutEnlargement: true }
+              ? {
+                  width: 600,
+                  height: 600,
+                  fit: "contain",
+                  background: { r: 255, g: 255, b: 255, alpha: 1 },
+                }
               : a.op === "settings"
                 ? { width: 720, height: 720, fit: "inside", withoutEnlargement: true }
                 : { width: 1400, withoutEnlargement: true },
           )
-          .webp()
+          .flatten(a.op === "product" ? { background: "#ffffff" } : false)
+          .webp({ quality: 90 })
           .toBuffer();
       } catch {
         throw new BadRequestException("Choose a valid photo under 3 MB");

@@ -549,6 +549,40 @@ function readImageFile(
   reader.readAsDataURL(file);
 }
 
+async function requestStudioPhoto(
+  imageDataUrl: string,
+  mode: "standard" | "ai_pro" = "standard",
+): Promise<{
+  image: string;
+  enhanced: boolean;
+  bgRemoved: boolean;
+  engine: string;
+} | undefined> {
+  const ac = new AbortController();
+  const tid = window.setTimeout(() => ac.abort(), mode === "ai_pro" ? 11000 : 9000);
+  try {
+    const r = await fetch("/api/ai/studio-photo", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-neki": "merchant",
+      },
+      signal: ac.signal,
+      body: JSON.stringify({ image: imageDataUrl, mode }),
+    });
+    if (!r.ok) return undefined;
+    const d = await r.json();
+    if (d && typeof d.image === "string" && d.image.startsWith("data:image/")) {
+      return d;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  } finally {
+    window.clearTimeout(tid);
+  }
+}
+
 function ProductPhotoPicker({
   product,
   photo,
@@ -564,8 +598,15 @@ function ProductPhotoPicker({
   onRemove: () => void;
   notice: (s: string, failure?: boolean) => void;
 }) {
+  const { state: appState } = useApp();
+  const storeId = appState.store?.id || "pooja";
   const videoRef = useRef<HTMLVideoElement>(null);
+  const studioSeqRef = useRef(0);
   const [cameraOn, setCameraOn] = useState(false);
+  const [studioMode, setStudioMode] = useState(true);
+  const [studioBusy, setStudioBusy] = useState(false);
+  const [studioNote, setStudioNote] = useState("");
+  const [rawPhoto, setRawPhoto] = useState("");
 
   useEffect(() => {
     if (!cameraOn) return;
@@ -594,6 +635,63 @@ function ProductPhotoPicker({
     };
   }, [cameraOn]);
 
+  async function applyStudioOrPass(
+    dataUrl: string,
+    forceEnhance = false,
+    proMode: "standard" | "ai_pro" = "standard",
+  ) {
+    setRawPhoto(dataUrl);
+    onSelect(dataUrl);
+    if (!studioMode && !forceEnhance) {
+      setStudioNote("");
+      return;
+    }
+    const seq = ++studioSeqRef.current;
+    setStudioBusy(true);
+    setStudioNote(
+      proMode === "ai_pro"
+        ? "AI Studio Pro: removing hands & relighting…"
+        : "Removing background & enhancing…",
+    );
+    const res = await requestStudioPhoto(dataUrl, proMode);
+    if (seq !== studioSeqRef.current) return;
+    setStudioBusy(false);
+    if (res?.image) {
+      onSelect(res.image);
+      setStudioNote(`${res.engine || "Amazon Studio"} ✓`);
+    } else {
+      setStudioNote("");
+    }
+  }
+
+  async function enhanceExistingSavedPhoto(proMode: "standard" | "ai_pro" = "standard") {
+    if (!product.photo || removed) return;
+    const seq = ++studioSeqRef.current;
+    setStudioBusy(true);
+    setStudioNote("Removing background & enhancing…");
+    try {
+      const resp = await fetch(
+        `/api/product-photo/${encodeURIComponent(storeId)}/${product.id}?v=${product.photo}`,
+      );
+      if (!resp.ok) throw new Error("fetch failed");
+      const blob = await resp.blob();
+      const rawUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("read failed"));
+        reader.readAsDataURL(blob);
+      });
+      if (seq !== studioSeqRef.current) return;
+      await applyStudioOrPass(rawUrl, true, proMode);
+    } catch {
+      if (seq === studioSeqRef.current) {
+        setStudioBusy(false);
+        setStudioNote("");
+        notice("Could not load existing photo for studio enhance", true);
+      }
+    }
+  }
+
   async function capturePhoto() {
     const video = videoRef.current;
     if (!video || !(await waitForVideoFrame(video))) {
@@ -601,25 +699,42 @@ function ProductPhotoPicker({
       return;
     }
     const canvas = document.createElement("canvas");
-    onSelect(encodeVideoFrame(video, canvas, 1280, 0.88));
+    const rawUrl = encodeVideoFrame(video, canvas, 1280, 0.88);
     setCameraOn(false);
+    void applyStudioOrPass(rawUrl);
   }
 
   return (
-    <div className="stack photo-picker">
-      <div className="row">
-        {photo ? (
-          <img
-            className="photo"
-            src={photo}
-            alt={product.name || "New photo"}
-          />
-        ) : !removed ? (
-          <Photo p={product} />
-        ) : null}
-        <div className="stack grow">
-          <small>Product photo (capture or upload)</small>
-          <div className="row wrap">
+    <div className="stack photo-picker studio-photo-box">
+      <div className="row wrap" style={{ alignItems: "flex-start" }}>
+        <div className="studio-preview-frame">
+          {photo ? (
+            <img
+              className="photo studio-preview-img"
+              src={photo}
+              alt={product.name || "New photo"}
+            />
+          ) : !removed ? (
+            <Photo p={product} />
+          ) : (
+            <small className="studio-empty-label">No photo</small>
+          )}
+        </div>
+        <div className="stack grow" style={{ gap: 6, minWidth: 0 }}>
+          <div className="row between wrap" style={{ gap: 6 }}>
+            <small>
+              <b>Main Product Photo</b> (Amazon white background)
+            </small>
+            <label className="row" style={{ gap: 5, fontSize: 12, fontWeight: 600 }}>
+              <input
+                type="checkbox"
+                checked={studioMode}
+                onChange={(e) => setStudioMode(e.target.checked)}
+              />
+              Auto Erase BG &amp; Enhance
+            </label>
+          </div>
+          <div className="row wrap studio-actions-row">
             <button
               type="button"
               className="outline"
@@ -644,16 +759,88 @@ function ProductPhotoPicker({
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   readImageFile(file, 3000000, notice, (url) => {
-                    onSelect(url);
                     setCameraOn(false);
+                    void applyStudioOrPass(url);
                   });
                   e.target.value = "";
                 }}
               />
             </label>
+            {rawPhoto ? (
+              <>
+                <button
+                  type="button"
+                  className="outline blue-tint"
+                  disabled={studioBusy}
+                  onClick={() => void applyStudioOrPass(rawPhoto, true, "standard")}
+                >
+                  <Sparkles size={14} /> {studioBusy ? "Enhancing..." : "Erase BG"}
+                </button>
+                <button
+                  type="button"
+                  className="outline blue-tint"
+                  disabled={studioBusy}
+                  title="AI removes hands/counters and straightens product upright"
+                  onClick={() => void applyStudioOrPass(rawPhoto, true, "ai_pro")}
+                >
+                  <Sparkles size={14} /> AI Studio Pro
+                </button>
+                {photo !== rawPhoto && (
+                  <button
+                    type="button"
+                    className="outline"
+                    onClick={() => {
+                      studioSeqRef.current += 1;
+                      setStudioBusy(false);
+                      onSelect(rawPhoto);
+                      setStudioNote("Showing original photo");
+                    }}
+                  >
+                    Use original
+                  </button>
+                )}
+              </>
+            ) : (
+              product.photo &&
+              !removed && (
+                <>
+                  <button
+                    type="button"
+                    className="outline blue-tint"
+                    disabled={studioBusy}
+                    onClick={() => void enhanceExistingSavedPhoto("standard")}
+                  >
+                    <Sparkles size={14} /> {studioBusy ? "Enhancing..." : "Erase BG & Enhance"}
+                  </button>
+                  <button
+                    type="button"
+                    className="outline blue-tint"
+                    disabled={studioBusy}
+                    onClick={() => void enhanceExistingSavedPhoto("ai_pro")}
+                  >
+                    <Sparkles size={14} /> AI Studio Pro
+                  </button>
+                </>
+              )
+            )}
           </div>
+          {studioNote && (
+            <small className="studio-status-note">
+              <Sparkles size={12} /> {studioNote}
+            </small>
+          )}
           {(photo || (product.photo && !removed)) && (
-            <button type="button" className="cancel-link" onClick={onRemove}>
+            <button
+              type="button"
+              className="cancel-link"
+              onClick={() => {
+                studioSeqRef.current += 1;
+                setStudioBusy(false);
+                setRawPhoto("");
+                setStudioNote("");
+                onRemove();
+              }}
+            >
               Remove custom photo
             </button>
           )}
@@ -764,7 +951,16 @@ function ScanStockModal({
   const [scanning, setScanning] = useState(false);
   const [autoNote, setAutoNote] = useState("");
   const [preview, setPreview] = useState("");
-  const [keepPhoto, setKeepPhoto] = useState(true);
+  const [mainPhoto, setMainPhoto] = useState("");
+  const [rawMainPhoto, setRawMainPhoto] = useState("");
+  const [studioAuto, setStudioAuto] = useState(true);
+  const [studioBusy, setStudioBusy] = useState(false);
+  const [studioNote, setStudioNote] = useState("");
+  const [from360, setFrom360] = useState(false);
+  const [studioPanelOpen, setStudioPanelOpen] = useState(false);
+  const [mainCamOn, setMainCamOn] = useState(false);
+  const mainVideoRef = useRef<HTMLVideoElement>(null);
+  const studioSeqRef = useRef(0);
   const [engine, setEngine] = useState("");
   const [rawText, setRawText] = useState("");
   const [appendBack, setAppendBack] = useState(false);
@@ -804,6 +1000,7 @@ function ScanStockModal({
       liveTriggerRef.current = undefined;
       return;
     }
+    setMainCamOn(false);
     usedCameraRef.current = true;
     let cancelled = false;
     let stream: MediaStream | undefined;
@@ -882,6 +1079,7 @@ function ScanStockModal({
         if (localHit) {
           const snap = encodeVideoFrame(video, canvas, 896, 0.86);
           setPreview(snap);
+          void processMainPhoto(snap);
           setEngine("Instant Barcode AI Match");
           setRawText(detectedBarcode);
           setMatchedId(localHit.id);
@@ -945,7 +1143,9 @@ function ScanStockModal({
         lastScannedSample = sample;
       }
       if (ok && !cancelled && prefsRef.current.autoLock) {
-        setPreview(encodeVideoFrame(video, canvas, 960, 0.86));
+        const hi = encodeVideoFrame(video, canvas, 960, 0.86);
+        setPreview(hi);
+        void processMainPhoto(hi);
         setCameraOn(false);
       }
     }
@@ -1013,6 +1213,78 @@ function ScanStockModal({
       }
     };
   }, [cameraOn, selectedDeviceId]);
+
+  useEffect(() => {
+    if (!mainCamOn) return;
+    let cancelled = false;
+    let stream: MediaStream | undefined;
+    (async () => {
+      try {
+        const cam = await openHighResCamera({
+          deviceId: selectedDeviceId || undefined,
+          facingMode: "environment",
+        });
+        stream = cam.stream;
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        if (mainVideoRef.current) {
+          mainVideoRef.current.srcObject = stream;
+          await mainVideoRef.current.play().catch(() => {});
+        }
+      } catch {
+        notice("Camera unavailable — upload a main photo instead", true);
+        setMainCamOn(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      stream?.getTracks().forEach((t) => t.stop());
+    };
+  }, [mainCamOn, selectedDeviceId]);
+
+  async function processMainPhoto(
+    rawUrl: string,
+    forceEnhance = false,
+    proMode: "standard" | "ai_pro" = "standard",
+  ) {
+    setRawMainPhoto(rawUrl);
+    setMainPhoto(rawUrl);
+    setFrom360(false);
+    if (!studioAuto && !forceEnhance) {
+      setStudioNote("");
+      return;
+    }
+    const seq = ++studioSeqRef.current;
+    setStudioBusy(true);
+    setStudioNote(
+      proMode === "ai_pro"
+        ? "AI Studio Pro: removing hands, straightening & relighting…"
+        : "Erasing background & enhancing like Amazon…",
+    );
+    const res = await requestStudioPhoto(rawUrl, proMode);
+    if (seq !== studioSeqRef.current) return;
+    setStudioBusy(false);
+    if (res?.image) {
+      setMainPhoto(res.image);
+      setStudioNote(`${res.engine || "Amazon Studio"} ✓`);
+    } else {
+      setStudioNote("");
+    }
+  }
+
+  async function snapMainPhoto() {
+    const video = mainVideoRef.current;
+    if (!video || !(await waitForVideoFrame(video))) {
+      notice("Camera frame not ready — tap Snap Main Photo again", true);
+      return;
+    }
+    const canvas = document.createElement("canvas");
+    const shot = encodeVideoFrame(video, canvas, 1280, 0.88);
+    setMainCamOn(false);
+    void processMainPhoto(shot, true);
+  }
 
   async function runScan(
     payload: {
@@ -1190,6 +1462,7 @@ function ScanStockModal({
         setPreview(dataUrl);
         setExtraAngles([]);
         setCameraOn(false);
+        void processMainPhoto(dataUrl);
         void runScan({ image: dataUrl, fast: false });
       }
     });
@@ -1219,6 +1492,7 @@ function ScanStockModal({
     setExtraAngles([]);
     setCameraOn(false);
     setAutoNote("");
+    void processMainPhoto(dataUrl);
     await runScan({
       image: dataUrl,
       barcode: detectedBarcode || undefined,
@@ -1286,6 +1560,13 @@ function ScanStockModal({
     }
     setCameraOn(false);
     setAutoNote("");
+    // Do not force 360° multi-angle sweep frames as the customer catalog profile photo
+    studioSeqRef.current += 1;
+    setStudioBusy(false);
+    setMainPhoto("");
+    setRawMainPhoto("");
+    setStudioNote("");
+    setFrom360(true);
     await runScan({
       images: frames,
       fast: false,
@@ -1299,8 +1580,10 @@ function ScanStockModal({
 
   function saveScanned(keepOpen: boolean) {
     scanSeqRef.current += 1;
+    studioSeqRef.current += 1;
     scanningRef.current = false;
     setScanning(false);
+    setStudioBusy(false);
     const addQty = Math.max(1, Math.round(Number(qty || 1)));
     const pricePaise = Math.max(1, Math.round(Number(priceInr) * 100));
     const afterSave = () => {
@@ -1310,6 +1593,12 @@ function ScanStockModal({
       }
       dirtyRef.current = false;
       setPreview("");
+      setMainPhoto("");
+      setRawMainPhoto("");
+      setStudioNote("");
+      setFrom360(false);
+      setStudioPanelOpen(false);
+      setMainCamOn(false);
       setExtraAngles([]);
       setEngine("");
       setRawText("");
@@ -1331,7 +1620,7 @@ function ScanStockModal({
       setCasesToAdd("");
       if (usedCameraRef.current) setCameraOn(true);
     };
-    const photoPayload = keepPhoto && preview ? { photo: preview } : {};
+    const photoPayload = mainPhoto ? { photo: mainPhoto } : {};
     const costPrice = costInr.trim()
       ? Math.max(0, Math.round(Number(costInr) * 100))
       : undefined;
@@ -1645,40 +1934,18 @@ function ScanStockModal({
           </div>
         )}
         {preview && (
-          <div className="stack">
-            <div className="row wrap" style={{ gap: 8 }}>
-              <img
-                src={preview}
-                alt="Scanned packet"
-                className="listphoto"
-                style={{ maxHeight: 110, width: "auto" }}
-              />
-              {extraAngles.map((ang, i) => (
-                <img
-                  key={i}
-                  src={ang}
-                  alt={`Side ${i + 2}`}
-                  className="listphoto"
-                  style={{ maxHeight: 110, width: "auto" }}
-                />
-              ))}
-            </div>
-            <div className="row between wrap" style={{ gap: 8 }}>
-              <label className="row">
-                <input
-                  type="checkbox"
-                  checked={keepPhoto}
-                  onChange={(e) => setKeepPhoto(e.target.checked)}
-                />
-                Keep scanned photo as product photo
-              </label>
+          <div className="stack" style={{ gap: 6 }}>
+            <div className="row between wrap" style={{ gap: 6 }}>
+              <small>
+                <b>Scanned AI Reference</b> ({1 + extraAngles.length} frame{extraAngles.length ? "s" : ""})
+              </small>
               <label
                 className="outline blue-tint"
                 style={{
                   cursor: "pointer",
                   display: "inline-flex",
                   alignItems: "center",
-                  minHeight: 32,
+                  minHeight: 30,
                   padding: "0 10px",
                   fontSize: 12,
                 }}
@@ -1697,7 +1964,168 @@ function ScanStockModal({
                 />
               </label>
             </div>
+            <div className="row wrap" style={{ gap: 8 }}>
+              <img
+                src={preview}
+                alt="Scanned packet"
+                className="listphoto"
+                style={{ maxHeight: 86, width: "auto" }}
+              />
+              {extraAngles.map((ang, i) => (
+                <img
+                  key={i}
+                  src={ang}
+                  alt={`Side ${i + 2}`}
+                  className="listphoto"
+                  style={{ maxHeight: 86, width: "auto" }}
+                />
+              ))}
+            </div>
           </div>
+        )}
+        {!preview && !from360 && !mainPhoto && !studioPanelOpen ? (
+          <button
+            type="button"
+            className="outline blue-tint"
+            onClick={() => setStudioPanelOpen(true)}
+          >
+            <Sparkles size={14} /> Main Product Photo (Upload / Erase BG)
+          </button>
+        ) : (
+        <div className="stack studio-photo-box">
+          <div className="row between wrap" style={{ gap: 6 }}>
+            <small>
+              <b>Main Storefront Product Photo</b> (Amazon white background)
+            </small>
+            <label className="row" style={{ gap: 5, fontSize: 12, fontWeight: 600 }}>
+              <input
+                type="checkbox"
+                checked={studioAuto}
+                onChange={(e) => setStudioAuto(e.target.checked)}
+              />
+              Auto Erase BG &amp; Enhance
+            </label>
+          </div>
+          {from360 && !mainPhoto && (
+            <small className="auth-warn-note">
+              360° frames used for AI label reading only. Upload or snap 1 clean Main Photo below (background will be erased like Amazon).
+            </small>
+          )}
+          <div className="row wrap" style={{ alignItems: "center", gap: 10 }}>
+            <div className="studio-preview-frame">
+              {mainPhoto ? (
+                <img
+                  src={mainPhoto}
+                  alt="Main product studio preview"
+                  className="photo studio-preview-img"
+                />
+              ) : (
+                <small className="studio-empty-label">No photo</small>
+              )}
+            </div>
+            <div className="stack grow" style={{ gap: 6, minWidth: 0 }}>
+              <div className="row wrap studio-actions-row">
+                <label
+                  className="outline blue-tint"
+                  style={{
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    minHeight: 34,
+                    padding: "0 10px",
+                    fontSize: 12.5,
+                  }}
+                >
+                  Upload Main Photo
+                  <input
+                    type="file"
+                    accept="image/*"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      readImageFile(file, 15000000, notice, (url) => {
+                        setMainCamOn(false);
+                        void processMainPhoto(url);
+                      });
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="outline"
+                  onClick={() => {
+                    setCameraOn(false);
+                    setMainCamOn((v) => !v);
+                  }}
+                >
+                  <Camera size={14} /> {mainCamOn ? "Stop photo cam" : "Snap Main Photo"}
+                </button>
+                {preview && !mainPhoto && (
+                  <button
+                    type="button"
+                    className="outline blue-tint"
+                    disabled={studioBusy}
+                    onClick={() => void processMainPhoto(preview, true)}
+                  >
+                    <Sparkles size={14} /> Use Scan + Erase BG
+                  </button>
+                )}
+                {mainPhoto && (
+                  <>
+                    <button
+                      type="button"
+                      className="outline blue-tint"
+                      disabled={studioBusy}
+                      onClick={() =>
+                        void processMainPhoto(rawMainPhoto || mainPhoto, true, "standard")
+                      }
+                    >
+                      <Sparkles size={14} /> {studioBusy ? "Enhancing..." : "Re-Enhance"}
+                    </button>
+                    <button
+                      type="button"
+                      className="outline blue-tint"
+                      disabled={studioBusy}
+                      title="AI removes hands & relights product straight like Amazon"
+                      onClick={() =>
+                        void processMainPhoto(rawMainPhoto || mainPhoto, true, "ai_pro")
+                      }
+                    >
+                      <Sparkles size={14} /> AI Studio Pro
+                    </button>
+                    <button
+                      type="button"
+                      className="cancel-link"
+                      onClick={() => {
+                        studioSeqRef.current += 1;
+                        setStudioBusy(false);
+                        setMainPhoto("");
+                        setRawMainPhoto("");
+                        setStudioNote("");
+                      }}
+                    >
+                      Remove photo
+                    </button>
+                  </>
+                )}
+              </div>
+              {studioNote && (
+                <small className="studio-status-note">
+                  <Sparkles size={12} /> {studioNote}
+                </small>
+              )}
+            </div>
+          </div>
+          {mainCamOn && (
+            <div className="stack" style={{ gap: 6 }}>
+              <video autoPlay muted playsInline ref={mainVideoRef} />
+              <button type="button" className="primary" onClick={() => void snapMainPhoto()}>
+                <Sparkles size={15} /> Snap Clean Main Photo &amp; Erase BG
+              </button>
+            </div>
+          )}
+        </div>
         )}
         {scanning && <aside>Vinsa AI is analyzing product shape, label &amp; net weight…</aside>}
         {engine && (
@@ -4482,9 +4910,10 @@ export default function Merchant() {
     [invFilter, setInvFilter] = useState<"All" | "InStock" | "OutStock" | "LowStock" | "Inactive">("All"),
     [invCat, setInvCat] = useState<number>(-1),
     [indexBusy, setIndexBusy] = useState(false),
+    [batchPhotoBusy, setBatchPhotoBusy] = useState(false),
     [invAiIds, setInvAiIds] = useState<number[] | undefined>(),
     [invToolTab, setInvToolTab] = useState<"none" | "quick" | "assistants">("none"),
-    [invAiSubTab, setInvAiSubTab] = useState<"restock" | "expiry" | "telugu">("restock"),
+    [invAiSubTab, setInvAiSubTab] = useState<"restock" | "expiry" | "telugu" | "photos">("restock"),
     [deepTicketFilter, setDeepTicketFilter] = useState("All");
 
   useNotificationDeepLink((url) => {
@@ -5202,7 +5631,7 @@ export default function Merchant() {
                         Import CSV
                       </button>
                     </div>
-                    <div className="auth-segmented" role="tablist" aria-label="Smart inventory tools">
+                    <div className="auth-segmented inv-smart-tabs" role="tablist" aria-label="Smart inventory tools">
                       <button
                         type="button"
                         role="tab"
@@ -5238,6 +5667,18 @@ export default function Merchant() {
                         onClick={() => setInvAiSubTab("telugu")}
                       >
                         Telugu Names
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={invAiSubTab === "photos"}
+                        className={
+                          "auth-seg-btn" +
+                          (invAiSubTab === "photos" ? " active" : "")
+                        }
+                        onClick={() => setInvAiSubTab("photos")}
+                      >
+                        Amazon Photos
                       </button>
                     </div>
                     {invAiSubTab === "restock" && (
@@ -5302,6 +5743,65 @@ export default function Merchant() {
                         </button>
                       </div>
                     )}
+                    {invAiSubTab === "photos" && (() => {
+                      const customCount = s.products.filter((p) => Boolean(p.photo)).length;
+                      const runBatchStudio = async (mode: "standard" | "ai_pro") => {
+                        setBatchPhotoBusy(true);
+                        try {
+                          const res = await fetch("/api/ai/batch-studio-photos", {
+                            method: "POST",
+                            headers: {
+                              "Content-Type": "application/json",
+                              "x-neki": "merchant",
+                            },
+                            body: JSON.stringify({ store: s.store?.id, mode }),
+                          });
+                          const d = await res.json();
+                          if (!res.ok) throw new Error(d?.message || "Studio cleanup failed");
+                          notice(
+                            d.updatedCount
+                              ? `Converted ${d.updatedCount} photos to pure-white Amazon look (${d.engine})`
+                              : "No custom product photos to convert yet",
+                          );
+                        } catch (err: any) {
+                          notice(err?.message || "Could not batch convert photos", true);
+                        } finally {
+                          setBatchPhotoBusy(false);
+                        }
+                      };
+                      return (
+                        <div className="stack" style={{ gap: 8 }}>
+                          <b>Amazon Studio White-BG Store Cleanup ({customCount} custom photos)</b>
+                          <small>
+                            Removes messy counters, hands &amp; shadows from your uploaded product photos and turns every catalog card into a crisp centered white-background Amazon shot.
+                          </small>
+                          <div className="inv-batch-import-grid">
+                            <button
+                              type="button"
+                              className="primary"
+                              disabled={batchPhotoBusy || customCount === 0}
+                              onClick={() => void runBatchStudio("standard")}
+                            >
+                              <Sparkles size={15} />
+                              <span>
+                                {batchPhotoBusy
+                                  ? "Converting..."
+                                  : `Erase BG All (${customCount})`}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              className="outline blue-tint"
+                              disabled={batchPhotoBusy || customCount === 0}
+                              onClick={() => void runBatchStudio("ai_pro")}
+                            >
+                              <Sparkles size={15} />
+                              <span>AI Studio Pro All</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })()}
