@@ -252,67 +252,74 @@ function UnifiedInventoryBar({
   return (
     <div className="stack inv-unified-bar" style={{ gap: 6 }}>
       <form
-        className="inv-search-row"
+        className="stack inv-search-form"
+        style={{ gap: 6 }}
         onSubmit={(e) => {
           e.preventDefault();
           if (ready?.required) submit(ready.product, ready.required);
           else if (query.trim().length >= 2) void runAiSearch(true);
         }}
       >
-        <input
-          type="search"
-          placeholder="Enter item & qty to deduct, or search (pindi, bellam)…"
-          value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setStatus("");
-            onAiIds(undefined);
-            setAiNote("");
-          }}
-        />
-        <button
-          type="button"
-          className={"outline enter-btn" + (voiceBusy ? " blue-tint" : "")}
-          title="Speak item name in English or తెలుగు"
-          aria-label="Voice search inventory"
-          onClick={() => void startVoiceSearch()}
-        >
-          <Mic size={15} />
-        </button>
-        <label
-          className="outline blue-tint enter-btn inv-vision-btn"
-          title="AI Vision Search: snap or upload a packet photo to find product"
-          style={{ cursor: "pointer" }}
-        >
-          <Camera size={15} />
-          <span>{visionBusy ? "Vision..." : "Vision"}</span>
+        <div className="inv-search-row">
           <input
-            type="file"
-            accept="image/*"
-            capture="environment"
-            style={{ display: "none" }}
-            disabled={visionBusy}
+            type="search"
+            placeholder="Enter item & qty or search (pindi)…"
+            value={query}
             onChange={(e) => {
-              runVisionSearch(e.target.files?.[0]);
-              e.target.value = "";
+              setQuery(e.target.value);
+              setStatus("");
+              onAiIds(undefined);
+              setAiNote("");
             }}
           />
-        </label>
-        {ready?.required && (
-          <button type="submit" className="primary enter-btn">
-            Deduct {amount(ready.product, ready.required)}
-          </button>
-        )}
-        {query.trim().length >= 2 && (
           <button
             type="button"
-            className="outline blue-tint enter-btn"
-            disabled={aiBusy}
-            onClick={() => void runAiSearch(true)}
+            className={"outline enter-btn" + (voiceBusy ? " blue-tint" : "")}
+            title="Voice search (English / తెలుగు)"
+            aria-label="Voice search inventory"
+            onClick={() => void startVoiceSearch()}
           >
-            <Sparkles size={14} />
-            <span>{aiBusy ? "AI..." : "AI Search"}</span>
+            <Mic size={16} />
           </button>
+          <label
+            className="outline blue-tint enter-btn inv-vision-btn"
+            title="Photo Find: snap or upload a packet photo to find product"
+            style={{ cursor: "pointer" }}
+          >
+            <Camera size={15} />
+            <span>{visionBusy ? "Finding..." : "Find"}</span>
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              style={{ display: "none" }}
+              disabled={visionBusy}
+              onChange={(e) => {
+                runVisionSearch(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+          </label>
+        </div>
+        {(ready?.required || query.trim().length >= 2) && (
+          <div className="inv-search-sub-actions">
+            {ready?.required && (
+              <button type="submit" className="primary enter-btn">
+                Deduct {amount(ready.product, ready.required)}
+              </button>
+            )}
+            {query.trim().length >= 2 && (
+              <button
+                type="button"
+                className="outline blue-tint enter-btn"
+                disabled={aiBusy}
+                onClick={() => void runAiSearch(true)}
+              >
+                <Sparkles size={14} />
+                <span>{aiBusy ? "Searching..." : "AI Search"}</span>
+              </button>
+            )}
+          </div>
         )}
       </form>
       {aiNote && <small className="stock-available">{aiNote}</small>}
@@ -3964,7 +3971,7 @@ function MerchantSecurityCard() {
             2FA is active for your account. You can sign in directly using the{" "}
             <b>2FA Code</b> tab or use it as a 2nd check after your password.
           </small>
-          <div className="row wrap">
+          <div className="row wrap merchant-security-actions">
             <button
               type="button"
               className="outline"
@@ -4020,7 +4027,7 @@ function MerchantSecurityCard() {
           </div>
         </form>
       ) : (
-        <div className="row wrap">
+        <div className="row wrap merchant-security-actions">
           <button
             type="button"
             className="outline blue-tint"
@@ -5184,7 +5191,7 @@ export default function Merchant() {
                         <b>{avgMarkup !== undefined ? `${avgMarkup.toFixed(1)}%` : "Set costs"}</b>
                       </div>
                     </div>
-                    <div className="row wrap" style={{ gap: 8 }}>
+                    <div className="inv-batch-import-grid">
                       <button
                         type="button"
                         className="outline"
@@ -5696,72 +5703,72 @@ export default function Merchant() {
                     onChange={(e) => setModalName(e.target.value)}
                   />
                 </label>
-                <div className="row between wrap">
-                  <label className="grow">
-                    Telugu label (తెలుగు పేరు)
+                <div className="stack" style={{ gap: 6 }}>
+                  <label htmlFor="modal-name-te">Telugu label (తెలుగు పేరు)</label>
+                  <div className="inv-te-edit-row">
                     <input
+                      id="modal-name-te"
                       name="nameTe"
                       placeholder="e.g. రాగి పిండి"
                       value={modalNameTe}
                       onChange={(e) => setModalNameTe(e.target.value)}
                     />
-                  </label>
-                  <button
-                    type="button"
-                    className="outline blue-tint enter-btn"
-                    style={{ alignSelf: "flex-end" }}
-                    disabled={indexBusy || !modalName.trim()}
-                    onClick={async () => {
-                      if (!modalName.trim()) return;
-                      setIndexBusy(true);
-                      try {
-                        const res = await fetch("/api/ai/index-catalog", {
-                          method: "POST",
-                          headers: {
-                            "Content-Type": "application/json",
-                            "x-neki": "merchant",
-                          },
-                          body: JSON.stringify({
-                            store: s.store?.id,
-                            items: [
-                              {
-                                id: product.id,
-                                name: modalName,
-                                nameTe: modalNameTe,
-                                aliases: modalAliases,
-                                unit: modalUnit,
-                                productType: modalProductType,
-                                ...(editPhoto ? { image: editPhoto } : {}),
-                              },
-                            ],
-                          }),
-                        });
-                        const data = await res.json();
-                        if (!res.ok) {
-                          notice(data?.message || "Could not fetch AI Telugu name", true);
-                          return;
+                    <button
+                      type="button"
+                      className="outline blue-tint enter-btn"
+                      disabled={indexBusy || !modalName.trim()}
+                      onClick={async () => {
+                        if (!modalName.trim()) return;
+                        setIndexBusy(true);
+                        try {
+                          const res = await fetch("/api/ai/index-catalog", {
+                            method: "POST",
+                            headers: {
+                              "Content-Type": "application/json",
+                              "x-neki": "merchant",
+                            },
+                            body: JSON.stringify({
+                              store: s.store?.id,
+                              items: [
+                                {
+                                  id: product.id,
+                                  name: modalName,
+                                  nameTe: modalNameTe,
+                                  aliases: modalAliases,
+                                  unit: modalUnit,
+                                  productType: modalProductType,
+                                  ...(editPhoto ? { image: editPhoto } : {}),
+                                },
+                              ],
+                            }),
+                          });
+                          const data = await res.json();
+                          if (!res.ok) {
+                            notice(data?.message || "Could not fetch AI Telugu name", true);
+                            return;
+                          }
+                          const itemsList = Array.isArray(data?.items) ? data.items : [];
+                          const first =
+                            itemsList.find((x: any) => Number(x?.id) === product.id) ||
+                            (itemsList.length === 1 ? itemsList[0] : undefined);
+                          if (first) {
+                            if (first.nameTe) setModalNameTe(first.nameTe);
+                            if (first.aliases) setModalAliases(first.aliases);
+                            notice(`Indexed Telugu & English via ${data.engine}`);
+                          } else {
+                            notice("Could not match product row for Telugu indexing", true);
+                          }
+                        } catch {
+                          notice("Could not reach AI Telugu indexer", true);
+                        } finally {
+                          setIndexBusy(false);
                         }
-                        const itemsList = Array.isArray(data?.items) ? data.items : [];
-                        const first =
-                          itemsList.find((x: any) => Number(x?.id) === product.id) ||
-                          (itemsList.length === 1 ? itemsList[0] : undefined);
-                        if (first) {
-                          if (first.nameTe) setModalNameTe(first.nameTe);
-                          if (first.aliases) setModalAliases(first.aliases);
-                          notice(`Indexed Telugu & English via ${data.engine}`);
-                        } else {
-                          notice("Could not match product row for Telugu indexing", true);
-                        }
-                      } catch {
-                        notice("Could not reach AI Telugu indexer", true);
-                      } finally {
-                        setIndexBusy(false);
-                      }
-                    }}
-                  >
-                    <Sparkles size={14} />
-                    <span>{indexBusy ? "Indexing..." : "AI Telugu/English Index"}</span>
-                  </button>
+                      }}
+                    >
+                      <Sparkles size={14} />
+                      <span>{indexBusy ? "Indexing..." : "AI Telugu/English Index"}</span>
+                    </button>
+                  </div>
                 </div>
                 <label>
                   Search aliases (English + Roman Telugu + తెలుగు)
@@ -5771,7 +5778,7 @@ export default function Merchant() {
                     onChange={(e) => setModalAliases(e.target.value)}
                   />
                 </label>
-                <div className="row wrap">
+                <div className="merchant-form-grid">
                   <label className="grow">
                     Category
                     <select name="cat" defaultValue={product.cat}>
@@ -6420,12 +6427,12 @@ export default function Merchant() {
             <div className="stack">
               <div className="card stack">
                 <b>Storefront link &amp; QR poster · {storeCode}</b>
-                <div className="row">
+                <div className="merchant-qr-box">
                   <QR value={storeUrl} />
-                  <div className="stack">
-                    <span>
+                  <div className="stack grow" style={{ gap: 8 }}>
+                    <small>
                       Shareable link: <code>{storeUrl}</code>
-                    </span>
+                    </small>
                     <button
                       type="button"
                       className="outline"
@@ -6472,15 +6479,15 @@ export default function Merchant() {
                     defaultValue={settings.address}
                   />
                 </label>
-                <div className="row">
-                  <label className="grow">
+                <div className="merchant-hours-grid">
+                  <label>
                     Locality
                     <input
                       name="locality"
                       defaultValue={settings.locality || ""}
                     />
                   </label>
-                  <label className="grow">
+                  <label>
                     Postal / PIN code
                     <input
                       name="postalCode"
@@ -6547,26 +6554,28 @@ export default function Merchant() {
                       : `Direct store UPI (${settings.settlementUpi || "7997238424@ibl"}) is active with ₹0 fee. Set RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET in Render for instant Razorpay checkout and automatic API refunds.`}
                   </small>
                 </aside>
-                <label>
-                  Opening hour (IST)
-                  <input
-                    type="number"
-                    min={0}
-                    max={23}
-                    name="open"
-                    defaultValue={settings.open}
-                  />
-                </label>
-                <label>
-                  Closing hour (IST, 24 for midnight)
-                  <input
-                    type="number"
-                    min={1}
-                    max={24}
-                    name="close"
-                    defaultValue={settings.close}
-                  />
-                </label>
+                <div className="merchant-hours-grid">
+                  <label>
+                    Opening hour (IST)
+                    <input
+                      type="number"
+                      min={0}
+                      max={23}
+                      name="open"
+                      defaultValue={settings.open}
+                    />
+                  </label>
+                  <label>
+                    Closing hour (IST, 24 for midnight)
+                    <input
+                      type="number"
+                      min={1}
+                      max={24}
+                      name="close"
+                      defaultValue={settings.close}
+                    />
+                  </label>
+                </div>
                 <label>
                   Orders per 15-minute window
                   <input
@@ -6576,13 +6585,13 @@ export default function Merchant() {
                     defaultValue={settings.capacity}
                   />
                 </label>
-                <label>
+                <label className="merchant-switch-row">
+                  <span>Pause new orders</span>
                   <input
                     name="paused"
                     type="checkbox"
                     defaultChecked={settings.paused}
-                  />{" "}
-                  Pause new orders
+                  />
                 </label>
                 <button className="primary">Save settings</button>
               </form>
@@ -6642,7 +6651,7 @@ export default function Merchant() {
                         : "Set costs"}
                     </strong>
                   </div>
-                  <div className="report-kpi">
+                  <div className="report-kpi report-kpi-wide">
                     <small>Pending pickup due</small>
                     <strong>
                       {money(
