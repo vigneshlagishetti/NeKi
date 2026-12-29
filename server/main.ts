@@ -168,7 +168,8 @@ import {
   scanProductInput,
 } from "./scanner";
 
-process.loadEnvFile &&
+process.env.NEKI_NO_DOTENV !== "1" &&
+  process.loadEnvFile &&
   require("node:fs").existsSync(".env") &&
   process.loadEnvFile(".env");
 
