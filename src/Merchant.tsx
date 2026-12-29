@@ -608,6 +608,10 @@ function ProductPhotoPicker({
   const [studioNote, setStudioNote] = useState("");
   const [rawPhoto, setRawPhoto] = useState("");
 
+  useEffect(() => () => {
+    studioSeqRef.current += 1;
+  }, []);
+
   useEffect(() => {
     if (!cameraOn) return;
     let cancelled = false;
@@ -6191,6 +6195,7 @@ export default function Merchant() {
                 }}
               >
                 <ProductPhotoPicker
+                  key={product.id}
                   product={product}
                   photo={editPhoto}
                   removed={removePhoto}

@@ -2086,10 +2086,11 @@ export async function enhanceAmazonStudioPhoto(
     throw new Error("Photo size must be under 12 MB");
   }
 
-  // Normalize upright RGB working image + parallel AI subject box lookup
+  // Normalize upright RGB working image (flatten any alpha PNGs cleanly to white)
   const uprightBuf = await sharp(rawBuf, { limitInputPixels: 24_000_000 })
     .rotate()
     .resize({ width: 900, height: 900, fit: "inside", withoutEnlargement: true })
+    .flatten({ background: "#ffffff" })
     .removeAlpha()
     .toBuffer();
 
@@ -2097,12 +2098,21 @@ export async function enhanceAmazonStudioPhoto(
     const proBuf = await runNanoBananaStudioEdit(uprightBuf);
     if (proBuf?.length) {
       try {
-        const trimmed = await sharp(proBuf)
+        const flat = await sharp(proBuf)
           .rotate()
           .flatten({ background: "#ffffff" })
-          .trim({ threshold: 14 })
-          .resize(680, 680, { fit: "inside" })
           .toBuffer();
+        let trimmed: Buffer;
+        try {
+          trimmed = await sharp(flat)
+            .trim({ threshold: 14 })
+            .resize(680, 680, { fit: "inside" })
+            .toBuffer();
+        } catch {
+          trimmed = await sharp(flat)
+            .resize(680, 680, { fit: "inside" })
+            .toBuffer();
+        }
         const canvasSize = 800;
         const proOut = await sharp({
           create: {
@@ -2199,11 +2209,23 @@ export async function enhanceAmazonStudioPhoto(
         xmax: Math.round(mw * 0.66),
       };
 
-  // Sample border background color anchors (top, bottom, left, right margins)
+  // Sample border background color anchors (strictly outside detected subject box when present)
   const bgSamples: [number, number, number][] = [];
   const sampleStep = Math.max(2, Math.floor(Math.min(mw, mh) / 28));
-  const addBorderSample = (x: number, y: number) => {
-    const o = (y * mw + x) * 3;
+  const addBorderSample = (x: number, y: number, strictOutside = true) => {
+    if (
+      strictOutside &&
+      box &&
+      x >= box.xmin &&
+      x <= box.xmax &&
+      y >= box.ymin &&
+      y <= box.ymax
+    ) {
+      return;
+    }
+    const idx = y * mw + x;
+    if (strictOutside && edge[idx] > 24) return;
+    const o = idx * 3;
     bgSamples.push([smallRgb[o], smallRgb[o + 1], smallRgb[o + 2]]);
   };
   for (let x = 0; x < mw; x += sampleStep) {
@@ -2217,6 +2239,12 @@ export async function enhanceAmazonStudioPhoto(
     addBorderSample(Math.min(mw - 1, 2), y);
     addBorderSample(mw - 1, y);
     addBorderSample(Math.max(0, mw - 3), y);
+  }
+  if (!bgSamples.length) {
+    addBorderSample(0, 0, false);
+    addBorderSample(mw - 1, 0, false);
+    addBorderSample(0, mh - 1, false);
+    addBorderSample(mw - 1, mh - 1, false);
   }
 
   const colorDist = (

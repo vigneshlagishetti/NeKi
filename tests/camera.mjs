@@ -392,6 +392,50 @@ test("All camera & scanner routes: headers, RBAC guards, multi-angle 360, QR, pr
       savedPixels.data[0] >= 245 && savedPixels.data[1] >= 245 && savedPixels.data[2] >= 245,
       "Batch-converted product photo corner must be studio white #FFFFFF",
     );
+
+    // 10. Edge cases: transparent PNG, blank image, corrupted/bad MIME, Packer RBAC on batch-studio-photos
+    const alphaPng = await sharp(
+      Buffer.from(
+        `<svg width="240" height="240" xmlns="http://www.w3.org/2000/svg"><rect x="70" y="40" width="100" height="160" fill="#16a34a"/></svg>`,
+      ),
+    )
+      .png()
+      .toBuffer();
+    const alphaStudio = await owner.call("/api/ai/studio-photo", {
+      image: `data:image/png;base64,${alphaPng.toString("base64")}`,
+    });
+    assert.equal(alphaStudio.ok, true);
+    const alphaBuf = Buffer.from(alphaStudio.json.image.split(",")[1], "base64");
+    const alphaPx = await sharp(alphaBuf).raw().toBuffer({ resolveWithObject: true });
+    assert.ok(
+      alphaPx.data[0] >= 245 && alphaPx.data[1] >= 245 && alphaPx.data[2] >= 245,
+      "Transparent PNG corners must flatten & render pure white #FFFFFF, never black",
+    );
+
+    const tinyBlankPng = await sharp({
+      create: { width: 80, height: 80, channels: 3, background: { r: 240, g: 240, b: 240 } },
+    })
+      .png()
+      .toBuffer();
+    const blankStudioRes = await owner.call("/api/ai/studio-photo", {
+      image: `data:image/png;base64,${tinyBlankPng.toString("base64")}`,
+      mode: "ai_pro",
+    });
+    assert.equal(blankStudioRes.ok, true, "Blank uniform photo must degrade cleanly without crash");
+
+    const badStudio = await owner.call(
+      "/api/ai/studio-photo",
+      { image: "not-a-valid-image" },
+      false,
+    );
+    assert.equal(badStudio.ok, false);
+
+    const custBatch = await customer.call(
+      "/api/ai/batch-studio-photos",
+      { mode: "standard" },
+      false,
+    );
+    assert.equal(custBatch.ok, false, "Customer must not invoke batch-studio-photos");
   } finally {
     srv.kill();
     await once(srv, "exit");
@@ -519,6 +563,27 @@ test("Real-time AI Camera, 360 Sweep, ProductPhotoPicker, Vision Search, Dealer 
     // Closes camera cleanly after sweep finishes and scans all 4 sides
     await dialog360.locator('img[alt="Scanned packet"]').waitFor();
     await dialog360.getByText(/360° frames used for AI label reading only/i).waitFor();
+    // Upload dedicated Main Product Photo inside 360° modal -> auto Amazon studio preview -> remove cleanly
+    const cleanMainPng = await renderPacketPng({
+      w: 320,
+      h: 320,
+      bg: "#9a3412",
+      fg: "#ffffff",
+      line1: "ATTA",
+      line2: "5 KG",
+    });
+    await dialog360
+      .locator(".studio-photo-box label")
+      .filter({ hasText: /Upload Main Photo/i })
+      .locator("input[type='file']")
+      .setInputFiles({
+        name: "clean-main.png",
+        mimeType: "image/png",
+        buffer: cleanMainPng,
+      });
+    await dialog360.locator('img[alt="Main product studio preview"]').waitFor();
+    await dialog360.getByRole("button", { name: "Remove photo" }).click();
+    await dialog360.locator('img[alt="Main product studio preview"]').waitFor({ state: "detached" });
     await dialog360.getByRole("button", { name: "Close" }).click();
 
     // C. ProductPhotoPicker in Edit Modal (Capture -> Snap photo -> Save -> Remove custom photo)
