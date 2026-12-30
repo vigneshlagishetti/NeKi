@@ -167,6 +167,10 @@ import {
   scanListPhoto,
   scanProductInput,
 } from "./scanner";
+import {
+  runMerchantVoiceCopilot,
+  VoicePendingDraft,
+} from "./voice-agent";
 
 process.env.NEKI_NO_DOTENV !== "1" &&
   process.loadEnvFile &&
@@ -1183,6 +1187,56 @@ class Api {
       engine: Array.from(engines)[0] || "Vinsa Amazon Studio",
       elapsedMs: Date.now() - started,
     };
+  }
+
+  @Post("ai/voice-copilot") async voiceCopilot(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    limit((req.ip || "local") + ":voice_copilot", 180);
+    const id = await identity(req, undefined, true);
+    check(id.staff && id.storeId, "Staff login required");
+    const store = await findStore(db, id.storeId!);
+    check(store, "Store not found");
+    // Enforce strict tenant isolation: if a client passes body.store, it must match this session's store
+    if (body?.store) {
+      const requested = await findStore(db, String(body.store));
+      check(requested && requested.id === store.id, "Cross-store voice access denied");
+    }
+    const audioBase64 =
+      typeof body?.audioBase64 === "string" && body.audioBase64.length <= 6_000_000
+        ? body.audioBase64
+        : undefined;
+    const audioMime =
+      typeof body?.audioMime === "string" ? body.audioMime.slice(0, 40) : undefined;
+    const message =
+      typeof body?.message === "string" ? body.message.slice(0, 2000) : undefined;
+    const previousInteractionId =
+      typeof body?.previousInteractionId === "string"
+        ? body.previousInteractionId.slice(0, 120)
+        : undefined;
+    const pendingDraft =
+      body?.pendingDraft && typeof body.pendingDraft === "object"
+        ? (body.pendingDraft as VoicePendingDraft)
+        : undefined;
+
+    const result = await runMerchantVoiceCopilot({
+      db,
+      storeId: store.id,
+      role: id.staffRole || "Packer",
+      memberId: id.memberId || store.id,
+      staffName: id.staffName || "Merchant",
+      message,
+      audioBase64,
+      audioMime,
+      previousInteractionId,
+      pendingDraft,
+    });
+    if (result.mutatedStore) {
+      revision++;
+      notifyStore(store.id);
+    }
+    return result;
   }
 
   @Post("scan-product") async scanProduct(

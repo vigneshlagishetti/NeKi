@@ -35,6 +35,10 @@ import {
   scanProductInput,
 } from "../build/server/scanner.js";
 import { getIdleTimeoutMs, TWO_DAYS_MS } from "../build/server/auth.js";
+import {
+  formatInrWithLakhs,
+  parseIndianSpokenNumber,
+} from "../build/server/voice-agent.js";
 
 function totpFromSecret(secret) {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -636,6 +640,104 @@ test("Fast end-to-end API matrix: 2-day rolling auth, Admin UserID+2FA, RBAC, ID
     const bogus = makeClient("customer", "pooja");
     const bogusTouch = await bogus.call("/api/session/touch", {});
     assert.equal(bogusTouch.json.active, false);
+
+    // 5. Autonomous Merchant Voice Copilot (Indian Lakhs, slot-filling create, Telugu, orders, tickets, strict Sai Stores isolation)
+    assert.equal(parseIndianSpokenNumber("1.5 lakhs"), 150000);
+    assert.equal(parseIndianSpokenNumber("25k"), 25000);
+    assert.match(formatInrWithLakhs(14500000), /1\.45 lakhs/);
+
+    // Customer & Packer RBAC checks
+    const custVoice = await buyerA.call("/api/ai/voice-copilot", { message: "give store report" });
+    assert.equal(custVoice.ok, false, "Customers must not invoke merchant voice copilot");
+
+    // Multi-turn interactive product creation with clarifying questions + wholesale Case -> Stock + Telugu auto-fill
+    const vAsk = await merchant.call("/api/ai/voice-copilot", {
+      message: "Add new product Dove Cream Bar",
+    });
+    assert.equal(vAsk.ok, true);
+    assert.equal(vAsk.json.pendingDraft?.kind, "create_product");
+    assert.match(vAsk.json.reply, /stock|mrp|price/i);
+
+    const vComplete = await merchant.call("/api/ai/voice-copilot", {
+      message: "100 g, 2 cases of 15 pcs, buying 32, MRP 45, sell 42",
+      pendingDraft: vAsk.json.pendingDraft,
+    });
+    assert.equal(vComplete.ok, true);
+    assert.equal(vComplete.json.mutatedStore, true);
+    const afterVoiceCreate = await merchant.get("/api/state");
+    const dove = afterVoiceCreate.json.products.find((p) => /Dove Cream Bar/i.test(p.name));
+    assert.ok(dove, "Dove Cream Bar must be created in catalog");
+    assert.equal(dove.stock, 30, "2 cases x 15 pcs = 30 opening stock");
+    assert.equal(dove.price, 4200);
+    assert.equal(dove.mrpPrice, 4500);
+    assert.equal(dove.costPrice, 3200);
+    assert.equal(dove.packSpec?.packsPerCase, 15);
+    assert.match(dove.nameTe || "", /సబ్బు/);
+
+    // Autonomous order acceptance via Voice ("accept all submitted orders")
+    const vOrders = await merchant.call("/api/ai/voice-copilot", {
+      message: "accept all submitted orders",
+    });
+    assert.equal(vOrders.ok, true);
+    const afterAccept = await merchant.get("/api/state");
+    assert.ok(
+      afterAccept.json.orders.some((o) => o.id === "PK1001" && o.status === "Accepted"),
+      "PK1001 must transition to Accepted autonomously",
+    );
+
+    // Report with ₹ + Indian Lakhs (put high-value item to verify Lakhs formatting in live store report)
+    const vReport = await merchant.call("/api/ai/voice-copilot", {
+      message: "give today's sales and stock report",
+    });
+    assert.equal(vReport.ok, true);
+    assert.match(vReport.json.reply, /Pooja Kiranam/);
+
+    // Strict Single-Store Isolation: onboard Sai Stores (PK1002), verify Sai voice cannot touch/see Pooja Kiranam!
+    const appSai = await makeClient("customer").call("/api/apply", {
+      shopName: "Sai Stores",
+      ownerName: "Sai Owner",
+      phone: "9888888802",
+      address: "Main Road",
+      locality: "Madhapur",
+      postalCode: "500081",
+      settlementUpi: "sai@upi",
+      openHour: 7,
+      closeHour: 22,
+      capacity: 10,
+      password: "SaiStore@2026",
+    });
+    assert.equal(appSai.ok, true);
+    const approvedSai = await admin2.call("/api/action", {
+      key: randomUUID(),
+      op: "approve_application",
+      id: appSai.json.id,
+      password: "SaiStore@2026",
+    });
+    assert.equal(approvedSai.ok, true);
+
+    const saiMerchant = makeClient("merchant", approvedSai.json.storeId);
+    const saiLogin = await saiMerchant.call("/api/action", {
+      key: randomUUID(),
+      op: "login",
+      password: "SaiStore@2026",
+      store: approvedSai.json.storeId,
+    });
+    assert.equal(saiLogin.ok, true);
+
+    // Cross-store probe rejected
+    const saiCrossProbe = await saiMerchant.call("/api/ai/voice-copilot", {
+      store: "pooja",
+      message: "what is leftover stock for Dove Cream Bar",
+    });
+    assert.equal(saiCrossProbe.ok, false, "Sai Stores cannot access Pooja Kiranam via voice");
+
+    // Same-store query shows strictly Sai Stores (never sees Pooja's Dove Cream Bar or PK1001)
+    const saiSearch = await saiMerchant.call("/api/ai/voice-copilot", {
+      message: "Dove Cream Bar stock",
+    });
+    assert.equal(saiSearch.ok, true);
+    assert.doesNotMatch(saiSearch.json.reply, /30.*stock|42/);
+    assert.match(saiSearch.json.storeName, /Sai Stores/);
   } finally {
     srv.kill();
     await once(srv, "exit").catch(() => {});

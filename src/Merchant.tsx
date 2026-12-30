@@ -7,8 +7,11 @@ import {
   ClipboardList,
   FileText,
   LifeBuoy,
+  Lock,
   Mic,
   Package,
+  RotateCcw,
+  Send,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -4854,6 +4857,426 @@ function MerchantRestockPlanner({
   );
 }
 
+type VoiceChatTurn = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  actions?: { tool: string; summary: string; ok: boolean; tabHint?: string }[];
+  quickReplies?: string[];
+  suggestedTab?: string;
+  engine?: string;
+};
+
+function MerchantVoiceCopilotModal({
+  storeName,
+  storeCode,
+  staffRole,
+  onNavigateTab,
+  close,
+}: {
+  storeName: string;
+  storeCode: string;
+  staffRole: StaffRole;
+  onNavigateTab: (tab: string) => void;
+  close: () => void;
+}) {
+  const { notice } = useApp();
+  const [voiceLang, setVoiceLang] = useState<"en-IN" | "te-IN">("en-IN");
+  const [autoSpeak, setAutoSpeak] = useState(true);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [recordingAudio, setRecordingAudio] = useState(false);
+  const [interimText, setInterimText] = useState("");
+  const [interactionId, setInteractionId] = useState<string | undefined>();
+  const [pendingDraft, setPendingDraft] = useState<any>();
+  const [turns, setTurns] = useState<VoiceChatTurn[]>([
+    {
+      id: "welcome",
+      role: "assistant",
+      text: `Namaste! I'm Vinsa, your ${storeName} store assistant. Speak or type in English or Telugu to create products (with Telugu names & wholesale cases/sheets), update daily rates & MRPs, accept orders, quote lists, handle tickets, or get today's report (in ₹ & lakhs).`,
+    },
+  ]);
+  const feedRef = useRef<HTMLDivElement>(null);
+  const recRef = useRef<any>(null);
+  const mediaRecRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+
+  useEffect(() => {
+    feedRef.current?.scrollTo({
+      top: feedRef.current.scrollHeight,
+      behavior: "smooth",
+    });
+  }, [turns, busy]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        recRef.current?.stop?.();
+        mediaRecRef.current?.stop?.();
+        window.speechSynthesis?.cancel();
+      } catch {
+        // ignore cleanup errors
+      }
+    };
+  }, []);
+
+  function speakOut(text: string) {
+    if (!autoSpeak || !text.trim() || !window.speechSynthesis) return;
+    try {
+      window.speechSynthesis.cancel();
+      const clean = text.replace(/[*_`#]/g, "").trim();
+      const u = new SpeechSynthesisUtterance(clean);
+      const voices = window.speechSynthesis.getVoices?.() || [];
+      const hasTelugu = /[\u0C00-\u0C7F]/.test(clean);
+      const targetLang = hasTelugu || voiceLang === "te-IN" ? "te-IN" : "en-IN";
+      u.lang = targetLang;
+      const matchVoice = voices.find((v) =>
+        v.lang.toLowerCase().startsWith(targetLang.slice(0, 2)),
+      );
+      if (matchVoice) u.voice = matchVoice;
+      u.rate = 1.02;
+      window.speechSynthesis.speak(u);
+    } catch {
+      // ignore synthesis errors
+    }
+  }
+
+  async function sendTurn(opts: {
+    text?: string;
+    audioBase64?: string;
+    audioMime?: string;
+  }) {
+    const clean = (opts.text || "").trim();
+    if (!clean && !opts.audioBase64) return;
+    setBusy(true);
+    setInterimText("");
+    const userLabel = clean || "🎙️ Voice message sent…";
+    setTurns((prev) => [
+      ...prev,
+      { id: "u-" + Date.now(), role: "user", text: userLabel },
+    ]);
+    if (opts.text) setInput("");
+
+    try {
+      const r = await fetch("/api/ai/voice-copilot", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-neki": "merchant",
+        },
+        body: JSON.stringify({
+          ...(clean ? { message: clean } : {}),
+          ...(opts.audioBase64
+            ? { audioBase64: opts.audioBase64, audioMime: opts.audioMime }
+            : {}),
+          previousInteractionId: interactionId,
+          pendingDraft,
+        }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d?.message || "Voice assistant failed");
+      if (d.interactionId) setInteractionId(d.interactionId);
+      setPendingDraft(d.pendingDraft);
+      const botText = String(d.reply || "Done!");
+      setTurns((prev) => [
+        ...prev,
+        {
+          id: "a-" + Date.now(),
+          role: "assistant",
+          text: botText,
+          actions: Array.isArray(d.executedActions) ? d.executedActions : undefined,
+          quickReplies: Array.isArray(d.quickReplies) ? d.quickReplies : undefined,
+          suggestedTab: d.suggestedTab,
+          engine: d.engine,
+        },
+      ]);
+      speakOut(String(d.spokenReply || botText));
+    } catch (err: any) {
+      const msg = err?.message || "Could not reach Vinsa Voice Copilot";
+      notice(msg, true);
+      setTurns((prev) => [
+        ...prev,
+        { id: "err-" + Date.now(), role: "assistant", text: `⚠️ ${msg}` },
+      ]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleSpeechMic() {
+    try {
+      window.speechSynthesis?.cancel();
+    } catch {
+      // ignore
+    }
+    if (listening && recRef.current) {
+      try {
+        recRef.current.stop();
+      } catch {}
+      setListening(false);
+      return;
+    }
+    const perm = await requestMicPermissionForVoice();
+    if (perm === "denied") {
+      notice("Microphone blocked. Allow mic permission in browser address bar.", true);
+      return;
+    }
+    const SR =
+      (window as any).SpeechRecognition ||
+      (window as any).webkitSpeechRecognition;
+    if (!SR) {
+      void toggleAudioClipRecord();
+      return;
+    }
+    const rec = new SR();
+    rec.lang = voiceLang;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    recRef.current = rec;
+    let finalSpoken = "";
+    setListening(true);
+    setInterimText("Listening…");
+    rec.onresult = (ev: any) => {
+      let interim = "";
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const txt = ev.results[i][0]?.transcript || "";
+        if (ev.results[i].isFinal) finalSpoken += " " + txt;
+        else interim += txt;
+      }
+      setInterimText((finalSpoken + " " + interim).trim());
+    };
+    rec.onerror = () => {
+      setListening(false);
+      setInterimText("");
+    };
+    rec.onend = () => {
+      setListening(false);
+      const spoken = finalSpoken.trim();
+      setInterimText("");
+      if (spoken) void sendTurn({ text: spoken });
+    };
+    rec.start();
+  }
+
+  async function toggleAudioClipRecord() {
+    if (recordingAudio && mediaRecRef.current) {
+      mediaRecRef.current.stop();
+      setRecordingAudio(false);
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      notice("Voice recording unsupported — type your command below", true);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mr = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      mediaRecRef.current = mr;
+      mr.ondataavailable = (e) => {
+        if (e.data.size > 0) audioChunksRef.current.push(e.data);
+      };
+      mr.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(audioChunksRef.current, {
+          type: mr.mimeType || "audio/webm",
+        });
+        if (blob.size < 200) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = String(reader.result || "");
+          const b64 = dataUrl.split(",")[1];
+          if (b64) {
+            void sendTurn({
+              audioBase64: b64,
+              audioMime: mr.mimeType || "audio/webm",
+            });
+          }
+        };
+        reader.readAsDataURL(blob);
+      };
+      mr.start();
+      setRecordingAudio(true);
+    } catch {
+      notice("Microphone unavailable", true);
+    }
+  }
+
+  const starters = [
+    "Give today's sales & stock report",
+    "What's out of stock?",
+    "AI restock plan",
+    "Accept all submitted orders",
+    "Add new product",
+    "Index Telugu catalog",
+    "Show open tickets",
+  ];
+
+  return (
+    <Pop title={`Vinsa Voice AI · ${storeName}`} close={close}>
+      <div className="stack voice-copilot-shell">
+        <div className="voice-scope-bar row between wrap">
+          <span className="voice-lock-pill">
+            <Lock size={12} /> Scoped strictly to {storeName} ({storeCode}) · {staffRole}
+          </span>
+          <div className="row" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className={"pill-btn" + (voiceLang === "en-IN" ? " active" : "")}
+              onClick={() => setVoiceLang("en-IN")}
+            >
+              EN-IN
+            </button>
+            <button
+              type="button"
+              className={"pill-btn" + (voiceLang === "te-IN" ? " active" : "")}
+              onClick={() => setVoiceLang("te-IN")}
+            >
+              తెలుగు
+            </button>
+            <button
+              type="button"
+              className="outline voice-icon-btn"
+              title={autoSpeak ? "Mute auto-speak" : "Speak replies aloud"}
+              aria-label={autoSpeak ? "Mute auto-speak" : "Speak replies aloud"}
+              onClick={() => {
+                if (autoSpeak) window.speechSynthesis?.cancel();
+                setAutoSpeak((v) => !v);
+              }}
+            >
+              {autoSpeak ? <Volume2 size={15} /> : <VolumeX size={15} />}
+            </button>
+            <button
+              type="button"
+              className="outline voice-icon-btn"
+              title="Start new conversation"
+              aria-label="Reset voice chat"
+              onClick={() => {
+                setInteractionId(undefined);
+                setPendingDraft(undefined);
+                window.speechSynthesis?.cancel();
+                setTurns([
+                  {
+                    id: "reset-" + Date.now(),
+                    role: "assistant",
+                    text: `Fresh session ready for ${storeName}. Tell me what you'd like to do!`,
+                  },
+                ]);
+              }}
+            >
+              <RotateCcw size={14} />
+            </button>
+          </div>
+        </div>
+
+        <div className="voice-starters">
+          {starters.map((sPrompt) => (
+            <button
+              key={sPrompt}
+              type="button"
+              className="pill-btn"
+              disabled={busy}
+              onClick={() => void sendTurn({ text: sPrompt })}
+            >
+              {sPrompt}
+            </button>
+          ))}
+        </div>
+
+        <div className="voice-chat-feed" ref={feedRef}>
+          {turns.map((t) => (
+            <div key={t.id} className={"voice-msg " + t.role}>
+              <div className="voice-bubble">{t.text}</div>
+              {t.actions && t.actions.length > 0 && (
+                <div className="voice-action-chips">
+                  {t.actions.map((a, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      className="inv-badge blue-tint voice-act-chip"
+                      onClick={() => {
+                        if (a.tabHint) {
+                          onNavigateTab(a.tabHint);
+                          close();
+                        }
+                      }}
+                    >
+                      ✓ {a.summary}
+                      {a.tabHint ? ` · Open ${a.tabHint} ↗` : ""}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {t.quickReplies && t.quickReplies.length > 0 && (
+                <div className="voice-quick-replies">
+                  {t.quickReplies.map((qr) => (
+                    <button
+                      key={qr}
+                      type="button"
+                      className="pill-btn"
+                      onClick={() => void sendTurn({ text: qr })}
+                    >
+                      {qr}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+          {busy && (
+            <div className="voice-msg assistant">
+              <div className="voice-bubble voice-thinking">
+                <Sparkles size={14} /> Vinsa is running store actions…
+              </div>
+            </div>
+          )}
+        </div>
+
+        {interimText && (
+          <small className="voice-interim-bar">🎙️ {interimText}</small>
+        )}
+
+        <form
+          className="voice-input-dock"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void sendTurn({ text: input });
+          }}
+        >
+          <button
+            type="button"
+            className={"voice-mic-cta " + (listening || recordingAudio ? "active" : "")}
+            aria-label={listening || recordingAudio ? "Stop listening" : "Speak to Vinsa"}
+            title="Tap to speak (English / Telugu)"
+            onClick={() => void toggleSpeechMic()}
+          >
+            <Mic size={18} />
+          </button>
+          <input
+            type="text"
+            placeholder={
+              pendingDraft
+                ? "Answer by voice or type details (e.g. 2 cases, MRP 65, buy 50, sell 60)…"
+                : `Speak or ask ${storeName} AI (e.g. add Lux soap, stock report, accept PK1001)…`
+            }
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+          />
+          <button
+            type="submit"
+            className="primary voice-send-btn"
+            disabled={busy || !input.trim()}
+            aria-label="Send message"
+          >
+            <Send size={15} />
+          </button>
+        </form>
+      </div>
+    </Pop>
+  );
+}
+
 export default function Merchant() {
   const { state: s, act, notice } = useApp();
   const [alertsOpen, setAlertsOpen] = useState(false);
@@ -4908,6 +5331,7 @@ export default function Merchant() {
       { productId: number; qty: number; costPrice?: number } | undefined
     >(),
     [showScan, setShowScan] = useState(false),
+    [showVoice, setShowVoice] = useState(false),
     [showRateDesk, setShowRateDesk] = useState(false),
     [rateDeskTab, setRateDeskTab] = useState<"sheet" | "copilot">("sheet"),
     [filter, F] = useState("Active"),
@@ -5274,6 +5698,14 @@ export default function Merchant() {
                 </div>
               </div>
               <div className="merchant-hero-actions">
+                <button
+                  type="button"
+                  className="hero-pill-btn hero-voice-btn"
+                  onClick={() => setShowVoice(true)}
+                >
+                  <Mic size={14} />
+                  <span>{te ? "వాయిస్ AI" : "Voice AI"}</span>
+                </button>
                 <a
                   className="hero-pill-btn"
                   href={s.store ? "/shop/store/" + storeCode : "/shop/"}
@@ -7367,6 +7799,28 @@ export default function Merchant() {
         storeLabel={`${storeName} (${storeCode})`}
         showMerchantLinks={false}
       />
+      {s.staff && !showVoice && (
+        <button
+          type="button"
+          className="voice-fab"
+          aria-label="Open Vinsa Voice Copilot"
+          onClick={() => setShowVoice(true)}
+        >
+          <Mic size={18} />
+          <span>Voice AI</span>
+        </button>
+      )}
+      {showVoice && s.staff && (
+        <MerchantVoiceCopilotModal
+          storeName={storeName}
+          storeCode={storeCode}
+          staffRole={role}
+          onNavigateTab={(t) => {
+            if (tabs.includes(t)) V(t);
+          }}
+          close={() => setShowVoice(false)}
+        />
+      )}
       {alertsOpen && (
         <Pop title="Store Notifications" close={() => setAlertsOpen(false)}>
           <div className="stack">
