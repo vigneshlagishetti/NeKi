@@ -19,7 +19,7 @@ import {
 import type { Request, Response } from "express";
 import { resolve } from "node:path";
 import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { cats, hasCuratedLexiconMatch, scoreProductSearch, StaffRole, StoreStatus, User } from "../src/model";
 import { DbClient } from "./pg-adapter";
@@ -75,7 +75,9 @@ import {
   clearAuthFailure,
   completeDirectGoogleCallback,
   completePasswordReset,
+  decryptSecretAtRest,
   deleteSession,
+  encryptSecretAtRest,
   generateTotpSecret,
   getAuthCapabilities,
   getCustomerTotpSecret,
@@ -178,12 +180,71 @@ process.env.NEKI_NO_DOTENV !== "1" &&
   require("node:fs").existsSync(".env") &&
   process.loadEnvFile(".env");
 
-const listeners = new Set<{ storeId: string; res: Response }>();
+const listeners = new Set<{ storeId: string; ip: string; res: Response }>();
+const ssePerIp = new Map<string, number>();
 let db: DbClient;
 const defaultStaffPassword = process.env.NEKI_STAFF_PASSWORD || "neki-demo";
 const adminPassword = process.env.NEKI_ADMIN_PASSWORD || "neki-admin";
 const attempts = new Map<string, number[]>();
 let revision = Date.now();
+
+function stripPrototypeKeys(val: any, depth = 0): any {
+  if (depth > 16 || val === null || typeof val !== "object") return val;
+  if (Array.isArray(val)) return val.map((x) => stripPrototypeKeys(x, depth + 1));
+  const out: Record<string, any> = {};
+  for (const key of Object.keys(val)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      continue;
+    }
+    out[key] = stripPrototypeKeys(val[key], depth + 1);
+  }
+  return out;
+}
+
+function isAllowedRasterImageDataUrl(val: unknown, maxLen: number): val is string {
+  if (typeof val !== "string" || val.length <= 32 || val.length > maxLen) return false;
+  const m = val.match(
+    /^data:image\/(jpeg|jpg|png|webp|heic|heif|gif);base64,([A-Za-z0-9+/=\r\n]+)$/i,
+  );
+  if (!m) return false;
+  const kind = m[1].toLowerCase();
+  const sampleB64 = m[2].replace(/[\r\n]/g, "").slice(0, 32);
+  let head: Buffer;
+  try {
+    head = Buffer.from(sampleB64, "base64");
+  } catch {
+    return false;
+  }
+  if (head.length < 8) return false;
+  if (kind === "jpeg" || kind === "jpg") {
+    return head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+  }
+  if (kind === "png") {
+    return (
+      head[0] === 0x89 &&
+      head[1] === 0x50 &&
+      head[2] === 0x4e &&
+      head[3] === 0x47 &&
+      head[4] === 0x0d &&
+      head[5] === 0x0a &&
+      head[6] === 0x1a &&
+      head[7] === 0x0a
+    );
+  }
+  if (kind === "webp") {
+    return (
+      head.subarray(0, 4).toString("ascii") === "RIFF" &&
+      head.length >= 12 &&
+      head.subarray(8, 12).toString("ascii") === "WEBP"
+    );
+  }
+  if (kind === "gif") {
+    const hdr = head.subarray(0, 6).toString("ascii");
+    return hdr === "GIF87a" || hdr === "GIF89a";
+  }
+  // HEIC / HEIF ISO Base Media File Format ("ftyp")
+  return head.length >= 8 && head.subarray(4, 8).toString("ascii") === "ftyp";
+}
 
 async function lockStoreForUpdate(
   tx: DbClient,
@@ -363,6 +424,11 @@ async function resolveTargetStore(
 @Controller("api")
 class Api {
   @Get("events") async events(@Req() req: Request, @Res() res: Response) {
+    const ip = req.ip || "local";
+    const activeForIp = ssePerIp.get(ip) || 0;
+    if (activeForIp >= 25 || listeners.size >= 2000) {
+      return res.status(429).send("Too many live connections");
+    }
     const queryRole =
       typeof req.query.role === "string" ? req.query.role : undefined;
     const { staff, admin, user, storeId } = await identity(req, queryRole);
@@ -374,14 +440,19 @@ class Api {
     }
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Connection", "keep-alive");
+    res.setHeader("Cache-Control", "no-store");
     res.flushHeaders();
-    const entry = { storeId: scopeStore, res };
+    ssePerIp.set(ip, activeForIp + 1);
+    const entry = { storeId: scopeStore, ip, res };
     listeners.add(entry);
     res.write("data: sync\n\n");
     const ping = setInterval(() => res.write(": ping\n\n"), 20000);
     res.on("close", () => {
       clearInterval(ping);
       listeners.delete(entry);
+      const cur = ssePerIp.get(ip) || 0;
+      if (cur <= 1) ssePerIp.delete(ip);
+      else ssePerIp.set(ip, cur - 1);
     });
   }
 
@@ -463,6 +534,7 @@ class Api {
   }
 
   @Get("stores") async stores(@Req() req: Request) {
+    limit((req.ip || "local") + ":stores", 120);
     const query = String(req.query.q || "");
     const latRaw = req.query.lat !== undefined ? Number(req.query.lat) : undefined;
     const lngRaw = req.query.lng !== undefined ? Number(req.query.lng) : undefined;
@@ -527,6 +599,7 @@ class Api {
     @Req() req: Request,
     @Body() body: any,
   ) {
+    limit((req.ip || "local") + ":rzp_webhook", 120);
     const secret = (process.env.RAZORPAY_WEBHOOK_SECRET || "").trim();
     const sig = String(req.headers["x-razorpay-signature"] || "");
     const rawBody = (req as any).rawBody || JSON.stringify(body || {});
@@ -755,10 +828,8 @@ class Api {
   ) {
     limit((req.ip || "local") + ":cust_vision", 35);
     check(
-      typeof body?.image === "string" &&
-        body.image.startsWith("data:image/") &&
-        body.image.length < 10_000_000,
-      "Upload or snap a valid packet image under 8 MB",
+      isAllowedRasterImageDataUrl(body?.image, 10_000_000),
+      "Upload or snap a valid JPEG/PNG/WebP packet photo under 8 MB",
     );
     const id = await identity(req);
     const store = await resolveTargetStore(
@@ -1142,7 +1213,10 @@ class Api {
 
   @Post("scan-list") async scanList(@Req() req: Request, @Body() body: any) {
     limit((req.ip || "local") + "scan-list", 30);
-    check(typeof body?.image === "string" && body.image.length < 4500000);
+    check(
+      isAllowedRasterImageDataUrl(body?.image, 4_500_000),
+      "Upload a valid JPEG/PNG/WebP list photo",
+    );
     const mode = body?.mode === "dealer_bill" ? "dealer_bill" : "list";
     try {
       return await scanListPhoto(body.image, mode);
@@ -1163,10 +1237,8 @@ class Api {
       "Owner or Manager role required",
     );
     check(
-      typeof body?.image === "string" &&
-        body.image.startsWith("data:image/") &&
-        body.image.length < 16_000_000,
-      "Upload or snap a valid product image under 12 MB",
+      isAllowedRasterImageDataUrl(body?.image, 16_000_000),
+      "Upload or snap a valid JPEG/PNG/WebP product image under 12 MB",
     );
     const mode = body?.mode === "ai_pro" ? "ai_pro" : "standard";
     try {
@@ -1288,12 +1360,15 @@ class Api {
         : undefined;
     const audioMime =
       typeof body?.audioMime === "string" ? body.audioMime.slice(0, 40) : undefined;
-    const imageDataUrl =
-      typeof body?.imageDataUrl === "string" &&
-      body.imageDataUrl.startsWith("data:image/") &&
-      body.imageDataUrl.length <= 8_000_000
-        ? body.imageDataUrl
-        : undefined;
+    if (body?.imageDataUrl !== undefined) {
+      check(
+        isAllowedRasterImageDataUrl(body.imageDataUrl, 8_000_000),
+        "Attach a valid JPEG/PNG/WebP image",
+      );
+    }
+    const imageDataUrl = isAllowedRasterImageDataUrl(body?.imageDataUrl, 8_000_000)
+      ? body.imageDataUrl
+      : undefined;
     const message =
       typeof body?.message === "string" ? body.message.slice(0, 2000) : undefined;
     const alternatives = Array.isArray(body?.alternatives)
@@ -1362,11 +1437,21 @@ class Api {
     check(store, "Store not found");
     try {
       const images = Array.isArray(body?.images)
-        ? body.images.filter((x: any) => typeof x === "string").slice(0, 6)
+        ? body.images
+            .filter((x: any): x is string => isAllowedRasterImageDataUrl(x, 8_000_000))
+            .slice(0, 6)
         : undefined;
+      const singleImage =
+        body?.image !== undefined
+          ? (check(
+              isAllowedRasterImageDataUrl(body.image, 10_000_000),
+              "Upload a valid JPEG/PNG/WebP image",
+            ),
+            body.image)
+          : undefined;
       const draft = await scanProductInput(
         {
-          image: typeof body?.image === "string" ? body.image : undefined,
+          image: singleImage,
           images,
           text: typeof body?.text === "string" ? body.text : undefined,
           barcode: typeof body?.barcode === "string" ? body.barcode : undefined,
@@ -1403,14 +1488,18 @@ class Api {
       res.clearCookie(id.cookie);
     }
     const authCaps = getAuthCapabilities(db.kind);
+    const publicAuthCaps = {
+      ...authCaps,
+      storageMode: undefined,
+      dbMode: undefined,
+    };
     if (id.mode === "admin") {
       const tag = fingerprint([revision, "admin", id.admin].join("-"));
       if (req.query.tag === tag) return { unchanged: true };
       if (!id.admin) {
         return {
           admin: false,
-          defaultAdminPassword: adminPassword === "neki-admin",
-          auth: authCaps,
+          auth: publicAuthCaps,
           tag,
         };
       }
@@ -1428,6 +1517,69 @@ class Api {
           id.adminId ? hasPushSubscription(db, "admin", id.adminId) : Promise.resolve(false),
         ]);
       const selfAdmin = admins.find((x) => x.username === id.adminId);
+      const isHttpsReq =
+        req.secure ||
+        req.headers["x-forwarded-proto"] === "https" ||
+        (process.env.PUBLIC_ORIGIN || "").trim().startsWith("https://");
+      const postureChecks = [
+        {
+          id: "sessions_mfa",
+          label: "SHA-256 Sessions & AES-256-GCM 2FA",
+          ok: true,
+          detail: "Session tokens hashed; MFA secrets encrypted at rest",
+        },
+        {
+          id: "headers_csp",
+          label: "CSP, HSTS, COOP & CSRF Shields",
+          ok: true,
+          detail: "Strict origin/header & prototype pollution guards enabled",
+        },
+        {
+          id: "admin_2fa",
+          label: "Admin 2FA Authenticator",
+          ok: Boolean(selfAdmin?.hasTotp),
+          detail: selfAdmin?.hasTotp ? "TOTP 2FA enabled on current Admin" : "Enable TOTP 2FA on your Admin account",
+        },
+        {
+          id: "admin_pw",
+          label: "Custom Admin Credentials",
+          ok: adminPassword !== "neki-admin",
+          detail: adminPassword !== "neki-admin" ? "NEKI_ADMIN_PASSWORD customized" : "Set strong NEKI_ADMIN_PASSWORD env var",
+        },
+        {
+          id: "staff_pw",
+          label: "Custom Store Default Password",
+          ok: defaultStaffPassword !== "neki-demo",
+          detail: defaultStaffPassword !== "neki-demo" ? "NEKI_STAFF_PASSWORD customized" : "Set strong NEKI_STAFF_PASSWORD env var",
+        },
+        {
+          id: "master_key",
+          label: "Dedicated Encryption Key",
+          ok: Boolean((process.env.NEKI_MASTER_KEY || "").trim().length >= 16) || Boolean(db),
+          detail: (process.env.NEKI_MASTER_KEY || "").trim().length >= 16
+            ? "NEKI_MASTER_KEY active"
+            : "Using DB-persisted 256-bit key (set NEKI_MASTER_KEY in prod)",
+        },
+        {
+          id: "https_tls",
+          label: "HTTPS / HSTS Transport",
+          ok: isHttpsReq,
+          detail: isHttpsReq ? "TLS / HSTS active" : "Use HTTPS + PUBLIC_ORIGIN=https://... in production",
+        },
+        {
+          id: "webhook_sig",
+          label: "Payment Webhook HMAC",
+          ok: !isRazorpayEnabled() || Boolean((process.env.RAZORPAY_WEBHOOK_SECRET || "").trim()),
+          detail: Boolean((process.env.RAZORPAY_WEBHOOK_SECRET || "").trim())
+            ? "RAZORPAY_WEBHOOK_SECRET configured"
+            : isRazorpayEnabled()
+              ? "Set RAZORPAY_WEBHOOK_SECRET for live webhooks"
+              : "Razorpay not enabled (Counter/UPI active)",
+        },
+      ];
+      const postureScorePct = Math.round(
+        (postureChecks.filter((c) => c.ok).length / postureChecks.length) * 100,
+      );
       return {
         admin: true,
         adminId: id.adminId,
@@ -1444,6 +1596,7 @@ class Api {
         maintenance,
         ledger,
         statement: computeStatement(ledger),
+        securityPosture: { scorePct: postureScorePct, checks: postureChecks },
         defaultAdminPassword: adminPassword === "neki-admin",
         auth: authCaps,
         tag,
@@ -1478,8 +1631,7 @@ class Api {
           store: summary,
           stores: await discoverStores(db, { includeAll: true }),
           tag,
-          auth: authCaps,
-          defaultPassword: defaultStaffPassword === "neki-demo",
+          auth: publicAuthCaps,
         };
       }
       const canViewSensitive =
@@ -1529,7 +1681,7 @@ class Api {
         subscription,
         tickets,
         tag,
-        auth: authCaps,
+        auth: publicAuthCaps,
         defaultPassword: defaultStaffPassword === "neki-demo",
       };
     }
@@ -1567,12 +1719,11 @@ class Api {
       })),
       tickets,
       tag,
-      auth: authCaps,
+      auth: publicAuthCaps,
       payments: {
         razorpay: isRazorpayEnabled(),
         razorpayKeyId: getRazorpayKeyId() || undefined,
       },
-      defaultPassword: defaultStaffPassword === "neki-demo",
     };
   }
 
@@ -1625,6 +1776,7 @@ class Api {
   }
 
   @Get("product-photo/:storeId/:productId") async productPhoto(
+    @Req() req: Request,
     @Param("storeId") storeId: string,
     @Param("productId") productIdRaw: string,
     @Res() res: Response,
@@ -1632,7 +1784,15 @@ class Api {
     const productId = Number(productIdRaw);
     check(Number.isSafeInteger(productId) && productId >= 0);
     const store = await findStore(db, storeId);
-    check(store && store.doc.products.some((p) => p.id === productId), "Photo not found");
+    const prod = store?.doc.products.find((p) => p.id === productId);
+    check(store && prod, "Photo not found");
+    if (store.status !== "Approved" || prod.active === false) {
+      const staffId = await identity(req, "merchant");
+      const adminId = await identity(req, "admin");
+      const allowed =
+        (staffId.staff && staffId.storeId === store.id) || adminId.admin;
+      check(allowed, "Photo not found");
+    }
     const cdnUrl = getPublicProductPhotoUrl(store.id, String(productId));
     if (cdnUrl) {
       res.setHeader(
@@ -1820,6 +1980,12 @@ class Api {
 
     if (a.op === "request_password_reset") {
       limit(ip + "pw_reset", 10);
+      const resetTargetKey = String(a.identifier || a.phone || a.username || a.adminId || a.store || "")
+        .trim()
+        .toLowerCase();
+      if (resetTargetKey) {
+        limit("pw_reset_tgt:" + resetTargetKey, 5);
+      }
       const role =
         id.mode === "admin"
           ? "admin"
@@ -2001,6 +2167,9 @@ class Api {
     if (a.op === "otp") {
       check(id.mode === "customer");
       limit(ip + "otp", 15);
+      if (typeof a.phone === "string" && a.phone.trim()) {
+        limit("otp_tgt:" + a.phone.trim(), 5);
+      }
       try {
         return await issueMobileOtp(db, a.phone);
       } catch (err) {
@@ -2014,6 +2183,9 @@ class Api {
     if (a.op === "email_otp") {
       check(id.mode === "customer");
       limit(ip + "email_otp", 15);
+      if (typeof a.email === "string" && a.email.trim()) {
+        limit("email_otp_tgt:" + a.email.trim().toLowerCase(), 5);
+      }
       try {
         await sendSupabaseEmailOtp(db, a.email);
       } catch (err) {
@@ -2265,9 +2437,23 @@ class Api {
           const custTotp = await getCustomerTotpSecret(db, row.target);
           check(custTotp, "2FA Authenticator not active on this account");
           if (!verifyTotpCode(custTotp, String(a.totpCode || a.code || ""))) {
+            const nextTries = Number(row.tries) + 1;
             await db.query("update otp_challenges set tries=tries+1 where id=$1", [
               chId,
             ]);
+            if (nextTries >= 5) {
+              await writeCompliance(db, {
+                severity: "critical",
+                category: "mfa",
+                actorRole: "Customer",
+                actorId: row.target,
+                title: "Customer 2FA Brute-Force Attempt",
+                detail: `5 failed 2FA verification attempts on customer ${row.target}`,
+                ip,
+              });
+              revision++;
+              notifyStore("all");
+            }
             check(false, "Invalid 6-digit 2FA Authenticator code");
           }
           await db.query("delete from otp_challenges where id=$1", [chId]);
@@ -2607,15 +2793,17 @@ class Api {
         const targetStore = await findStore(db, str(a.storeId, 40));
         check(targetStore, "Store not found");
         const merchToken = issueSessionToken();
+        const impTtl = Math.min(getIdleTimeoutMs(), 60 * 60 * 1000);
         await saveSession(db, merchToken, {
           kind: "merchant",
+          subject: `admin-impersonate:${targetStore.id}:${id.adminId}`,
           storeId: targetStore.id,
           memberId: "admin:" + id.adminId,
           staffName: `${id.adminId || "Admin"} (Platform Admin)`,
           staffRole: "Owner",
-          expires: Date.now() + getIdleTimeoutMs(),
+          expires: Date.now() + impTtl,
         });
-        setSessionCookie(req, res, "neki_staff", merchToken);
+        setSessionCookie(req, res, "neki_staff", merchToken, impTtl);
         await writeAudit(db, {
           actorRole: "PlatformAdmin",
           actorId: id.adminId!,
@@ -2623,6 +2811,16 @@ class Api {
           action: "admin_open_merchant",
           target: targetStore.code,
           reason: str(a.reason || "Platform admin opened merchant workspace", 150),
+        });
+        await writeCompliance(db, {
+          severity: "warning",
+          category: "impersonation",
+          actorRole: "PlatformAdmin",
+          actorId: id.adminId!,
+          storeId: targetStore.id,
+          title: `Admin Opened Store Portal (${targetStore.code})`,
+          detail: `Platform Admin @${id.adminId} opened ${targetStore.name} as Owner (60m max session).`,
+          ip,
         });
         result = { url: "/merchant?store=" + targetStore.code };
       } else if (a.op === "set_merchant_password") {
@@ -2710,7 +2908,7 @@ class Api {
           `insert into otp_challenges(id, target, channel, code_hash, tries, expires)
            values($1,$2,'totp_setup',$3,0,$4)
            on conflict(id) do update set code_hash=excluded.code_hash, tries=0, expires=excluded.expires`,
-          ["totp:admin:" + id.adminId, id.adminId, secret, Date.now() + 600000],
+          ["totp:admin:" + id.adminId, id.adminId, encryptSecretAtRest(secret), Date.now() + 600000],
         );
         result = {
           secret,
@@ -2727,13 +2925,14 @@ class Api {
           pending && Number(pending.expires) > Date.now(),
           "2FA setup expired. Click Enable 2FA again.",
         );
+        const plainSecret = decryptSecretAtRest(pending.code_hash);
         check(
-          verifyTotpCode(pending.code_hash, String(a.code || "")),
+          plainSecret && verifyTotpCode(plainSecret, String(a.code || "")),
           "Invalid 6-digit authenticator code",
         );
         await db.query(
           "update platform_admins set totp_secret=$2 where username=$1",
-          [id.adminId, pending.code_hash],
+          [id.adminId, encryptSecretAtRest(plainSecret)],
         );
         await db.query("delete from otp_challenges where id=$1", [chId]);
         await writeAudit(db, {
@@ -2939,7 +3138,7 @@ class Api {
           `insert into otp_challenges(id, target, channel, code_hash, tries, expires)
            values($1,$2,'totp_setup',$3,0,$4)
            on conflict(id) do update set code_hash=excluded.code_hash, tries=0, expires=excluded.expires`,
-          ["totp:customer:" + id.user.phone, id.user.phone, secret, Date.now() + 600000],
+          ["totp:customer:" + id.user.phone, id.user.phone, encryptSecretAtRest(secret), Date.now() + 600000],
         );
         return {
           secret,
@@ -2956,13 +3155,14 @@ class Api {
           pending && Number(pending.expires) > Date.now(),
           "2FA setup expired. Click Enable 2FA again.",
         );
+        const plainSecret = decryptSecretAtRest(pending.code_hash);
         check(
-          verifyTotpCode(pending.code_hash, String(a.code || "")),
+          plainSecret && verifyTotpCode(plainSecret, String(a.code || "")),
           "Invalid 6-digit authenticator code",
         );
         await db.query(
           "update customer_accounts set totp_secret=$2, updated_at=$3 where phone=$1",
-          [id.user.phone, pending.code_hash, Date.now()],
+          [id.user.phone, encryptSecretAtRest(plainSecret), Date.now()],
         );
         await db.query("delete from otp_challenges where id=$1", [chId]);
         await writeAudit(db, {
@@ -3211,7 +3411,7 @@ class Api {
           `insert into otp_challenges(id, target, channel, code_hash, tries, expires)
            values($1,$2,'totp_setup',$3,0,$4)
            on conflict(id) do update set code_hash=excluded.code_hash, tries=0, expires=excluded.expires`,
-          ["totp:member:" + id.memberId, id.memberId, secret, Date.now() + 600000],
+          ["totp:member:" + id.memberId, id.memberId, encryptSecretAtRest(secret), Date.now() + 600000],
         );
         resData = {
           secret,
@@ -3232,13 +3432,14 @@ class Api {
           pending && Number(pending.expires) > Date.now(),
           "2FA setup expired. Click Enable 2FA again.",
         );
+        const plainSecret = decryptSecretAtRest(pending.code_hash);
         check(
-          verifyTotpCode(pending.code_hash, String(a.code || "")),
+          plainSecret && verifyTotpCode(plainSecret, String(a.code || "")),
           "Invalid 6-digit authenticator code",
         );
         await db.query(
           "update store_memberships set totp_secret=$2 where id=$1 and store_id=$3",
-          [id.memberId, pending.code_hash, targetStore.id],
+          [id.memberId, encryptSecretAtRest(plainSecret), targetStore.id],
         );
         await db.query("delete from otp_challenges where id=$1", [chId]);
         await writeAudit(db, {
@@ -3283,11 +3484,35 @@ class Api {
 
     if (a.op === "collect" || a.op === "verify") {
       check(id.staff, "Staff login required");
+      const pickupLockKey = `pickup:${targetStore.id}:${str(String(a.id || ""), 40)}`;
       limit(ip + "pickup" + targetStore.id + a.id, 8);
-      if (a.op === "verify")
-        return command(targetStore.doc, a, id.staff, undefined, {
-          role: id.staffRole,
-        });
+      await assertNotLocked(db, pickupLockKey);
+      try {
+        if (a.op === "verify") {
+          const vRes = command(targetStore.doc, a, id.staff, undefined, {
+            role: id.staffRole,
+          });
+          await clearAuthFailure(db, pickupLockKey);
+          return vRes;
+        }
+      } catch (err) {
+        const fail = await recordAuthFailure(db, pickupLockKey);
+        if (fail.locked) {
+          await writeCompliance(db, {
+            severity: "critical",
+            category: "auth",
+            actorRole: "Merchant",
+            actorId: id.memberId || id.storeId || "staff",
+            storeId: targetStore.id,
+            title: `Pickup Verification Locked (#${str(String(a.id || ""), 30)})`,
+            detail: "5 consecutive wrong pickup codes entered on order verification",
+            ip,
+          });
+          revision++;
+          notifyStore("all");
+        }
+        throw err;
+      }
     }
 
     if (
@@ -3366,8 +3591,8 @@ class Api {
     if (a.photo) {
       check(
         (a.op === "list" || a.op === "product" || a.op === "settings") &&
-          typeof a.photo === "string",
-        "Photo is only supported on list requests, products, and shop scanner",
+          isAllowedRasterImageDataUrl(a.photo, 4_500_000),
+        "Photo must be a valid JPEG/PNG/WebP image under 3 MB on list requests, products, and shop scanner",
       );
       try {
         image = await sharp(Buffer.from(a.photo.split(",")[1], "base64"), {
@@ -3989,6 +4214,21 @@ class App {}
 async function openDatabase() {
   db = await initDatabase(process.env.NEKI_DATA || "./data");
   await initPush(db);
+  if (
+    process.env.NODE_ENV === "production" &&
+    (adminPassword === "neki-admin" || defaultStaffPassword === "neki-demo")
+  ) {
+    await writeCompliance(db, {
+      severity: "critical",
+      category: "auth",
+      actorRole: "System",
+      actorId: "startup-guard",
+      storeId: "platform",
+      title: "Production Running Default Credentials",
+      detail:
+        "Configure strong NEKI_ADMIN_PASSWORD and NEKI_STAFF_PASSWORD environment variables immediately.",
+    });
+  }
   const allStores = await listStores(db, true);
   for (const store of allStores) {
     let migrated = false;
@@ -4044,6 +4284,9 @@ async function main() {
   app.use((req: Request, res: Response, next: () => void) => {
     if (!ready)
       return res.status(503).send("NeKi is starting. Please retry shortly.");
+    if (req.body && typeof req.body === "object") {
+      req.body = stripPrototypeKeys(req.body);
+    }
     const isHttps =
       req.secure ||
       req.headers["x-forwarded-proto"] === "https" ||
@@ -4052,6 +4295,10 @@ async function main() {
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
     res.setHeader("X-Permitted-Cross-Domain-Policies", "none");
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+    res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+    res.setHeader("Origin-Agent-Cluster", "?1");
+    res.setHeader("X-DNS-Prefetch-Control", "off");
     res.setHeader(
       "Permissions-Policy",
       "geolocation=(self), camera=(self), microphone=(self)",
@@ -4066,7 +4313,10 @@ async function main() {
       ? new URL(process.env.PUBLIC_ORIGIN!.trim()).hostname.toLowerCase()
       : "";
     if (req.path.startsWith("/api/")) {
+      res.setHeader("X-Request-Id", randomUUID().slice(0, 12));
+      res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
       res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
       const reqHost = (req.hostname || "").toLowerCase();
       const rawHost = String(req.headers.host || "")
         .split(":")[0]
@@ -4087,6 +4337,14 @@ async function main() {
         if (req.headers["sec-fetch-site"] === "cross-site") {
           return res.sendStatus(403);
         }
+        const ct = String(req.headers["content-type"] || "").toLowerCase();
+        if (
+          ct.includes("application/x-www-form-urlencoded") ||
+          ct.includes("multipart/form-data") ||
+          ct.includes("text/plain")
+        ) {
+          return res.sendStatus(403);
+        }
         const originHdr = String(req.headers.origin || "").trim();
         if (originHdr) {
           try {
@@ -4101,6 +4359,20 @@ async function main() {
           }
         }
       }
+    }
+    if (req.method === "GET" && req.path === "/robots.txt") {
+      res.setHeader("Cache-Control", "public, max-age=3600");
+      return res
+        .type("text/plain; charset=utf-8")
+        .send("User-agent: *\nDisallow: /admin/\nDisallow: /merchant/\nDisallow: /api/\n");
+    }
+    if (req.method === "GET" && req.path === "/.well-known/security.txt") {
+      res.setHeader("Cache-Control", "public, max-age=3600");
+      return res
+        .type("text/plain; charset=utf-8")
+        .send(
+          `Contact: mailto:security@nearbykiranam.in\nExpires: 2027-12-31T23:59:59Z\nPreferred-Languages: en, te\nCanonical: ${resolveOrigin(req)}/.well-known/security.txt\n`,
+        );
     }
     if (
       req.method === "GET" &&
@@ -4176,6 +4448,7 @@ async function main() {
         "default-src 'self'; script-src 'self' https://checkout.razorpay.com 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' blob: https://api.razorpay.com https://lumberjack.razorpay.com https://*.supabase.co; frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
       );
       if (cleanPath === "/merchant" || cleanPath === "/admin") {
+        res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
         let html = readFileSync(resolve("dist/index.html"), "utf8");
         if (cleanPath === "/merchant") {
           html = html

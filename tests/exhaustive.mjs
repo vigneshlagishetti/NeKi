@@ -28,6 +28,11 @@ import {
   stockSeed,
   suggestedSellingPrice,
 } from "../build/src/model.js";
+import {
+  decryptSecretAtRest,
+  encryptSecretAtRest,
+  hashSessionToken,
+} from "../build/server/auth.js";
 import { command, seedSettings, slots, str, view } from "../build/server/shop.js";
 import {
   enhanceAmazonStudioPhoto,
@@ -551,8 +556,74 @@ test("Fast end-to-end API matrix: 2-day rolling auth, Admin UserID+2FA, RBAC, ID
       totpCode: aTotpCode,
     });
     assert.equal(aDirect2fa.ok, true);
-    assert.equal((await admin2.get("/api/state")).json.admin, true);
+    const adminStateAuth = await admin2.get("/api/state");
+    assert.equal(adminStateAuth.json.admin, true);
+    assert.ok(adminStateAuth.json.securityPosture?.scorePct >= 50);
+    assert.ok(
+      adminStateAuth.json.securityPosture?.checks?.some(
+        (c) => c.id === "sessions_mfa" && c.ok,
+      ),
+    );
     await admin2.call("/api/action", { key: randomUUID(), op: "disable_totp" });
+
+    // Corporate Security Checks: unauthenticated state hides default credentials, headers enforced, CSRF/SVG blocked
+    const anonAdmState = await makeClient("admin").get("/api/state");
+    assert.equal(anonAdmState.json.defaultAdminPassword, undefined);
+    assert.equal(anonAdmState.json.auth?.dbMode, undefined);
+    assert.equal(anonAdmState.json.auth?.storageMode, undefined);
+    const anonMerchState = await makeClient("merchant", "pooja").get("/api/state");
+    assert.equal(anonMerchState.json.defaultPassword, undefined);
+    assert.equal(anonMerchState.json.auth?.dbMode, undefined);
+    const anonCustState = await makeClient("customer", "pooja").get("/api/state");
+    assert.equal(anonCustState.json.defaultPassword, undefined);
+    assert.equal(anonCustState.json.auth?.dbMode, undefined);
+
+    const encTotp = encryptSecretAtRest("JBSWY3DPEHPK3PXP");
+    assert.match(encTotp, /^enc\$v1\$/);
+    assert.equal(decryptSecretAtRest(encTotp), "JBSWY3DPEHPK3PXP");
+    const sessHash = hashSessionToken("raw-cookie-token-xyz");
+    assert.equal(sessHash.length, 64);
+    assert.notEqual(sessHash, "raw-cookie-token-xyz");
+
+    const hdrCheck = await fetch(url + "/api/health");
+    assert.equal(hdrCheck.headers.get("x-frame-options"), "DENY");
+    assert.equal(hdrCheck.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(hdrCheck.headers.get("cross-origin-resource-policy"), "same-origin");
+    assert.equal(hdrCheck.headers.get("cross-origin-opener-policy"), "same-origin-allow-popups");
+    assert.equal(hdrCheck.headers.get("x-robots-tag"), "noindex, nofollow, noarchive");
+    assert.ok(hdrCheck.headers.get("x-request-id")?.length >= 8);
+    assert.match(hdrCheck.headers.get("content-security-policy") || "", /frame-ancestors 'none'/);
+
+    const robotsRes = await fetch(url + "/robots.txt");
+    assert.equal(robotsRes.status, 200);
+    assert.match(await robotsRes.text(), /Disallow: \/admin\//);
+    const secTxtRes = await fetch(url + "/.well-known/security.txt");
+    assert.equal(secTxtRes.status, 200);
+    assert.match(await secTxtRes.text(), /Contact:/);
+
+    const svgPayload = `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>').toString("base64")}`;
+    const svgBlockedCust = await makeClient("customer", "pooja").call(
+      "/api/ai/customer-vision-search",
+      { image: svgPayload },
+    );
+    assert.equal(svgBlockedCust.ok, false, "SVG upload must be rejected to prevent XSS/SSRF");
+
+    const spoofedPngPayload = `data:image/png;base64,${Buffer.from("<html><script>alert(1)</script></html>").toString("base64")}`;
+    const spoofedPngBlocked = await makeClient("customer", "pooja").call(
+      "/api/ai/customer-vision-search",
+      { image: spoofedPngPayload },
+    );
+    assert.equal(spoofedPngBlocked.ok, false, "Fake image/png header with HTML bytes must be rejected by magic-byte check");
+
+    const formCsrfRes = await fetch(url + "/api/apply", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "shopName=EvilShop",
+    });
+    assert.equal(formCsrfRes.status, 403, "Form-encoded CSRF post must return 403");
+
+    const protoPollute = await makeClient("customer", "pooja").call("/api/apply", JSON.parse('{"shopName":"Test","__proto__":{"polluted":true}}'));
+    assert.equal(({}).polluted, undefined, "Prototype pollution keys must be stripped");
 
     // Merchant login -> Max-Age=172800 + Packer RBAC restriction check
     const merchant = makeClient("merchant", "pooja");
@@ -584,6 +655,18 @@ test("Fast end-to-end API matrix: 2-day rolling auth, Admin UserID+2FA, RBAC, ID
     });
     const packerDenied = await packer.call("/api/ai/batch-studio-photos", { mode: "standard" });
     assert.equal(packerDenied.ok, false);
+
+    // Deactivating a staff member immediately revokes their active session cookie
+    await merchant.call("/api/action", {
+      key: randomUUID(),
+      op: "upsert_member",
+      name: "Packer Fast",
+      phone: "9000000188",
+      role: "Packer",
+      active: false,
+    });
+    const packerRevoked = await packer.call("/api/session/touch", {});
+    assert.equal(packerRevoked.json.active, false, "Deactivated staff member session must revoke immediately");
 
     // 2. Concurrent checkout race condition + strict idempotency
     const st0 = await merchant.get("/api/state");

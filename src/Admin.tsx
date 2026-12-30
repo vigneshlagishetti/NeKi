@@ -1787,6 +1787,41 @@ export default function Admin() {
 
           {tab === "Compliance" && (
             <div className="stack">
+              {s.securityPosture && (
+                <div className="card stack">
+                  <div className="row between wrap" style={{ gap: 8 }}>
+                    <div className="stack-tight">
+                      <b>Enterprise Security Posture</b>
+                      <small>
+                        Cryptographic session hashing, AES-256-GCM 2FA storage, CSRF/XSS shields &amp; credential controls
+                      </small>
+                    </div>
+                    <span
+                      className={
+                        "inv-badge " +
+                        (s.securityPosture.scorePct >= 85
+                          ? "ok"
+                          : s.securityPosture.scorePct >= 65
+                            ? "low"
+                            : "out")
+                      }
+                    >
+                      {s.securityPosture.scorePct}% Hardened
+                    </span>
+                  </div>
+                  <div className="admin-metric-row">
+                    {s.securityPosture.checks.map((chk) => (
+                      <div key={chk.id} className="metric-box">
+                        <span className={"inv-badge " + (chk.ok ? "ok" : "low")}>
+                          {chk.ok ? "Active ✓" : "Action Needed"}
+                        </span>
+                        <b>{chk.label}</b>
+                        <small>{chk.detail}</small>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div className="admin-filter-bar">
                 <div className="admin-search-wrap">
                   <Search size={15} />

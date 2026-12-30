@@ -1,4 +1,4 @@
-import { randomBytes, randomInt } from "node:crypto";
+import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { BadRequestException } from "@nestjs/common";
 import {
   Product,
@@ -40,6 +40,12 @@ export const seedSettings: Settings = {
   paused: false,
 };
 export const token = () => randomBytes(24).toString("hex");
+function timingSafeStrEqual(expected: string | undefined, provided: unknown): boolean {
+  if (!expected || typeof provided !== "string") return false;
+  const a = createHash("sha256").update(expected.trim()).digest();
+  const b = createHash("sha256").update(provided.trim()).digest();
+  return timingSafeEqual(a, b);
+}
 function issuePass(order: Order) {
   order.pin ??= String(randomInt(100000, 1000000));
   order.pass ??= token();
@@ -1593,8 +1599,10 @@ export function command(
       check(Date.now() < o.slot + 7200000, "Pickup code expired");
       check(
         typeof a.proof === "string" &&
-          !!a.proof &&
-          [o.pin, o.pass, o.family].includes(a.proof.trim()),
+          Boolean(a.proof.trim()) &&
+          (timingSafeStrEqual(o.pin, a.proof) ||
+            timingSafeStrEqual(o.pass, a.proof) ||
+            timingSafeStrEqual(o.family, a.proof)),
         "Incorrect pickup code",
       );
       // Preview is read-only. Collection checks the proof again inside its transaction.
@@ -1637,7 +1645,8 @@ export function command(
       }
       if (!s.settings.simpleInventory) {
         for (const l of o.lines) {
-          const p = s.products[l.id];
+          const p = s.products.find((x) => x.id === l.id);
+          if (!p) continue;
           const pre = o.preDeducted?.find((x) => x.id === l.id)?.qty || 0;
           const need = Math.max(0, l.qty - pre);
           p.stock = Math.max(0, p.stock - need);

@@ -196,7 +196,7 @@ export type Statement = {
 export type State = {
   staff: boolean;
   packDuringReview?: boolean;
-  defaultPassword: boolean;
+  defaultPassword?: boolean;
   user?: User;
   products: (Product & { reserved?: number; quoted?: number })[];
   orders: Order[];
@@ -244,6 +244,15 @@ export type State = {
     archivedOrders: number;
   };
   defaultAdminPassword?: boolean;
+  securityPosture?: {
+    scorePct: number;
+    checks: {
+      id: string;
+      label: string;
+      ok: boolean;
+      detail: string;
+    }[];
+  };
   payments?: {
     razorpay: boolean;
     razorpayKeyId?: string;
@@ -256,8 +265,8 @@ export type State = {
     passwordAuth: boolean;
     vapidPublicKey?: string;
     idleTimeoutMs?: number;
-    storageMode: "r2" | "supabase" | "database";
-    dbMode: "postgres" | "pglite";
+    storageMode?: "r2" | "supabase" | "database";
+    dbMode?: "postgres" | "pglite";
   };
 };
 export type Data = {
@@ -897,11 +906,6 @@ export function Auth({ after }: { after?: () => void }) {
                 : "Sign in with your administrator User ID & password"}
             </small>
           </div>
-          {state.defaultAdminPassword && (
-            <aside className="auth-info-note auth-dev-hint">
-              Dev credentials · User ID <b>vignesh</b> · Password <b>neki-admin</b>
-            </aside>
-          )}
           <label>
             User ID
             <input
@@ -925,11 +929,6 @@ export function Auth({ after }: { after?: () => void }) {
                   : `Manage ${state.store?.name || "your store"} orders & inventory`}
             </small>
           </div>
-          {state.defaultPassword && (
-            <aside className="auth-info-note auth-dev-hint">
-              Dev store password · <b>neki-demo</b>
-            </aside>
-          )}
           {state.stores && state.stores.length > 1 && (
             <label>
               Store

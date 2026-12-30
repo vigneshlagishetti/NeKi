@@ -1,6 +1,7 @@
 import { defineConfig } from "vite";
 export default defineConfig({
   build: {
+    sourcemap: false,
     rolldownOptions: {
       onwarn(warning, warn) {
         // This browser-only bundle does not use React Server Components.

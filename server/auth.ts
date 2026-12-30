@@ -1,4 +1,6 @@
 import {
+  createCipheriv,
+  createDecipheriv,
   createHash,
   createHmac,
   randomBytes,
@@ -47,6 +49,95 @@ export class NotRegisteredError extends Error {
 }
 
 const sessionCache = new Map<string, Session>();
+let masterSecretKey: Buffer | undefined;
+
+export function hashSessionToken(rawToken: string): string {
+  return createHash("sha256")
+    .update("neki-sess-v1:" + String(rawToken || ""))
+    .digest("hex");
+}
+
+function getFallbackSecretKey(): Buffer {
+  const raw =
+    (process.env.NEKI_MASTER_KEY || "").trim() ||
+    (process.env.NEKI_ADMIN_PASSWORD || "").trim() ||
+    "neki-ephemeral-local-secret";
+  return createHash("sha256").update("neki-atrest-v1:" + raw).digest();
+}
+
+export async function ensureMasterKey(db: DbClient): Promise<Buffer> {
+  const envKey = (process.env.NEKI_MASTER_KEY || "").trim();
+  if (envKey.length >= 16) {
+    masterSecretKey = createHash("sha256").update("neki-atrest-v1:" + envKey).digest();
+    return masterSecretKey;
+  }
+  const existing = await db.query<{ val: string }>(
+    "select val from platform_config where key='master_key_v1' limit 1",
+  );
+  if (existing.rows[0]?.val) {
+    masterSecretKey = createHash("sha256")
+      .update("neki-atrest-v1:" + existing.rows[0].val)
+      .digest();
+    return masterSecretKey;
+  }
+  const generated = randomBytes(32).toString("hex");
+  await db.query(
+    `insert into platform_config(key, val, updated_at)
+     values('master_key_v1', $1, $2)
+     on conflict(key) do nothing`,
+    [generated, Date.now()],
+  );
+  const reread = await db.query<{ val: string }>(
+    "select val from platform_config where key='master_key_v1' limit 1",
+  );
+  const finalSecret = reread.rows[0]?.val || generated;
+  masterSecretKey = createHash("sha256").update("neki-atrest-v1:" + finalSecret).digest();
+  return masterSecretKey;
+}
+
+export function encryptSecretAtRest(plaintext: string): string {
+  const clean = String(plaintext || "");
+  if (!clean || clean.startsWith("enc$v1$")) return clean;
+  const key = masterSecretKey || getFallbackSecretKey();
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const ct = Buffer.concat([cipher.update(clean, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `enc$v1$${iv.toString("hex")}$${tag.toString("hex")}$${ct.toString("hex")}`;
+}
+
+export function decryptSecretAtRest(stored: string): string {
+  const val = String(stored || "");
+  if (!val || !val.startsWith("enc$v1$")) return val;
+  const parts = val.split("$");
+  if (parts.length !== 5) return "";
+  try {
+    const [, , ivHex, tagHex, ctHex] = parts;
+    const keys = [masterSecretKey, getFallbackSecretKey()].filter(
+      (k): k is Buffer => Boolean(k),
+    );
+    for (const key of keys) {
+      try {
+        const decipher = createDecipheriv(
+          "aes-256-gcm",
+          key,
+          Buffer.from(ivHex, "hex"),
+        );
+        decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+        const plain = Buffer.concat([
+          decipher.update(Buffer.from(ctHex, "hex")),
+          decipher.final(),
+        ]);
+        return plain.toString("utf8");
+      } catch {
+        // Try fallback key cleanly if masterSecretKey changed
+      }
+    }
+    return "";
+  } catch {
+    return "";
+  }
+}
 
 export const legacyHash = (v: string) =>
   createHash("sha256").update("neki:" + v).digest("hex");
@@ -119,9 +210,10 @@ export async function getSession(
   opts?: { touch?: boolean },
 ): Promise<Session | undefined> {
   if (!key) return undefined;
+  const tokHash = hashSessionToken(key);
   const now = Date.now();
   const idleMs = getIdleTimeoutMs();
-  const cached = sessionCache.get(key);
+  const cached = sessionCache.get(tokHash);
   if (cached) {
     const prevActive = Number(cached.lastActive || cached.createdAt || 0);
     const idleExpired = prevActive > 0 && now - prevActive > idleMs;
@@ -131,16 +223,16 @@ export async function getSession(
         cached.expires = Math.max(cached.expires, now + idleMs);
         await db.query(
           "update user_sessions set data=$2::jsonb, expires=$3 where token=$1",
-          [key, JSON.stringify(cached), cached.expires],
+          [tokHash, JSON.stringify(cached), cached.expires],
         );
       }
       return cached;
     }
-    sessionCache.delete(key);
+    sessionCache.delete(tokHash);
   }
   const res = await db.query<{ kind: string; data: Session; expires: any }>(
     "select kind, data, expires from user_sessions where token=$1",
-    [key],
+    [tokHash],
   );
   const row = res.rows[0];
   if (!row) return undefined;
@@ -148,7 +240,7 @@ export async function getSession(
   const lastActive = Number(row.data?.lastActive || row.data?.createdAt || 0);
   const idleExpired = lastActive > 0 && now - lastActive > idleMs;
   if (prevExpires <= now || idleExpired) {
-    await db.query("delete from user_sessions where token=$1", [key]);
+    await db.query("delete from user_sessions where token=$1", [tokHash]);
     return undefined;
   }
   const nextActive = opts?.touch ? now : lastActive || now;
@@ -160,11 +252,11 @@ export async function getSession(
     expires: nextExpires,
     lastActive: nextActive,
   };
-  sessionCache.set(key, sess);
+  sessionCache.set(tokHash, sess);
   if (opts?.touch && now - lastActive >= 1000) {
     await db.query(
       "update user_sessions set data=$2::jsonb, expires=$3 where token=$1",
-      [key, JSON.stringify(sess), nextExpires],
+      [tokHash, JSON.stringify(sess), nextExpires],
     );
   }
   return sess;
@@ -175,6 +267,7 @@ export async function saveSession(
   key: string,
   session: Session,
 ): Promise<void> {
+  const tokHash = hashSessionToken(key);
   const subject =
     session.subject ||
     (session.kind === "admin"
@@ -189,13 +282,13 @@ export async function saveSession(
     createdAt: session.createdAt || now,
     lastActive: session.lastActive || now,
   };
-  sessionCache.set(key, enriched);
+  sessionCache.set(tokHash, enriched);
   await db.query(
     `insert into user_sessions(token, kind, subject, data, expires, created_at)
      values($1,$2,$3,$4::jsonb,$5,$6)
      on conflict(token) do update set kind=excluded.kind, subject=excluded.subject, data=excluded.data, expires=excluded.expires`,
     [
-      key,
+      tokHash,
       enriched.kind,
       subject,
       JSON.stringify(enriched),
@@ -207,8 +300,27 @@ export async function saveSession(
 
 export async function deleteSession(db: DbClient, key: string): Promise<void> {
   if (!key) return;
-  sessionCache.delete(key);
-  await db.query("delete from user_sessions where token=$1", [key]);
+  const tokHash = hashSessionToken(key);
+  sessionCache.delete(tokHash);
+  await db.query("delete from user_sessions where token=$1", [tokHash]);
+}
+
+export async function revokeMerchantMemberSessions(
+  db: DbClient,
+  storeId: string,
+  memberId: string,
+): Promise<number> {
+  if (!storeId || !memberId) return 0;
+  for (const [tokHash, sess] of sessionCache.entries()) {
+    if (sess.kind === "merchant" && sess.storeId === storeId && sess.memberId === memberId) {
+      sessionCache.delete(tokHash);
+    }
+  }
+  const res = await db.query(
+    "delete from user_sessions where kind='merchant' and data->>'storeId'=$1 and data->>'memberId'=$2",
+    [storeId, memberId],
+  );
+  return res.rowCount || 0;
 }
 
 export async function revokeSessionsBySubject(
@@ -730,7 +842,8 @@ export async function getCustomerTotpSecret(
     "select totp_secret from customer_accounts where phone=$1 limit 1",
     [String(phone || "").trim()],
   );
-  return res.rows[0]?.totp_secret || undefined;
+  const raw = res.rows[0]?.totp_secret;
+  return raw ? decryptSecretAtRest(raw) : undefined;
 }
 
 export async function loginCustomerWithTotp(
@@ -755,12 +868,13 @@ export async function loginCustomerWithTotp(
       "Account not registered. Please create an account.",
     );
   }
+  const secret = row.totp_secret ? decryptSecretAtRest(row.totp_secret) : "";
   check(
-    row.totp_secret,
+    secret,
     "Authenticator 2FA is not enabled on this account yet. Sign in with Password, PIN, or OTP first and enable 2FA in My account.",
   );
   check(
-    verifyTotpCode(row.totp_secret, String(body.code || "")),
+    verifyTotpCode(secret, String(body.code || "")),
     "Invalid 6-digit 2FA Authenticator code",
   );
   return { phone: row.phone, name: row.name };
@@ -1133,13 +1247,14 @@ export async function authenticatePlatformAdmin(
       [r.id, hashPassword(String(password || ""))],
     );
   }
+  const adminTotp = r.totp_secret ? decryptSecretAtRest(String(r.totp_secret)) : undefined;
   return {
     id: r.id,
     username: r.username,
     name: r.name,
     role: r.role === "SuperAdmin" ? "SuperAdmin" : "Admin",
-    hasTotp: Boolean(r.totp_secret),
-    totpSecret: r.totp_secret || undefined,
+    hasTotp: Boolean(adminTotp),
+    totpSecret: adminTotp,
     active: Boolean(r.active),
     createdAt: Number(r.created_at),
   };
@@ -1167,7 +1282,8 @@ export async function authenticatePlatformAdminWithTotp(
   const r: any = res.rows[0];
   if (!r) return { status: "not_found" };
   if (!r.totp_secret) return { status: "not_enabled" };
-  if (!verifyTotpCode(String(r.totp_secret), String(code || ""))) {
+  const adminTotp = decryptSecretAtRest(String(r.totp_secret));
+  if (!adminTotp || !verifyTotpCode(adminTotp, String(code || ""))) {
     return { status: "invalid" };
   }
   return {
@@ -1178,7 +1294,7 @@ export async function authenticatePlatformAdminWithTotp(
       name: r.name,
       role: r.role === "SuperAdmin" ? "SuperAdmin" : "Admin",
       hasTotp: true,
-      totpSecret: String(r.totp_secret),
+      totpSecret: adminTotp,
       active: Boolean(r.active),
       createdAt: Number(r.created_at),
     },
@@ -1531,9 +1647,10 @@ export async function completePasswordReset(
         [ident],
       );
       const cust = cRes.rows[0];
-      check(cust && cust.totp_secret, "Customer 2FA Authenticator not active");
+      const custSecret = cust?.totp_secret ? decryptSecretAtRest(cust.totp_secret) : "";
+      check(cust && custSecret, "Customer 2FA Authenticator not active");
       check(
-        verifyTotpCode(cust.totp_secret, String(input.code || "")),
+        verifyTotpCode(custSecret, String(input.code || "")),
         "Invalid 6-digit 2FA Authenticator code",
       );
       phone = cust.phone;
@@ -1596,9 +1713,10 @@ export async function completePasswordReset(
             [storeId],
           );
       const m = mRes.rows[0];
-      check(m && m.totp_secret, "Store 2FA Authenticator not active");
+      const staffSecret = m?.totp_secret ? decryptSecretAtRest(m.totp_secret) : "";
+      check(m && staffSecret, "Store 2FA Authenticator not active");
       check(
-        verifyTotpCode(m.totp_secret, String(input.code || "")),
+        verifyTotpCode(staffSecret, String(input.code || "")),
         "Invalid 6-digit 2FA Authenticator code",
       );
       memberId = m.id;
@@ -1645,9 +1763,10 @@ export async function completePasswordReset(
           "select id, username, totp_secret from platform_admins where id='adm_primary' and active=true limit 1",
         );
     adminRow = aRes.rows[0];
-    check(adminRow && adminRow.totp_secret, "Admin 2FA Authenticator not active");
+    const admSecret = adminRow?.totp_secret ? decryptSecretAtRest(adminRow.totp_secret) : "";
+    check(adminRow && admSecret, "Admin 2FA Authenticator not active");
     check(
-      verifyTotpCode(adminRow.totp_secret, String(input.code || "")),
+      verifyTotpCode(admSecret, String(input.code || "")),
       "Invalid 6-digit 2FA Authenticator code",
     );
   } else {

@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import { createDbClient, DbClient } from "./pg-adapter";
-import { hashPassword, verifyPassword, verifyTotpCode } from "./auth";
+import {
+  decryptSecretAtRest,
+  ensureMasterKey,
+  hashPassword,
+  verifyPassword,
+  verifyTotpCode,
+} from "./auth";
 import {
   ActiveLockout,
   AuditEntry,
@@ -397,10 +403,16 @@ export async function initDatabase(dataDir: string): Promise<DbClient> {
     [primaryAdminId, hashPassword(primaryAdminPw), now],
   );
 
-  // One-time corporate security migration: expire legacy pre-hardening sessions cleanly once per database
-  const mig = await db.query<{ id: string }>(
+  // Ensure 256-bit at-rest encryption key & invalidate legacy unhashed session rows once
+  await ensureMasterKey(db);
+  await db.query(
     `insert into otp_challenges(id, target, channel, code_hash, tries, expires)
      values('mig:corp_session_reset_v1', 'system', 'migration', 'done', 0, 9999999999999)
+     on conflict(id) do nothing`,
+  );
+  const mig = await db.query<{ id: string }>(
+    `insert into otp_challenges(id, target, channel, code_hash, tries, expires)
+     values('mig:corp_session_hash_v2', 'system', 'migration', 'done', 0, 9999999999999)
      on conflict(id) do nothing
      returning id`,
   );
@@ -510,14 +522,15 @@ export async function authenticateStaff(
       [r.id, hashPassword(password)],
     );
   }
+  const staffTotp = r.totp_secret ? decryptSecretAtRest(String(r.totp_secret)) : undefined;
   return {
     id: r.id,
     storeId: r.store_id,
     phone: r.phone,
     name: r.name,
     role: r.role as StaffRole,
-    hasTotp: Boolean(r.totp_secret),
-    totpSecret: r.totp_secret || undefined,
+    hasTotp: Boolean(staffTotp),
+    totpSecret: staffTotp,
     active: r.active,
     createdAt: Number(r.created_at),
   };
@@ -546,10 +559,12 @@ export async function authenticateStaffWithTotp(
   const enrolled = res.rows.filter((row: any) => Boolean(row.totp_secret));
   if (enrolled.length === 0) return { status: "not_enabled" };
   const cleanCode = String(code || "").trim();
-  const r: any = enrolled.find((row: any) =>
-    verifyTotpCode(String(row.totp_secret), cleanCode),
-  );
+  const r: any = enrolled.find((row: any) => {
+    const sec = decryptSecretAtRest(String(row.totp_secret));
+    return Boolean(sec && verifyTotpCode(sec, cleanCode));
+  });
   if (!r) return { status: "invalid" };
+  const decSecret = decryptSecretAtRest(String(r.totp_secret));
   return {
     status: "ok",
     member: {
@@ -559,7 +574,7 @@ export async function authenticateStaffWithTotp(
       name: r.name,
       role: r.role as StaffRole,
       hasTotp: true,
-      totpSecret: r.totp_secret,
+      totpSecret: decSecret,
       active: r.active,
       createdAt: Number(r.created_at),
     },

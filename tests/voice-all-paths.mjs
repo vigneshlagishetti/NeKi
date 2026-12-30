@@ -256,7 +256,7 @@ test("Voice AI All-Possibilities & All-Paths Matrix (14 tools, RBAC, multi-turn,
 
     // 8. Complete Order Pipeline via Voice (Submit 3 orders -> accept all -> ready auto-pack -> verify PIN -> collect -> propose replacement -> cancel)
     const custStateForOrder = await customer.get("/api/state");
-    const slot = slots(custStateForOrder.json)[0];
+    const slot = custStateForOrder.json.slots?.[0] ?? slots(custStateForOrder.json)[0];
     const atta = custStateForOrder.json.products.find((p) => /Whole wheat atta/i.test(p.name));
     const oil = custStateForOrder.json.products.find((p) => /Sunflower oil/i.test(p.name));
     const sugar = custStateForOrder.json.products.find((p) => /White sugar/i.test(p.name));
@@ -288,7 +288,9 @@ test("Voice AI All-Possibilities & All-Paths Matrix (14 tools, RBAC, multi-turn,
       bag: "Own",
       method: "Counter",
     });
-    assert.equal(ord1.ok && ord2.ok && ord3.ok, true);
+    assert.equal(ord1.ok, true, `ord1 failed: ${ord1.text}`);
+    assert.equal(ord2.ok, true, `ord2 failed: ${ord2.text}`);
+    assert.equal(ord3.ok, true, `ord3 failed: ${ord3.text}`);
 
     const accAll = await owner.call("/api/ai/voice-copilot", { message: "accept all submitted orders" });
     assert.equal(accAll.ok, true);
@@ -530,7 +532,7 @@ test("Voice AI All-Possibilities & All-Paths Matrix (14 tools, RBAC, multi-turn,
 
     // Create 2-item UPI order to test confirm_upi + mark_unavailable via voice
     const pre4 = await customer.get("/api/state");
-    const slot4 = slots(pre4.json)[0];
+    const slot4 = pre4.json.slots?.[0] ?? slots(pre4.json)[0];
     const bis = pre4.json.products.find((p) => /Butter biscuits/i.test(p.name));
     const jag = pre4.json.products.find((p) => /Jaggery/i.test(p.name));
     const ord4 = await customer.call("/api/action", {

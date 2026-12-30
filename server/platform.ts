@@ -1,5 +1,9 @@
 import type { DbClient } from "./pg-adapter";
-import { hashPassword } from "./auth";
+import {
+  assertStrongPassword,
+  hashPassword,
+  revokeMerchantMemberSessions,
+} from "./auth";
 import { dispatchPushEvents } from "./push";
 import {
   computeBatchWac,
@@ -451,12 +455,22 @@ export async function upsertMember(
     );
     check(activeOwners.length > 0, "Store must retain at least one active Owner");
   }
-  const password = body.password
-    ? str(body.password, 60)
+  const customPw = body.password ? str(body.password, 60) : undefined;
+  if (customPw) {
+    if (process.env.NODE_ENV === "production") {
+      assertStrongPassword(customPw, "Staff password");
+    } else {
+      check(customPw.length >= 8, "Staff password must be at least 8 characters");
+    }
+  }
+  const password = customPw
+    ? customPw
     : existing
       ? undefined
       : process.env.NEKI_STAFF_PASSWORD || "neki-demo";
   if (existing) {
+    const roleChanged = existing.role !== role;
+    const deactivated = existing.active && !active;
     if (password) {
       await db.query(
         "update store_memberships set name=$3, role=$4, active=$5, password_hash=$6, password_custom=true where id=$1 and store_id=$2",
@@ -467,6 +481,20 @@ export async function upsertMember(
         "update store_memberships set name=$3, role=$4, active=$5 where id=$1 and store_id=$2",
         [existing.id, storeId, name, role, active],
       );
+    }
+    if (password || roleChanged || deactivated) {
+      await revokeMerchantMemberSessions(db, storeId, existing.id);
+    }
+    if (deactivated) {
+      await writeCompliance(db, {
+        severity: "info",
+        category: "auth",
+        actorRole: "Merchant",
+        actorId: existing.phone,
+        storeId,
+        title: "Staff Access Revoked",
+        detail: `Deactivated ${existing.name} (${existing.role}) and cleared active sessions.`,
+      });
     }
     return { id: existing.id };
   }

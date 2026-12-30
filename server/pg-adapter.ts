@@ -35,12 +35,13 @@ export async function createDbClient(dataDir: string): Promise<DbClient> {
   }
 
   const isLocal = /localhost|127\.0\.0\.1/.test(conn);
+  const rejectUnauthorized = process.env.PG_SSL_REJECT_UNAUTHORIZED === "true";
   const pool = new Pool({
     connectionString: conn,
     max: 10,
     idleTimeoutMillis: 20000,
     keepAlive: true,
-    ssl: isLocal ? undefined : { rejectUnauthorized: false },
+    ssl: isLocal ? undefined : { rejectUnauthorized },
   });
   pool.on("error", (err) => {
     console.warn("[PG-POOL]", err?.message || "idle client reset");
