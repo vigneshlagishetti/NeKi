@@ -1,134 +1,227 @@
 <p align="center">
   <a href="public/logo.svg" title="Open the NeKi brand mark">
-    <img src="public/logo.svg" alt="NeKi shopping bag brand mark" width="76" height="76" />
+    <img src="public/logo.svg" alt="NeKi shopping bag brand mark" width="84" height="84" />
   </a>
 </p>
 
-<h1 align="center">NearbyKiranam</h1>
-
-<p align="center"><strong>Neighbourhood commerce for local grocery shops</strong></p>
-<p align="center"><strong>Tap. Pack. Pick.</strong></p>
+<h1 align="center">NearbyKiranam (NeKi)</h1>
 
 <p align="center">
-  <a href="public/hero.webp" title="Open the full-size NeKi store illustration">
-    <img src="public/hero.webp" alt="A local shopkeeper preparing a grocery pickup bag" width="960" />
+  <strong>AI-First Neighbourhood Kirana Commerce Platform · English &amp; తెలుగు</strong><br/>
+  <sub><b>Tap. Pack. Pick.</b> · Voice Copilot · Vision Camera · Dynamic Margin Engine · Corporate Security</sub>
+</p>
+
+<p align="center">
+  <code>NestJS + React 19 + Vite</code> &nbsp;·&nbsp;
+  <code>PostgreSQL / PGlite</code> &nbsp;·&nbsp;
+  <code>Gemini Vision + Nano Banana</code> &nbsp;·&nbsp;
+  <code>44 Automated Tests</code> &nbsp;·&nbsp;
+  <code>WCAG &amp; Mobile-First PWA</code>
+</p>
+
+<p align="center">
+  <a href="public/hero.webp" title="Open full-size NeKi store illustration">
+    <img src="public/hero.webp" alt="A neighbourhood kirana shopkeeper preparing an order for counter pickup" width="920" />
   </a>
 </p>
 
-<p align="center"><sub>Click the artwork to open the full-size image.</sub></p>
+> **Product Principle:** Empower neighbourhood grocery stores with instant bilingual voice &amp; vision automation, dynamic wholesale-to-retail pricing, and enterprise-grade security — without losing the warmth and speed of local counter pickup.
 
-**NeKi** is a local commerce platform for neighbourhood grocery shops. It gives customers a simple way to order ahead and gives shop teams tools to manage inventory, prepare orders and hand them over at the counter.
+---
 
-The first pilot is **Pooja Kiranam**. The product is designed to support additional independent stores while each shop controls its own catalogue, stock, pricing and customer orders.
+## Three Dedicated Portals
 
-> **Product principle:** help local shops serve online orders without losing the personal service and convenience of shopping nearby.
+<table align="center">
+  <tr>
+    <td align="center" width="33%">
+      <a href="public/logo.svg"><img src="public/logo.svg" width="44" alt="Shopper storefront icon" /></a><br/>
+      <strong>Customer Storefront</strong><br/>
+      <sub><code>/shop/</code> &amp; <code>/</code></sub>
+      <div align="left">
+        <ul>
+          <li>📷 <b>Visual Packet Search</b> — snap a grocery packet to find &amp; add to basket</li>
+          <li>🎙️ <b>Ranked Voice Search</b> in English &amp; తెలుగు (<code>pindi</code>, <code>aavulu</code>, <code>bellam</code>)</li>
+          <li>🥘 <b>AI Recipe &amp; Budget Combo</b> + Smart Reorder &amp; MRP Deals</li>
+          <li>💳 Direct <b>UPI QR/UTR</b>, Razorpay &amp; Counter pay + live QR/PIN pickup pass</li>
+        </ul>
+      </div>
+    </td>
+    <td align="center" width="33%">
+      <a href="public/merchant-logo.svg"><img src="public/merchant-logo.svg" width="44" alt="Merchant portal icon" /></a><br/>
+      <strong>Merchant Operations</strong><br/>
+      <sub><code>/merchant/</code></sub>
+      <div align="left">
+        <ul>
+          <li>🗣️ <b>Vinsa Voice + Vision AI</b> — attach bills or packets, speak in EN/తెలుగు/Hindi</li>
+          <li>📸 <b>Vinsa Camera &amp; 360° Sweep</b> with packet <code>EXP</code> extraction &amp; Amazon studio cutout</li>
+          <li>📈 <b>Daily Rate &amp; Margin Desk</b> — % markup/margin rules, FIFO batches &amp; WAC</li>
+          <li>🏷️ <b>Fixed MRP Versioning</b> — new MRP launches retire old MRP from customer view</li>
+        </ul>
+      </div>
+    </td>
+    <td align="center" width="33%">
+      <a href="public/admin-logo.svg"><img src="public/admin-logo.svg" width="44" alt="Admin control tower icon" /></a><br/>
+      <strong>Platform Control Tower</strong><br/>
+      <sub><code>/admin/</code></sub>
+      <div align="left">
+        <ul>
+          <li>🛡️ <b>Enterprise Security Posture</b> card + real-time brute-force lockout controls</li>
+          <li>🤖 <b>AI Ops Copilot</b> — vets partner KYC apps, flags anomalies &amp; scores health</li>
+          <li>🏛️ <b>Multi-Store Isolation</b>, staff RBAC (Owner/Manager/Packer/Cashier) &amp; disputes</li>
+          <li>🗄️ Automated DB maintenance, order archiving &amp; compliance CSV exports</li>
+        </ul>
+      </div>
+    </td>
+  </tr>
+</table>
 
-## Storefront imagery
+---
 
-<p align="center">
-  <a href="public/0.webp" title="Milk catalogue image"><img src="public/0.webp" alt="Milk product image" width="112" /></a>
-  <a href="public/1.webp" title="Atta catalogue image"><img src="public/1.webp" alt="Atta product image" width="112" /></a>
-  <a href="public/2.webp" title="Sunflower oil catalogue image"><img src="public/2.webp" alt="Sunflower oil product image" width="112" /></a>
-  <a href="public/3.webp" title="Basmati rice catalogue image"><img src="public/3.webp" alt="Basmati rice product image" width="112" /></a>
-</p>
+## Featured Capabilities
 
-<p align="center"><sub>Hover over an image for its label, or click to view it at full size.</sub></p>
+### 🎙️ Vinsa Voice + Vision & Smart Camera
+- **Multimodal Merchant Copilot (`/api/ai/voice-copilot`)**: Send voice/text together with a product or wholesale dealer bill photo — Vinsa identifies packets, links `sessionFocus` for follow-up commands (`"add 5 to this"`), commits dealer bill stock/rates/MRP changes with 1-tap confirmation, and executes multi-step pipelines across orders, inventory, tickets, staff, and ₹/Lakh reports.
+- **Hands-Free AI Camera (`ScanStockModal`)**: Real-time barcode & packet reader, guided slow 360° multi-side capture with clickable angle-to-Main-Photo switcher, built-in `Camera Voice Commands` (`capture`, `360`, `save`, `MRP`), and local/Gemini `Nano Banana` **Amazon Studio Photo** white-background & hand removal.
+- **Customer Visual Search (`/api/ai/customer-vision-search`)**: Privacy-sanitized shopper camera lookup matching strictly active store inventory (never exposing merchant cost or margin rules).
 
-## Capabilities
+### 📊 Kirana Economics & Inventory Intelligence
+- **Dynamic Margin Engine**: Supports Manual, `+Markup %`, `Gross Margin %`, and `+Min Profit` rules with configurable rounding (`nearest_1`, `ceil_1`, `nearest_5`), **Sticky Floor** (`holdOnDrop`), MRP clamping, and FIFO batch Weighted Average Cost (`WAC`).
+- **Promos & Wholesale Hierarchy**: Built-in support for **BOGO**, **Free Gift**, **Bundle Pricing** (e.g. Buy 2 for ₹150), and multi-tier `Case / Sheet × Items per Pack` wholesale stock expansion.
+- **Zero-Hallucination Bilingual Index**: Phonetic skeleton matching + `KIRANA_LEXICON` + Gemini Telugu/English indexer covering loose kg goods and packaged items.
 
-- **Shopper storefront:** browse a store catalogue, search products, build a basket, choose a pickup time and follow order updates.
-- **Inventory-aware ordering:** validate prices and available stock during quote and checkout flows; manage packaged products and loose goods with explicit units.
-- **Shopping lists:** submit typed lists or photos. English and Telugu photo text can be extracted locally, edited and matched against the shop catalogue. An optional Gemini integration can assist with natural-language matching; deterministic matching remains available when the integration is not configured.
-- **Merchant workspace:** manage incoming orders and shopping-list quotes, update products and stock, pack orders, resolve stock issues and verify pickup using a QR code or PIN.
-- **Platform operations:** support multi-store data isolation, store onboarding and approval, staff roles, reporting, support workflows and subscription records.
-- **Configurable integrations:** local embedded storage, PostgreSQL, optional cloud authentication and media storage, SMS and Razorpay payment integrations.
+### 🛡️ Corporate Security & Compliance
+- **Cryptographic Storage**: Salted `scrypt` passwords/PINs, `SHA-256` hashed session cookies in `user_sessions`, and **AES-256-GCM** encrypted TOTP 2FA secrets (`NEKI_MASTER_KEY`).
+- **Zero-Trust Transport & API Guards**: `Content-Security-Policy` (HTML + strict `default-src 'none'` on API), HSTS, `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, `X-Robots-Tag: noindex, nofollow`, recursive JSON `__proto__` stripping, and form-POST CSRF blocking.
+- **Binary Upload Inspection & Rate Hardening**: Decoded base64 **magic-byte verification** (`JPEG`/`PNG`/`WebP`/`GIF`/`HEIC` only; raw SVG blocked), per-IP & per-target OTP throttling, constant-time (`timingSafeEqual`) pickup PIN checks with 5-attempt lockout, SSE socket caps, and instant session revocation when staff are deactivated.
 
-## Architecture
+> [!IMPORTANT]
+> Production deployments should always configure strong non-default `NEKI_ADMIN_PASSWORD`, `NEKI_STAFF_PASSWORD`, a dedicated 32+ char `NEKI_MASTER_KEY`, `PUBLIC_ORIGIN=https://...`, and `RAZORPAY_WEBHOOK_SECRET` (if Razorpay is enabled). Client builds ship with `sourcemap: false`.
+
+---
+
+## System Architecture
 
 ```mermaid
 flowchart LR
-  Shopper[Shopper storefront] --> Web[React and Vite]
-  Staff[Merchant and admin workspaces] --> Web
-  Web --> API[NestJS API]
-  API --> DB[(PGlite or PostgreSQL)]
-  API --> Media[Local, Supabase or R2 media]
-  API -. optional .-> Gemini[Gemini services]
-  API -. optional .-> Providers[Auth, SMS and payment providers]
+  Shopper["Shopper Web & PWA"] --> UI["React 19 + TypeScript + Vite"]
+  Staff["Merchant & Admin Portals"] --> UI
+  UI --> API["NestJS API & Security Middleware"]
+  API --> DB[("PostgreSQL or Embedded PGlite")]
+  API --> Media["Local Bytea, Supabase Storage or Cloudflare R2"]
+  API --> Vision["Tesseract OCR, jsQR, Sharp Studio Cutout"]
+  API -. "optional cloud AI" .-> Gemini["Google Gemini Interactions & Nano Banana"]
+  API -. "optional integrations" .-> Ext["Supabase Auth, Razorpay, Bird SMS, Web Push"]
 ```
 
-| Area               | Technology                                 | Role                                                                                                |
-| ------------------ | ------------------------------------------ | --------------------------------------------------------------------------------------------------- |
-| Web                | React, TypeScript, Vite                    | Responsive shopper, merchant and platform-admin experiences                                         |
-| API                | NestJS, TypeScript                         | Authentication, store isolation, catalogue, inventory, orders and platform operations               |
-| Local data         | PGlite                                     | Zero-configuration PostgreSQL-compatible development and demo storage                               |
-| Hosted data        | PostgreSQL through `DATABASE_URL`        | External database adapter for configured hosted environments                                        |
-| Optional AI        | Google Gemini                              | Shopping-list assistance, scanning and merchant workflows, with non-AI fallbacks in supported flows |
-| Optional providers | Supabase, Razorpay, Bird and Cloudflare R2 | Configurable authentication, payments, messaging and media storage                                  |
-| Packaging          | Docker                                     | Container build and deployment configuration                                                        |
+<details>
+<summary><b>Storefront Catalogue Preview</b> (click to expand)</summary>
+<br/>
+<p align="center">
+  <a href="public/0.webp" title="Milk"><img src="public/0.webp" alt="Milk" width="104" /></a>
+  <a href="public/1.webp" title="Atta"><img src="public/1.webp" alt="Whole wheat atta" width="104" /></a>
+  <a href="public/2.webp" title="Oil"><img src="public/2.webp" alt="Sunflower oil" width="104" /></a>
+  <a href="public/3.webp" title="Basmati Rice"><img src="public/3.webp" alt="Basmati rice" width="104" /></a>
+  <a href="public/5.webp" title="Detergent & Home Care"><img src="public/5.webp" alt="Home care" width="104" /></a>
+  <a href="public/8.webp" title="Pulses & Staples"><img src="public/8.webp" alt="Pulses & staples" width="104" /></a>
+</p>
+</details>
 
-## Quick start
+---
+
+## Quick Start
 
 ### Requirements
+- **Node.js 24** and **npm**
 
-- Node.js 24
-- npm
-
-### Install and run
-
-From the repository root:
+### Install & Run
 
 ```powershell
+# Windows PowerShell
 npm.cmd ci
 npm.cmd run dev
 ```
 
-On macOS or Linux, use `npm ci` and `npm run dev`. The development command builds the client and server, then starts the app on `http://127.0.0.1:3177`.
+```bash
+# macOS / Linux
+npm ci
+npm run dev
+```
 
-- [Shopper storefront](http://127.0.0.1:3177/)
-- [Merchant workspace](http://127.0.0.1:3177/merchant)
-- Platform administration: `http://127.0.0.1:3177/admin`
+By default, NeKi builds client & server bundles and starts locally on `http://127.0.0.1:3177`:
 
-The server loads a local `.env` file when present. Start with `.env.example` for configuration names. Local PGlite data is stored at `./data` by default and persists between runs. Set `NEKI_DATA` to use a different local data directory.
+| Portal | URL | Purpose |
+| :--- | :--- | :--- |
+| **Customer Storefront** | `http://127.0.0.1:3177/` | Shop groceries, visual/voice search, upload lists & track orders |
+| **Merchant Portal** | `http://127.0.0.1:3177/merchant` | Pack orders, AI camera/360° scan, Voice Copilot, rates & batches |
+| **Platform Admin** | `http://127.0.0.1:3177/admin` | Multi-store approvals, security posture, compliance & audits |
 
-### Local demo
+> [!TIP]
+> Embedded **PGlite** stores local data at `./data` cleanly with zero database setup (override via `NEKI_DATA`). Leave `DATABASE_URL` empty locally, or point it to PostgreSQL for cloud persistence.
 
-Local development may use a visible demo verification code and simulated payment flows. Use fictional customer details. Configure private provider credentials and deployment-specific settings before enabling external services. Never commit `.env` or production secrets.
+---
 
-## Configuration
+## Commands & Automated Verification
 
-All optional integrations are disabled until their required environment variables are configured. See [.env.example](.env.example) and the [deployment guide](docs/DEPLOY.md) for the full list.
+| Command | Purpose |
+| :--- | :--- |
+| `npm run dev` | Build server + web app and launch local runtime |
+| `npm run build` | Prepare local OCR assets (`eng` + `tel`) and compile `build/` + `dist/` |
+| `npm run typecheck` | Typecheck frontend (`tsc --noEmit`) and backend (`tsc -p server --noEmit`) |
+| `npm test` | Build and execute the entire test suite (`tests/*.mjs`) |
+| `npm start` | Start an already-built distribution |
+| `npm run web` | Start Vite frontend dev server with `/api` proxy |
 
-| Variable                                         | Purpose                                                      |
-| ------------------------------------------------ | ------------------------------------------------------------ |
-| `NEKI_DATA`                                    | Local PGlite data directory when `DATABASE_URL` is not set |
-| `DATABASE_URL`                                 | Hosted PostgreSQL connection string                          |
-| `GEMINI_API_KEY`                               | Enables Gemini-backed assistant and scanning features        |
-| `SUPABASE_URL`, `SUPABASE_ANON_KEY`          | Supabase-backed customer authentication                      |
-| `SUPABASE_SERVICE_ROLE_KEY`                    | Server-side Supabase media storage                           |
-| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`     | Razorpay checkout and payment verification                   |
-| `BIRD_API_KEY` and related `BIRD_*` values   | Optional Bird messaging integration                          |
-| `NEKI_STAFF_PASSWORD`, `NEKI_ADMIN_PASSWORD` | Local/demo account setup or private deployment credentials   |
+<details>
+<summary><b>Test Suites Coverage Matrix</b> (7 suites · 44 end-to-end & unit specs)</summary>
 
-## Development commands
+| Suite File | Scope Covered |
+| :--- | :--- |
+| [`tests/voice-all-paths.mjs`](tests/voice-all-paths.mjs) | 16 Voice Copilot tools, Voice+Vision packet/dealer-bill commit, Hindi/Telugu idioms, slot-filling, RBAC, Lakhs, multi-store isolation |
+| [`tests/camera.mjs`](tests/camera.mjs) | Real-time Chromium live camera, 360° sweep, Amazon studio cutout, customer visual packet search, QR scanner & mobile 375px layout |
+| [`tests/exhaustive.mjs`](tests/exhaustive.mjs) | Pricing engine permutations, Kirana lexicon, fixed MRP lifecycle, packet `EXP` OCR, AES-256-GCM/SHA-256 crypto, CSRF/SVG/proto shields |
+| [`tests/rules.mjs`](tests/rules.mjs) | Order lifecycle invariants, stock reservations, substitutions, batch WAC/FIFO, password resets, Web Push & DB maintenance |
+| [`tests/checkout.mjs`](tests/checkout.mjs) | End-to-end shopper checkout, TOTP 2FA setup & login, counter/demo payments, cancellations & missing-item proposals |
+| [`tests/platform.mjs`](tests/platform.mjs) | Multi-store onboarding, GPS store discovery, disputes, support escalations, staff RBAC & OTP flows |
+| [`tests/ai-evals.mjs`](tests/ai-evals.mjs) | Quantitative safety & accuracy evaluation harness across all 13 AI agents and MRP bill launch |
 
-| Command               | Purpose                                         |
-| --------------------- | ----------------------------------------------- |
-| `npm run dev`       | Build and start the local application           |
-| `npm run build`     | Prepare OCR assets and build server and web app |
-| `npm run typecheck` | Check client and server TypeScript              |
-| `npm test`          | Build and run the automated test suite          |
-| `npm start`         | Start an existing build                         |
-| `npm run web`       | Start Vite for frontend-only development        |
+```bash
+node --test --test-concurrency=2 tests/voice-all-paths.mjs tests/ai-evals.mjs tests/exhaustive.mjs tests/rules.mjs tests/checkout.mjs tests/platform.mjs tests/camera.mjs
+```
 
-## Documentation
+</details>
 
-- [Product brief](docs/PRODUCT.md)
-- [Current implementation, run instructions and verification notes](docs/HANDOFF.md)
-- [Order, stock and pickup rules](docs/ORDER-FLOW.md)
-- [Single-store POC plan](docs/poc/PLAN.md) and [architecture](docs/poc/ARCHITECTURE.md)
-- [Multi-store platform plan](docs/platform/PLAN.md) and [architecture](docs/platform/ARCHITECTURE.md)
-- [Assistant handoff instructions](docs/AGENTS.md)
+---
 
-## Project status
+## Configuration Reference
 
-NearbyKiranam is in active development. The repository includes a local pilot and broader multi-store platform workflows. External providers, credentials, security settings, data retention, backups and operational processes must be configured and reviewed for each deployment. Local demo behavior is not a production payment or identity service.
+All cloud services remain disabled until configured via environment variables (see [`.env.example`](.env.example) and [`docs/DEPLOY.md`](docs/DEPLOY.md)).
+
+<details>
+<summary><b>Environment Variables</b> (Database, AI, Auth, Payments & Corporate Security)</summary>
+
+| Variable | Area | Description |
+| :--- | :--- | :--- |
+| `PORT` / `NEKI_DATA` | Core | Server listen port (`3177`) and local PGlite storage folder (`./data`) |
+| `DATABASE_URL` | Database | Hosted PostgreSQL connection string (`PG_SSL_REJECT_UNAUTHORIZED=true` supported) |
+| `NEKI_ADMIN_ID`, `NEKI_ADMIN_PASSWORD`, `NEKI_STAFF_PASSWORD` | Credentials | Platform owner & default store owner credentials (set strong secrets in production) |
+| `NEKI_MASTER_KEY` | Encryption | 32+ char master secret used for `AES-256-GCM` encryption of TOTP 2FA secrets at rest |
+| `PUBLIC_ORIGIN` | Origin & TLS | Canonical HTTPS origin (`https://...`) for HSTS, OAuth redirects & strict host validation |
+| `GEMINI_API_KEY`, `GEMINI_VISION_MODEL`, `GEMINI_AGENT_MODEL` | AI & Vision | Enables Google Gemini multimodal copilot, Telugu/English indexing & Nano Banana studio photos |
+| `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` | Cloud Auth/Media | Supabase email OTP, Google OAuth & private bucket media storage |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | Media CDN | Cloudflare R2 S3-compatible storage for product & list imagery |
+| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | Payments | Live Razorpay checkout, automatic refunds & HMAC webhook verification |
+| `BIRD_API_KEY`, `BIRD_WORKSPACE_ID`, `BIRD_CHANNEL_ID` | Messaging | Bird SMS OTP verification (`AUTH_ALLOW_DEMO_OTP=false` recommended in prod) |
+
+</details>
+
+---
+
+## Project Documentation
+
+- [Product Overview & Vision](docs/PRODUCT.md)
+- [Engineering Handoff & Operations](docs/HANDOFF.md)
+- [Order, Stock & Pickup Lifecycle](docs/ORDER-FLOW.md)
+- [Deployment & Hosting Guide](docs/DEPLOY.md)
+- [Single-Store POC Plan](docs/poc/PLAN.md) · [POC Architecture](docs/poc/ARCHITECTURE.md)
+- [Multi-Store Platform Plan](docs/platform/PLAN.md) · [Platform Architecture](docs/platform/ARCHITECTURE.md)
+- [Repository Agent Guide](docs/AGENTS.md)
