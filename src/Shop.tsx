@@ -36,6 +36,7 @@ import {
   UpiLogo,
   openRazorpayCheckout,
   portalLinkProps,
+  readImageFile,
   requestMicPermissionForVoice,
   useApp,
   Photo,
@@ -138,6 +139,7 @@ export default function Shop() {
   }>();
   const [aiSearchBusy, setAiSearchBusy] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
+  const [visionBusy, setVisionBusy] = useState(false);
   const [aiSearchBasket, setAiSearchBasket] = useState<{
     query: string;
     engine: string;
@@ -248,6 +250,77 @@ export default function Shop() {
     }
   }
 
+  async function runCustomerVisionSearch(dataUrl: string) {
+    setVisionBusy(true);
+    scrollTo(0, 0);
+    try {
+      const res = await fetch("/api/ai/customer-vision-search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-neki": "customer" },
+        body: JSON.stringify({ image: dataUrl, store: s.store?.id }),
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d?.message || "Could not scan packet");
+      const matched: Product[] = Array.isArray(d.matchedProducts) ? d.matchedProducts : [];
+      const searchLabel =
+        String(d.detectedName || "").trim() || matched[0]?.name || "";
+      if (searchLabel) {
+        Q(searchLabel);
+        C(-1);
+        setAiSearch({
+          query: searchLabel,
+          productIds: matched.map((m) => m.id),
+          explanation: matched.length
+            ? `Visual AI (${d.engine || "Vinsa Vision"}) found ${matched.length} store match(es) for "${searchLabel}"`
+            : `Scanned "${searchLabel}" — no exact match in ${storeName} right now`,
+        });
+      }
+      const stocked = matched.filter((m) => m.stock > 0);
+      if (stocked.length > 0 && searchLabel) {
+        setAiSearchBasket({
+          query: searchLabel,
+          engine: `Vinsa Visual Shop (${d.engine || "Vision"})`,
+          reply: `${stocked[0].name}${stocked[0].nameTe ? ` (${stocked[0].nameTe})` : ""} matched in ${storeName}`,
+          items: [
+            {
+              id: stocked[0].id,
+              name: stocked[0].name,
+              unit: stocked[0].unit,
+              qty: loose(stocked[0]) ? Math.min(1000, stocked[0].stock) : 1,
+              price: stocked[0].price,
+            },
+          ],
+        });
+      } else {
+        setAiSearchBasket(undefined);
+        if (!searchLabel) {
+          notice(d.sceneSummary || "Hold packet label closer and try again", true);
+        }
+      }
+    } catch (e: any) {
+      notice(e?.message || "Could not search from packet photo", true);
+    } finally {
+      setVisionBusy(false);
+    }
+  }
+
+  function pickBestCustomerVoice(spoken: string, alts: string[]): string {
+    const candidates = [spoken, ...alts].map((x) => x.trim()).filter(Boolean);
+    let best = spoken;
+    let bestScore = -1;
+    for (const cand of candidates) {
+      const topHit = products.reduce(
+        (m, p) => Math.max(m, scoreProductSearch(cand, p)),
+        0,
+      );
+      if (topHit > bestScore) {
+        bestScore = topHit;
+        best = cand;
+      }
+    }
+    return bestScore >= 32 ? best : spoken;
+  }
+
   async function startVoiceSearch() {
     const SpeechRec =
       (window as any).SpeechRecognition ||
@@ -268,18 +341,24 @@ export default function Shop() {
       const rec = new SpeechRec();
       rec.lang = te ? "te-IN" : "en-IN";
       rec.interimResults = true;
-      rec.maxAlternatives = 1;
+      rec.maxAlternatives = 5;
       setVoiceBusy(true);
       rec.onresult = (ev: any) => {
         const res = ev?.results?.[ev.results.length - 1];
-        const spoken = String(res?.[0]?.transcript || "").trim();
-        if (spoken) {
-          Q(spoken);
+        const rawSpoken = String(res?.[0]?.transcript || "").trim();
+        const alts: string[] = [];
+        for (let i = 1; i < Math.min(5, res?.length || 1); i++) {
+          const t = String(res?.[i]?.transcript || "").trim();
+          if (t) alts.push(t);
+        }
+        const bestSpoken = rawSpoken ? pickBestCustomerVoice(rawSpoken, alts) : "";
+        if (bestSpoken) {
+          Q(bestSpoken);
           C(-1);
         }
         if (res?.isFinal) {
           setVoiceBusy(false);
-          if (spoken) void triggerCustomerAiSearch(spoken);
+          if (bestSpoken) void triggerCustomerAiSearch(bestSpoken);
         }
       };
       rec.onerror = (ev: any) => {
@@ -842,6 +921,26 @@ export default function Shop() {
             >
               <Mic size={15} />
             </button>
+            <label
+              className={"search-vision-btn" + (visionBusy ? " busy" : "")}
+              aria-label="Snap or upload product packet to search"
+              title={te ? "ప్యాకెట్ ఫోటోతో వెతకండి" : "Snap packet photo to find product"}
+            >
+              <Camera size={15} />
+              <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                style={{ display: "none" }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  readImageFile(file, 8000000, notice, (url) => {
+                    void runCustomerVisionSearch(url);
+                  });
+                  e.target.value = "";
+                }}
+              />
+            </label>
             <button
               type="button"
               className="search-ai-btn"
@@ -1033,6 +1132,23 @@ export default function Shop() {
                   <Mic size={14} />
                   <span>{voiceBusy ? "Listening..." : te ? "మాట్లాడి కొనండి" : "Voice Shop (EN/తెలుగు)"}</span>
                 </button>
+                <label className="shop-ai-pill" style={{ cursor: "pointer" }}>
+                  <Camera size={14} />
+                  <span>{visionBusy ? "Scanning..." : te ? "ఫోటోతో వెతకండి" : "Snap Packet to Find"}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      readImageFile(file, 8000000, notice, (url) => {
+                        void runCustomerVisionSearch(url);
+                      });
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
               </div>
             </section>
             <section id="categories">

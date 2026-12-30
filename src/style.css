@@ -319,6 +319,7 @@ header {
 }
 
 .search-mic-btn,
+.search-vision-btn,
 .search-ai-btn {
   display: inline-flex;
   align-items: center;
@@ -328,10 +329,12 @@ header {
   min-height: 28px;
   border-radius: 999px;
   flex-shrink: 0;
+  cursor: pointer;
   transition: transform 0.13s ease, background-color 0.15s ease, color 0.15s ease;
 }
 
-.search-mic-btn {
+.search-mic-btn,
+.search-vision-btn {
   width: 28px;
   padding: 0;
   color: #4b6156;
@@ -339,7 +342,9 @@ header {
 }
 
 .search-mic-btn:hover,
-.search-mic-btn.busy {
+.search-mic-btn.busy,
+.search-vision-btn:hover,
+.search-vision-btn.busy {
   background: #e1f2ea;
   color: #0e6b4a;
 }
@@ -361,6 +366,7 @@ header {
 }
 
 .search-ai-btn svg,
+.search-vision-btn svg,
 .search-mic-btn svg {
   width: 14px;
   height: 14px;

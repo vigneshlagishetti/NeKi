@@ -74,7 +74,7 @@ function getAiClient(): GoogleGenAI | undefined {
 }
 
 export type VoicePendingDraft = {
-  kind: "create_product" | "update_product" | "launch_mrp";
+  kind: "create_product" | "update_product" | "launch_mrp" | "apply_dealer_bill";
   data: Record<string, any>;
   missingFields: string[];
 };
@@ -2300,6 +2300,78 @@ function resolveSessionPronouns(clause: string, focus: VoiceSessionFocus): strin
   return out;
 }
 
+/** Commits structured dealer bill proposals atomically (extra stock, buying/selling rates, and Old->New MRP switches). */
+async function executeDealerBillProposals(
+  ctx: ExecutionContext,
+  store: StoreRecord,
+  proposals: {
+    productId: number;
+    productName: string;
+    proposedCost: number;
+    proposedPrice: number;
+    mrpPrice?: number;
+    mrpChanged?: boolean;
+    parsedQty?: number;
+  }[],
+): Promise<{ applied: string[]; mrpSwitched: number; errors: string[] }> {
+  const applied: string[] = [];
+  const errors: string[] = [];
+  let mrpSwitched = 0;
+  for (const item of proposals) {
+    if (item.mrpChanged && item.mrpPrice) {
+      const mrpRes = await executeStoreTool(ctx, "launch_new_mrp", {
+        productQuery: `#${item.productId}`,
+        newMrpRs: item.mrpPrice / 100,
+        newSellRs: item.proposedPrice / 100,
+        newCostRs: item.proposedCost / 100,
+        batchQty: item.parsedQty || 0,
+      });
+      if (mrpRes.ok) {
+        mrpSwitched++;
+        applied.push(
+          `${item.productName}: retired Old MRP → Active MRP ${mrpRes.mrp}${item.parsedQty ? ` (+${item.parsedQty} stock)` : ""}`,
+        );
+      } else if (mrpRes.error) {
+        errors.push(`${item.productName}: ${mrpRes.error}`);
+      }
+      continue;
+    }
+
+    const rateRes = await executeStoreTool(ctx, "update_daily_rates", {
+      updates: [
+        {
+          productQuery: `#${item.productId}`,
+          costPriceRs: item.proposedCost / 100,
+          priceRs: item.proposedPrice / 100,
+        },
+      ],
+    });
+    let stockNote = "";
+    if (item.parsedQty && item.parsedQty > 0) {
+      const stRes = await executeStoreTool(ctx, "update_product_and_stock", {
+        productQuery: `#${item.productId}`,
+        stockDelta: item.parsedQty,
+      });
+      if (stRes.ok) {
+        stockNote = ` (+${item.parsedQty} -> ${stRes.newStock})`;
+      } else if (stRes.error) {
+        errors.push(`${item.productName}: ${stRes.error}`);
+      }
+    }
+    if (rateRes.ok || stockNote) {
+      applied.push(
+        `${item.productName}: buy ${money(item.proposedCost)}, sell ${money(item.proposedPrice)}${stockNote}`,
+      );
+    } else if (rateRes.error) {
+      errors.push(`${item.productName}: ${rateRes.error}`);
+    }
+  }
+  if (applied.length > 0) {
+    ctx.sessionFocus.lastProductName = proposals[0].productName;
+  }
+  return { applied, mrpSwitched, errors };
+}
+
 /**
  * Deterministic multi-intent voice NLU + slot-filling + compound pipeline + anaphora fallback
  * so offline tests & zero-key environments execute all 15 tools seamlessly.
@@ -2442,6 +2514,31 @@ async function runSingleDeterministicClause(
       return {
         reply: `What is the new printed MRP (and optional batch qty & buying rate) for ${merged.productQuery}?`,
         pendingDraft: prevDraft,
+      };
+    }
+
+    if (prevDraft.kind === "apply_dealer_bill") {
+      const props = Array.isArray(prevDraft.data?.proposals) ? prevDraft.data.proposals : [];
+      if (!props.length) {
+        return { reply: "No pending dealer bill items left to apply.", pendingDraft: undefined };
+      }
+      if (/\b(?:apply|confirm|yes|ok|save|done|update|proceed)\b/i.test(low)) {
+        const res = await executeDealerBillProposals(ctx, store, props);
+        if (!res.applied.length && res.errors.length) {
+          return { reply: res.errors[0], pendingDraft: undefined, handled: true };
+        }
+        return {
+          reply: `Applied ${res.applied.length} item(s) from dealer bill into ${store.name}${res.mrpSwitched ? ` (switched ${res.mrpSwitched} MRP SKU)` : ""}: ${res.applied.join("; ")}.`,
+          pendingDraft: undefined,
+          quickReplies: ["Give today's sales & stock report", "Morning brief"],
+          handled: true,
+        };
+      }
+      return {
+        reply: `Waiting to apply ${props.length} item(s) from your dealer bill (${props.map((p: any) => p.productName).join(", ")}). Say "Confirm apply bill" to update stock/rates or "Cancel".`,
+        pendingDraft: prevDraft,
+        quickReplies: [`Apply all ${props.length} items from bill`, "Cancel"],
+        handled: true,
       };
     }
   }
@@ -2630,6 +2727,56 @@ async function runSingleDeterministicClause(
         : `All stocked products in ${store.name} look healthy right now!`,
     };
   }
+  // 4A. Expiry Clearance Discount Execution ("apply 10% clearance discount on expiring", "discount expiring items by 10%")
+  const expDiscM =
+    clean.match(/\b(?:apply|set|give)\s+(?:a\s+)?(?:(\d+(?:\.\d+)?)%?\s*)?(?:clearance|expiry)\s+(?:discount|markdown|price)\b/i) ||
+    clean.match(/\bdiscount\s+(?:near[\s-]+expir(?:y|ing)|expiring)\s*(?:items?|batches?|products?)?(?:\s+by\s+(\d+(?:\.\d+)?)%?)?/i);
+  if (expDiscM) {
+    if (!canStaffPerform(ctx.role, "bulk_reprice")) {
+      return { reply: `${ctx.role} role cannot apply clearance price discounts.`, handled: true };
+    }
+    const pct = Math.min(40, Math.max(2, Number(expDiscM[1] || expDiscM[2] || 10)));
+    const allBatches = await listBatches(ctx.db, ctx.storeId);
+    const todayMs = Date.now();
+    const expiringProductIds = new Set<number>();
+    for (const b of allBatches) {
+      if (b.remainingQty <= 0 || !b.expiryDate) continue;
+      const expMs = Date.parse(`${b.expiryDate}T23:59:59Z`);
+      if (Number.isFinite(expMs) && (expMs - todayMs) / 86400000 <= 21) {
+        expiringProductIds.add(b.productId);
+      }
+    }
+    const updates: { productQuery: string; priceRs: number; costPriceRs?: number; desc: string }[] = [];
+    for (const pid of expiringProductIds) {
+      const prod = store.doc.products.find((p) => p.id === pid && p.active);
+      if (!prod || prod.price <= 200) continue;
+      const rawDiscounted = Math.round((prod.price * (1 - pct / 100)) / 100) * 100;
+      const safeFloor = prod.costPrice ? prod.costPrice + 100 : loose(prod) ? 500 : 100;
+      const nextPaise = Math.max(safeFloor, rawDiscounted);
+      if (nextPaise < prod.price) {
+        updates.push({
+          productQuery: `#${prod.id}`,
+          priceRs: nextPaise / 100,
+          ...(prod.costPrice !== undefined ? { costPriceRs: prod.costPrice / 100 } : {}),
+          desc: `${prod.name}: ${money(prod.price)} → ${money(nextPaise)}`,
+        });
+      }
+    }
+    if (!updates.length) {
+      return {
+        reply: expiringProductIds.size
+          ? `Found ${expiringProductIds.size} expiring SKU(s) in ${store.name}, already near buying-cost floor — no safer automatic discount possible.`
+          : `No batches expiring within 21 days in ${store.name} need a clearance discount right now.`,
+        handled: true,
+      };
+    }
+    await executeStoreTool(ctx, "update_daily_rates", { updates });
+    return {
+      reply: `Applied up to ${pct}% expiry clearance markdown (protecting buying cost) on ${updates.length} item(s): ${updates.map((u) => u.desc).join("; ")}.`,
+      handled: true,
+    };
+  }
+
   if (/(?:which\s+batches?\s+expir|expir(?:y|ing)\s*(?:clearance|alert|batches?|soon|in\s+\d+\s*days?|within\s+\d+\s*days?)|near\s+expiry|batches?\s+expir)/i.test(low)) {
     const daysM = clean.match(/(?:within|in|next)\s+(\d+)\s*days?/i);
     const horizonDays = daysM ? Math.min(365, Math.max(1, Number(daysM[1]))) : 30;
@@ -3303,9 +3450,92 @@ export async function runMerchantVoiceCopilot(params: {
         ok: Boolean(ocr.text),
         tabHint: "Inventory",
       });
-      const reply = ocr.text
-        ? `📷 Read your dealer bill (${ocr.engine}):\n${ocr.text.slice(0, 600)}\nSay "update rates..." or open Daily Rate & Margin Desk to apply batch updates.`
-        : "I couldn't read line items clearly from that receipt image. Please upload a brighter flat photo of the bill.";
+      if (!ocr.text?.trim()) {
+        const reply = "I couldn't read line items clearly from that receipt image. Please upload a brighter flat photo of the bill.";
+        return {
+          storeId: store.id,
+          storeName: store.name,
+          storeCode: store.code,
+          engine: `Vinsa Voice + Vision (${ocr.engine})`,
+          transcript: queryText,
+          reply,
+          spokenReply: toNaturalSpokenReply(reply),
+          pendingDraft: params.pendingDraft,
+          sessionFocus: ctx.sessionFocus,
+          executedActions: ctx.executedActions,
+          suggestedTab: ctx.suggestedTab,
+          quickReplies: ["Open Daily Rate & Margin Desk", "Morning brief"],
+          mutatedStore: ctx.mutatedStore,
+        };
+      }
+      const batchesForBill = await listBatches(params.db, store.id);
+      const copilot = await runPricingCopilotAgent({
+        dealerMessage: ocr.text,
+        products: store.doc.products,
+        batches: batchesForBill,
+        orders: store.doc.orders,
+        storeName: store.name,
+      });
+      if (copilot.proposals.length > 0) {
+        const compactProposals = copilot.proposals.map((p) => ({
+          productId: p.productId,
+          productName: p.productName,
+          proposedCost: p.proposedCost,
+          proposedPrice: p.proposedPrice,
+          ...(p.mrpPrice ? { mrpPrice: p.mrpPrice } : {}),
+          ...(p.mrpChanged ? { mrpChanged: true } : {}),
+          ...(p.parsedQty ? { parsedQty: p.parsedQty } : {}),
+        }));
+        const shouldAutoApply = /\b(?:apply|save|confirm|auto[\s-]?update|update\s+stock)\b/i.test(queryText);
+        if (shouldAutoApply) {
+          const appliedRes = await executeDealerBillProposals(ctx, store, compactProposals);
+          const reply = appliedRes.applied.length
+            ? `📷 Scanned & applied ${appliedRes.applied.length} item(s) from dealer bill: ${appliedRes.applied.join("; ")}.`
+            : appliedRes.errors[0] || "Could not apply dealer bill items.";
+          return {
+            storeId: store.id,
+            storeName: store.name,
+            storeCode: store.code,
+            engine: `Vinsa Voice + Vision (${ocr.engine})`,
+            transcript: queryText,
+            reply,
+            spokenReply: toNaturalSpokenReply(reply),
+            pendingDraft: undefined,
+            sessionFocus: ctx.sessionFocus,
+            executedActions: ctx.executedActions,
+            suggestedTab: ctx.suggestedTab,
+            mutatedStore: ctx.mutatedStore,
+          };
+        }
+        const previewLines = compactProposals
+          .slice(0, 6)
+          .map(
+            (p) =>
+              `${p.productName}${p.parsedQty ? ` (+${p.parsedQty} stock)` : ""}, buy ${money(p.proposedCost)}, sell ${money(p.proposedPrice)}${p.mrpChanged && p.mrpPrice ? ` [MRP changed -> ${money(p.mrpPrice)}]` : ""}`,
+          )
+          .join("; ");
+        const reply = `📷 Parsed ${compactProposals.length} SKU update(s) from dealer bill: ${previewLines}. Say "Apply bill" to commit all stock & rates!`;
+        return {
+          storeId: store.id,
+          storeName: store.name,
+          storeCode: store.code,
+          engine: `Vinsa Voice + Vision (${ocr.engine})`,
+          transcript: queryText,
+          reply,
+          spokenReply: toNaturalSpokenReply(reply),
+          pendingDraft: {
+            kind: "apply_dealer_bill",
+            data: { proposals: compactProposals },
+            missingFields: ["confirmation"],
+          },
+          sessionFocus: ctx.sessionFocus,
+          executedActions: ctx.executedActions,
+          suggestedTab: ctx.suggestedTab,
+          quickReplies: [`Apply all ${compactProposals.length} items from bill`, "Cancel"],
+          mutatedStore: ctx.mutatedStore,
+        };
+      }
+      const reply = `📷 Read dealer bill (${ocr.engine}):\n${ocr.text.slice(0, 600)}\nNo exact SKU match found yet — say "update rates..." or open Daily Rate & Margin Desk.`;
       return {
         storeId: store.id,
         storeName: store.name,

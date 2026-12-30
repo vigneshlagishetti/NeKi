@@ -34,6 +34,7 @@ import {
   Photo,
   Pop,
   QR,
+  readImageFile,
   requestMicPermissionForVoice,
   SiteFooter,
   WeightInput,
@@ -507,51 +508,6 @@ async function waitForVideoFrame(video: HTMLVideoElement): Promise<boolean> {
     window.setTimeout(done, 450);
   });
   return video.readyState >= 2 && video.videoWidth > 0;
-}
-
-function readImageFile(
-  file: File | undefined,
-  maxBytes: number,
-  notice: (s: string, failure?: boolean) => void,
-  onLoad: (dataUrl: string) => void,
-) {
-  if (!file) return;
-  const hardLimit = Math.max(maxBytes, 15000000);
-  if (file.size > hardLimit) {
-    notice(`Choose a photo under ${Math.round(hardLimit / 1000000)} MB`, true);
-    return;
-  }
-  const reader = new FileReader();
-  reader.onerror = () => notice("Could not read selected photo", true);
-  reader.onload = () => {
-    const rawUrl = String(reader.result || "");
-    if (!rawUrl) return;
-    if (file.size <= 350000 && /^data:image\/jpeg/i.test(rawUrl)) {
-      onLoad(rawUrl);
-      return;
-    }
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const scale = Math.min(1, 1400 / Math.max(img.width, img.height, 1));
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          onLoad(rawUrl);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        onLoad(canvas.toDataURL("image/jpeg", 0.86));
-      } catch {
-        onLoad(rawUrl);
-      }
-    };
-    img.onerror = () => onLoad(rawUrl);
-    img.src = rawUrl;
-  };
-  reader.readAsDataURL(file);
 }
 
 async function requestStudioPhoto(

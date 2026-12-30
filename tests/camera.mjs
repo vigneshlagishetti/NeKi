@@ -436,6 +436,31 @@ test("All camera & scanner routes: headers, RBAC guards, multi-angle 360, QR, pr
       false,
     );
     assert.equal(custBatch.ok, false, "Customer must not invoke batch-studio-photos");
+
+    // 7. Customer Visual Product Search (sanitized active SKUs only; zero cost/rule leakage)
+    await owner.call("/api/action", {
+      key: randomUUID(),
+      op: "bulk_reprice",
+      updates: [{ id: 2, price: 14500, costPrice: 12900, reason: "Test cost privacy" }],
+    });
+    const custPng = await renderPacketPng({
+      line1: "SUNFLOWER OIL",
+      line2: "1 L MRP Rs 145",
+    });
+    const custVision = await makeClient("customer").call("/api/ai/customer-vision-search", {
+      store: "pooja",
+      image: `data:image/png;base64,${custPng.toString("base64")}`,
+    });
+    assert.equal(custVision.ok, true);
+    assert.ok(
+      custVision.json.matchedProducts?.some((p) => /Sunflower oil/i.test(p.name)),
+      "Customer visual search should match Sunflower oil",
+    );
+    for (const mp of custVision.json.matchedProducts || []) {
+      assert.equal(mp.costPrice, undefined, "Must never expose dealer cost to shoppers");
+      assert.equal(mp.pricingRule, undefined, "Must never expose pricingRule to shoppers");
+      assert.equal(mp.mrpHistory, undefined, "Must never expose mrpHistory to shoppers");
+    }
   } finally {
     srv.kill();
     await once(srv, "exit");
@@ -692,6 +717,22 @@ test("Real-time AI Camera, 360 Sweep, ProductPhotoPicker, Vision Search, Dealer 
       return Boolean(v && v.readyState >= 2 && v.videoWidth > 0);
     });
     await qrOrderCard.getByRole("button", { name: /Stop scanner/i }).click();
+
+    // G. Customer Portal Visual Packet Search on mobile 375px viewport (0px horizontal overflow)
+    await custPage.goto(url + "/");
+    const custVisInput = custPage.locator(".search-vision-btn input[type='file']");
+    await custVisInput.waitFor({ state: "attached" });
+    await custVisInput.setInputFiles({
+      name: "cust-lux.png",
+      mimeType: "image/png",
+      buffer: searchLuxPng,
+    });
+    await custPage.getByText(/Vinsa Visual Shop/i).waitFor({ timeout: 10000 });
+    await custPage.getByRole("button", { name: /Add 1 matched to basket/i }).waitFor();
+    const custOverflow = await custPage.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    assert.equal(custOverflow, 0, "Customer 375px header with camera vision icon must not overflow");
 
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,

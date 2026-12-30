@@ -21,7 +21,7 @@ import { resolve } from "node:path";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import sharp from "sharp";
-import { cats, hasCuratedLexiconMatch, StaffRole, StoreStatus, User } from "../src/model";
+import { cats, hasCuratedLexiconMatch, scoreProductSearch, StaffRole, StoreStatus, User } from "../src/model";
 import { DbClient } from "./pg-adapter";
 import {
   deleteMedia,
@@ -747,6 +747,84 @@ class Api {
       products: visibleProducts,
       storeName: store.name,
     });
+  }
+
+  @Post("ai/customer-vision-search") async customerVisionSearch(
+    @Req() req: Request,
+    @Body() body: any,
+  ) {
+    limit((req.ip || "local") + ":cust_vision", 35);
+    check(
+      typeof body?.image === "string" &&
+        body.image.startsWith("data:image/") &&
+        body.image.length < 10_000_000,
+      "Upload or snap a valid packet image under 8 MB",
+    );
+    const id = await identity(req);
+    const store = await resolveTargetStore(
+      req,
+      body?.store,
+      id.user,
+      id.staff ? id.storeId : undefined,
+    );
+    // Strict public sanitization: active items only, strip dealer cost / pricing rules / MRP history
+    const safeProducts = store.doc.products
+      .filter((p) => p.active !== false)
+      .map((p) => ({
+        ...p,
+        costPrice: undefined,
+        mrpHistory: undefined,
+        pricingRule: undefined,
+        priceHistory: undefined,
+        stock: Math.max(0, p.stock - held(store.doc, p.id)),
+      }));
+    const draft = await scanProductInput(
+      { image: body.image, fast: true },
+      safeProducts,
+    );
+    const byId = new Map(safeProducts.map((p) => [p.id, p]));
+    const hits: typeof safeProducts = [];
+    if (draft.matchedProductId !== undefined && byId.has(draft.matchedProductId)) {
+      hits.push(byId.get(draft.matchedProductId)!);
+    }
+    const querySeed = [draft.name, draft.productType].filter(Boolean).join(" ").trim();
+    if (querySeed) {
+      const scored = safeProducts
+        .filter((p) => !hits.some((h) => h.id === p.id))
+        .map((p) => ({ p, s: scoreProductSearch(draft.name || querySeed, p) }))
+        .filter((x) => x.s >= 32)
+        .sort((a, b) => {
+          if (Boolean(b.p.stock) !== Boolean(a.p.stock)) return b.p.stock - a.p.stock;
+          return b.s - a.s;
+        })
+        .slice(0, 6)
+        .map((x) => x.p);
+      hits.push(...scored);
+    }
+    return {
+      storeId: store.id,
+      storeName: store.name,
+      detectedName: draft.name && draft.name !== "Scanned Item" ? draft.name : "",
+      detectedNameTe: draft.nameTe || "",
+      productType: draft.productType || "",
+      unit: draft.unit || "",
+      barcode: draft.barcode || "",
+      sceneSummary: draft.sceneSummary || "",
+      engine: draft.engine || "Vinsa Shop Vision",
+      matchedProducts: hits.map((p) => ({
+        id: p.id,
+        name: p.name,
+        ...(p.nameTe ? { nameTe: p.nameTe } : {}),
+        unit: p.unit,
+        price: p.price,
+        ...(p.mrpPrice ? { mrpPrice: p.mrpPrice } : {}),
+        stock: p.stock,
+        cat: p.cat,
+        ...(p.promo ? { promo: p.promo } : {}),
+        ...(p.packSpec ? { packSpec: p.packSpec } : {}),
+        ...(p.photo ? { photo: p.photo } : {}),
+      })),
+    };
   }
 
   @Post("ai/index-catalog") async aiIndexCatalog(

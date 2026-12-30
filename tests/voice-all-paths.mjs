@@ -826,6 +826,54 @@ test("Voice AI All-Possibilities & All-Paths Matrix (14 tools, RBAC, multi-turn,
     assert.equal(createdVim.price, 2300);
     assert.equal(createdVim.costPrice, 1900);
     assert.equal(createdVim.mrpPrice, 2500);
+
+    // 22. Voice + Vision Dealer Bill -> 1-Tap Atomic Apply + Expiry Clearance Discount Execution
+    const oilBeforeBill = (await owner.get("/api/state")).json.products.find((p) =>
+      /^Sunflower oil$/i.test(p.name),
+    ).stock;
+    const dealerBillBuf = await sharp(
+      Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="680" height="220"><rect width="100%" height="100%" fill="#ffffff"/><text x="36" y="100" font-family="Arial, sans-serif" font-size="38" font-weight="bold" fill="#111111">Sunflower oil 6 pcs rate 138</text></svg>',
+      ),
+    )
+      .png()
+      .toBuffer();
+    const dealerBillPng = `data:image/png;base64,${dealerBillBuf.toString("base64")}`;
+
+    const billScan = await owner.call("/api/ai/voice-copilot", {
+      imageDataUrl: dealerBillPng,
+      message: "read this dealer bill",
+    });
+    assert.equal(billScan.ok, true);
+    assert.equal(billScan.json.pendingDraft?.kind, "apply_dealer_bill");
+    assert.match(billScan.json.reply, /Sunflower oil/i);
+
+    const billApply = await owner.call("/api/ai/voice-copilot", {
+      message: "Apply bill",
+      pendingDraft: billScan.json.pendingDraft,
+    });
+    assert.equal(billApply.ok, true);
+    assert.equal(billApply.json.mutatedStore, true);
+    const oilAfterBill = (await owner.get("/api/state")).json.products.find((p) =>
+      /^Sunflower oil$/i.test(p.name),
+    );
+    assert.equal(oilAfterBill?.stock, oilBeforeBill + 6);
+    assert.equal(oilAfterBill?.costPrice, 13800);
+
+    // Voice-executed Expiry Clearance Markdown (protects buying cost floor)
+    const goldBeforeDisc = (await owner.get("/api/state")).json.products.find((p) =>
+      /Gold Drop Sunflower Oil/i.test(p.name),
+    );
+    const expDiscRes = await owner.call("/api/ai/voice-copilot", {
+      message: "apply 10% clearance discount on expiring items",
+    });
+    assert.equal(expDiscRes.ok, true);
+    assert.match(expDiscRes.json.reply, /clearance markdown|Gold Drop Sunflower Oil/i);
+    const goldAfterDisc = (await owner.get("/api/state")).json.products.find((p) =>
+      /Gold Drop Sunflower Oil/i.test(p.name),
+    );
+    assert.ok(goldAfterDisc.price < goldBeforeDisc.price, "Expiring SKU sell price should mark down");
+    assert.ok(goldAfterDisc.price >= goldAfterDisc.costPrice, "Clearance markdown must protect buying cost");
   } finally {
     srv.kill();
     await once(srv, "exit").catch(() => {});
