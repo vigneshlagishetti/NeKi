@@ -170,6 +170,7 @@ import {
 import {
   runMerchantVoiceCopilot,
   VoicePendingDraft,
+  VoiceSessionFocus,
 } from "./voice-agent";
 
 process.env.NEKI_NO_DOTENV !== "1" &&
@@ -1209,8 +1210,20 @@ class Api {
         : undefined;
     const audioMime =
       typeof body?.audioMime === "string" ? body.audioMime.slice(0, 40) : undefined;
+    const imageDataUrl =
+      typeof body?.imageDataUrl === "string" &&
+      body.imageDataUrl.startsWith("data:image/") &&
+      body.imageDataUrl.length <= 8_000_000
+        ? body.imageDataUrl
+        : undefined;
     const message =
       typeof body?.message === "string" ? body.message.slice(0, 2000) : undefined;
+    const alternatives = Array.isArray(body?.alternatives)
+      ? body.alternatives
+          .filter((s: unknown) => typeof s === "string" && s.trim().length > 0)
+          .slice(0, 6)
+          .map((s: string) => s.trim().slice(0, 240))
+      : undefined;
     const previousInteractionId =
       typeof body?.previousInteractionId === "string"
         ? body.previousInteractionId.slice(0, 120)
@@ -1218,6 +1231,20 @@ class Api {
     const pendingDraft =
       body?.pendingDraft && typeof body.pendingDraft === "object"
         ? (body.pendingDraft as VoicePendingDraft)
+        : undefined;
+    const sessionFocus =
+      body?.sessionFocus && typeof body.sessionFocus === "object"
+        ? {
+            ...(typeof body.sessionFocus.lastProductName === "string"
+              ? { lastProductName: body.sessionFocus.lastProductName.slice(0, 80) }
+              : {}),
+            ...(typeof body.sessionFocus.lastOrderId === "string"
+              ? { lastOrderId: body.sessionFocus.lastOrderId.slice(0, 24) }
+              : {}),
+            ...(typeof body.sessionFocus.lastTicketId === "string"
+              ? { lastTicketId: body.sessionFocus.lastTicketId.slice(0, 32) }
+              : {}),
+          }
         : undefined;
 
     const result = await runMerchantVoiceCopilot({
@@ -1227,10 +1254,13 @@ class Api {
       memberId: id.memberId || store.id,
       staffName: id.staffName || "Merchant",
       message,
+      alternatives,
       audioBase64,
       audioMime,
+      imageDataUrl,
       previousInteractionId,
       pendingDraft,
+      sessionFocus,
     });
     if (result.mutatedStore) {
       revision++;

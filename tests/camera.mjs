@@ -560,10 +560,10 @@ test("Real-time AI Camera, 360 Sweep, ProductPhotoPicker, Vision Search, Dealer 
     // 4 human-paced angles captured & thumbnails rendered (can also tap Snap Side Now / Finish)
     await dialog360.locator('img[alt="Side 2"]').waitFor({ timeout: 8000 });
     await dialog360.locator('img[alt="Side 4"]').waitFor({ timeout: 12000 });
-    // Closes camera cleanly after sweep finishes and scans all 4 sides
+    // Closes camera cleanly after sweep finishes, generates clean Amazon studio photo from front frame, and scans all 4 sides
     await dialog360.locator('img[alt="Scanned packet"]').waitFor();
-    await dialog360.getByText(/360° frames used for AI label reading only/i).waitFor();
-    // Upload dedicated Main Product Photo inside 360° modal -> auto Amazon studio preview -> remove cleanly
+    await dialog360.locator('img[alt="Main product studio preview"]').waitFor();
+    // Can still upload an alternate dedicated Main Product Photo -> auto Amazon studio preview -> remove cleanly
     const cleanMainPng = await renderPacketPng({
       w: 320,
       h: 320,

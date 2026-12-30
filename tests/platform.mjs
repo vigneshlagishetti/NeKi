@@ -597,7 +597,7 @@ test("Browser shopper denying GPS switches stores while keeping independent cart
       mimeType: "image/png",
       buffer: micronRotatedPng,
     });
-    await scanDialog2.getByText(/MICRON/i).waitFor();
+    await scanDialog2.getByText(/MICRON/i).first().waitFor();
     assert.equal(
       await scanDialog2.getByLabel("Product name").inputValue(),
       "Micron Dishwash Bar",
@@ -628,7 +628,7 @@ test("Browser shopper denying GPS switches stores while keeping independent cart
       mimeType: "image/png",
       buffer: upsideDownPng,
     });
-    await scanDialog3.getByText(/SANTOOR/i).waitFor();
+    await scanDialog3.getByText(/SANTOOR/i).first().waitFor();
     assert.equal(
       await scanDialog3.getByLabel("Price in ₹").inputValue(),
       "35",

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
+import sharp from "sharp";
 import {
   amount,
   autoEnrichProductAliases,
@@ -53,6 +54,12 @@ import {
   writeAudit,
 } from "./platform";
 import { canStaffPerform, check, command, held, LedgerDraft, str } from "./shop";
+import {
+  enhanceAmazonStudioPhoto,
+  scanListPhoto,
+  scanProductInput,
+} from "./scanner";
+import { getMedia, putMedia } from "./storage";
 
 const VOICE_AGENT_MODELS = [
   process.env.GEMINI_AGENT_MODEL || "gemini-helium",
@@ -70,6 +77,12 @@ export type VoicePendingDraft = {
   kind: "create_product" | "update_product" | "launch_mrp";
   data: Record<string, any>;
   missingFields: string[];
+};
+
+export type VoiceSessionFocus = {
+  lastProductName?: string;
+  lastOrderId?: string;
+  lastTicketId?: string;
 };
 
 export type VoiceTabHint =
@@ -98,6 +111,7 @@ export type VoiceCopilotResult = {
   spokenReply: string;
   interactionId?: string;
   pendingDraft?: VoicePendingDraft;
+  sessionFocus?: VoiceSessionFocus;
   executedActions: VoiceExecutedAction[];
   suggestedTab?: VoiceTabHint;
   quickReplies?: string[];
@@ -149,6 +163,15 @@ function inferCategoryIdx(name: string, fallback = 2): number {
   return fallback;
 }
 
+function minQueryScore(q: string): number {
+  const clean = q.trim().toLowerCase();
+  const maxWordLen = clean
+    .split(/\s+/)
+    .reduce((m, w) => Math.max(m, w.length), 0);
+  // Longer specific queries (e.g. "golddrop", "gollapalli") require strong >= 40 score so weak 1-consonant coincidence never misfires
+  return maxWordLen >= 5 ? 40 : 32;
+}
+
 function matchProductByNameOrQuery(
   products: Product[],
   query: string,
@@ -160,14 +183,78 @@ function matchProductByNameOrQuery(
     const byId = products.find((p) => p.id === Number(exactId[1]));
     if (byId) return byId;
   }
+  const exactLow = q.toLowerCase();
+  const exactName = products.find((p) => p.active && p.name.toLowerCase() === exactLow) ||
+    products.find((p) => p.name.toLowerCase() === exactLow);
+  if (exactName) return exactName;
+  const threshold = minQueryScore(q);
   const scored = products
-    .map((p) => ({ p, s: scoreProductSearch(q, p) }))
-    .filter((x) => x.s >= 32)
+    .map((p) => {
+      const base = scoreProductSearch(q, p);
+      const nameBonus = p.name.toLowerCase().includes(exactLow) ? 40 : 0;
+      return { p, s: base >= threshold ? base + nameBonus : 0 };
+    })
+    .filter((x) => x.s >= threshold)
     .sort((a, b) => {
       if (b.s !== a.s) return b.s - a.s;
       return Number(b.p.active) - Number(a.p.active);
     });
   return scored[0]?.p;
+}
+
+/**
+ * Selects the highest-confidence transcript across primary speech output and alternate ASR hypotheses
+ * by scoring against live store SKUs & command keywords so Indian English / Telugu brand names (e.g. "gold drop" vs "gollapalli") resolve accurately.
+ */
+function pickBestTranscriptCandidate(
+  products: Product[],
+  primaryText: string,
+  alternatives?: string[],
+): string {
+  const cands = Array.from(
+    new Set([primaryText, ...(alternatives || [])].map((s) => String(s || "").trim()).filter(Boolean)),
+  );
+  if (cands.length <= 1) return primaryText;
+
+  const scoreCandidate = (cand: string, idx: number): number => {
+    const clean = cand
+      .replace(/\b(?:how much|what is|leftover|left|stock|available|rate|price|margin|check|show|analyse|analyze|details|undy|undi|entha|unnaya|kavali|cheppu|స్టాక్|ఎంత|ఉంది)\b/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    let bestProd = 0;
+    for (const p of products) {
+      const s = scoreProductSearch(clean || cand, p);
+      if (s > bestProd) bestProd = s;
+    }
+    const intentBonus = /(?:accept|pack|ready|collect|report|brief|ticket|pause|open|create|add|mrp|restock|batch|staff|setting)/i.test(cand) ? 25 : 0;
+    const rankBias = idx === 0 ? 12 : 0;
+    return bestProd + intentBonus + rankBias;
+  };
+
+  let best = cands[0];
+  let bestScore = scoreCandidate(cands[0], 0);
+  for (let i = 1; i < cands.length; i++) {
+    const sc = scoreCandidate(cands[i], i);
+    if (sc >= bestScore + 25) {
+      best = cands[i];
+      bestScore = sc;
+    }
+  }
+  return best;
+}
+
+/** Formats concise reply text cleanly for smooth speech synthesis voice modulation. */
+function toNaturalSpokenReply(reply: string): string {
+  return reply
+    .replace(/[*_`#]/g, "")
+    .replace(/₹\s*([\d,]+(?:\.\d+)?)/g, "$1 rupees")
+    .replace(/\s*·\s*/g, ", ")
+    .replace(/\s*→\s*/g, " to ")
+    .replace(/\bpcs\b/gi, "pieces")
+    .replace(/%/g, " percent")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 440);
 }
 
 /**
@@ -600,12 +687,54 @@ const VOICE_TOOLS = [
             "expiry_clearance",
             "index_telugu_catalog",
             "suggest_substitutes",
+            "morning_brief",
+            "batch_studio_photos",
           ],
         },
         missingProductQuery: { type: "string", description: "For suggest_substitutes mode" },
         dealerMessage: { type: "string", description: "Optional dealer rate note for pricing_margin_advice" },
       },
       required: ["mode"],
+    },
+  },
+  {
+    type: "function",
+    name: "bulk_import_products",
+    description:
+      "Import or upsert multiple products in a single batch from spoken list / CSV dictation with auto-generated Telugu labels.",
+    parameters: {
+      type: "object",
+      properties: {
+        rows: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              unit: { type: "string" },
+              priceRs: { type: "number" },
+              stock: { type: "number" },
+              costPriceRs: { type: "number" },
+              mrpRs: { type: "number" },
+            },
+            required: ["name", "priceRs"],
+          },
+        },
+      },
+      required: ["rows"],
+    },
+  },
+  {
+    type: "function",
+    name: "analyze_product",
+    description:
+      "Perform a complete deep analysis on any product (new or old/inactive MRP): English & Telugu names, stock/reserved/free qty, wholesale case/sheet specs, cost/sell/MRP/profit/margin/markup %, pricing rule, promos, FIFO batch count + earliest expiry, and historical units sold + revenue in THIS store.",
+    parameters: {
+      type: "object",
+      properties: {
+        productQuery: { type: "string", description: "Product name, ID, or Telugu name" },
+      },
+      required: ["productQuery"],
     },
   },
 ];
@@ -618,6 +747,7 @@ type ExecutionContext = {
   staffName: string;
   executedActions: VoiceExecutedAction[];
   pendingDraft?: VoicePendingDraft;
+  sessionFocus: VoiceSessionFocus;
   mutatedStore: boolean;
   suggestedTab?: VoiceCopilotResult["suggestedTab"];
   quickReplies?: string[];
@@ -692,10 +822,19 @@ async function executeStoreTool(
         return m < (p.pricingRule?.minMarginPct ?? 3);
       });
     if (q) {
+      const threshold = minQueryScore(q);
+      const exactLow = q.toLowerCase();
       rows = rows
-        .map((p) => ({ p, s: scoreProductSearch(q, p) }))
-        .filter((x) => x.s >= 32)
-        .sort((a, b) => b.s - a.s)
+        .map((p) => {
+          const base = scoreProductSearch(q, p);
+          const nameBonus = p.name.toLowerCase().includes(exactLow) ? 40 : 0;
+          return { p, s: base >= threshold ? base + nameBonus : 0 };
+        })
+        .filter((x) => x.s >= threshold)
+        .sort((a, b) => {
+          if (b.s !== a.s) return b.s - a.s;
+          return Number(b.p.active) - Number(a.p.active);
+        })
         .map((x) => x.p);
     }
     const items = rows.slice(0, 15).map((p) => {
@@ -719,6 +858,9 @@ async function executeStoreTool(
         packSpec: formatPackSpecLabel(p.packSpec) || undefined,
       };
     });
+    if (items[0]?.name) {
+      ctx.sessionFocus.lastProductName = items[0].name;
+    }
     ctx.suggestedTab = "Inventory";
     ctx.executedActions.push({
       tool: toolName,
@@ -861,6 +1003,7 @@ async function executeStoreTool(
       target: name,
       reason: `Voice Copilot created SKU #${createdId} (${unit}, ${money(pricePaise)}, stock ${rawStock})`,
     });
+    ctx.sessionFocus.lastProductName = name;
     ctx.mutatedStore = true;
     ctx.pendingDraft = undefined;
     ctx.suggestedTab = "Inventory";
@@ -992,7 +1135,7 @@ async function executeStoreTool(
         ...(packSpec ? { packSpec } : {}),
         ...(nextRule ? { pricingRule: nextRule } : {}),
       };
-      if (clearPromo) delete updatedProduct.promo;
+      if (clearPromo) (updatedProduct as any).promo = null;
       else if (nextPromo) updatedProduct.promo = nextPromo;
       command(
         locked.doc,
@@ -1008,6 +1151,7 @@ async function executeStoreTool(
       await saveStoreDoc(tx, locked);
     });
 
+    ctx.sessionFocus.lastProductName = target.name;
     ctx.mutatedStore = true;
     ctx.pendingDraft = undefined;
     ctx.suggestedTab = "Inventory";
@@ -1078,6 +1222,7 @@ async function executeStoreTool(
         });
       }
     }
+    ctx.sessionFocus.lastProductName = target.name;
     ctx.mutatedStore = true;
     ctx.pendingDraft = undefined;
     ctx.suggestedTab = "Inventory";
@@ -1345,6 +1490,7 @@ async function executeStoreTool(
     for (const le of ledgerEvents) {
       await recordLedger(ctx.db, { storeId: ctx.storeId, ...le });
     }
+    ctx.sessionFocus.lastOrderId = targetOrder.id;
     if (!verifiedReadOnly) ctx.mutatedStore = true;
     ctx.executedActions.push({
       tool: toolName,
@@ -1503,6 +1649,7 @@ async function executeStoreTool(
       tickets.find((t) => t.id.toUpperCase() === String(args.ticketId || "").toUpperCase()) ||
       tickets.find((t) => t.status !== "Resolved");
     if (!targetTicket) return { ok: false, error: "No open support tickets found for this store." };
+    ctx.sessionFocus.lastTicketId = targetTicket.id;
     if (action === "reply") {
       const msg = str(String(args.message || ""), 280);
       await replySupportTicket(ctx.db, targetTicket.id, msg, ctx.memberId, "Merchant", ctx.storeId);
@@ -1837,6 +1984,80 @@ async function executeStoreTool(
       return priceRes;
     }
 
+    if (mode === "morning_brief") {
+      const [batches, tickets, ledger] = await Promise.all([
+        listBatches(ctx.db, ctx.storeId),
+        listSupportTickets(ctx.db, { storeId: ctx.storeId, forMerchant: true }),
+        listLedger(ctx.db, ctx.storeId),
+      ]);
+      const rag = buildStoreRagContext({ store, batches, tickets, ledger, query: "" });
+      const submittedCount = store.doc.orders.filter((o) => o.status === "Submitted").length;
+      ctx.suggestedTab = submittedCount > 0 ? "Queue" : rag.stats.outOfStockCount > 0 ? "Inventory" : "Reports";
+      ctx.executedActions.push({
+        tool: toolName,
+        summary: `Prepared morning brief for ${store.name}`,
+        ok: true,
+        tabHint: ctx.suggestedTab,
+      });
+      return {
+        ok: true,
+        submittedCount,
+        openOrdersCount: rag.stats.openOrdersCount,
+        outOfStockCount: rag.stats.outOfStockCount,
+        outOfStockItems: rag.stats.outOfStockItems,
+        lowStockCount: rag.stats.lowStockCount,
+        lowStockItems: rag.stats.lowStockItems,
+        expiringSoonCount: rag.expiringSoon.length,
+        openListsCount: rag.stats.openListsCount,
+        openTicketsCount: rag.stats.openTicketsCount,
+        inventorySellValueFormatted: rag.stats.inventorySellValueFormatted,
+      };
+    }
+
+    if (mode === "batch_studio_photos") {
+      const candidates = store.doc.products.filter((p) => Boolean(p.photo));
+      let updatedCount = 0;
+      for (const prod of candidates.slice(0, 12)) {
+        try {
+          const media = await getMedia(ctx.db, "product", ctx.storeId, String(prod.id));
+          if (!media?.length) continue;
+          const jpg = await sharp(media).rotate().flatten({ background: "#ffffff" }).jpeg({ quality: 90 }).toBuffer();
+          const studio = await enhanceAmazonStudioPhoto(`data:image/jpeg;base64,${jpg.toString("base64")}`, "standard");
+          const rawB64 = studio.image.split(",")[1];
+          if (!rawB64) continue;
+          const webp = await sharp(Buffer.from(rawB64, "base64"))
+            .resize({ width: 600, height: 600, fit: "contain", background: { r: 255, g: 255, b: 255, alpha: 1 } })
+            .flatten({ background: "#ffffff" })
+            .webp({ quality: 90 })
+            .toBuffer();
+          await putMedia(ctx.db, "product", ctx.storeId, String(prod.id), webp);
+          updatedCount++;
+        } catch {
+          // continue cleanly
+        }
+      }
+      if (updatedCount > 0) {
+        await ctx.db.transaction(async (tx: DbClient) => {
+          const locked = await findStore(tx, ctx.storeId);
+          if (!locked) return;
+          const ts = Date.now();
+          for (const prod of candidates.slice(0, 12)) {
+            const it = locked.doc.products.find((p) => p.id === prod.id);
+            if (it) it.photo = Math.max((it.photo || 1) + 1, ts);
+          }
+          await saveStoreDoc(tx, locked);
+        });
+        ctx.mutatedStore = true;
+      }
+      ctx.executedActions.push({
+        tool: toolName,
+        summary: `Enhanced ${updatedCount} product photo(s) to Amazon white studio background`,
+        ok: true,
+        tabHint: "Inventory",
+      });
+      return { ok: true, updatedCount, totalCustomPhotos: candidates.length };
+    }
+
     const restockRes = await runMerchantRestockAgent({
       products: store.doc.products,
       orders: store.doc.orders,
@@ -1849,6 +2070,128 @@ async function executeStoreTool(
       tabHint: "Inventory",
     });
     return restockRes;
+  }
+
+  if (toolName === "bulk_import_products") {
+    if (!canStaffPerform(ctx.role, "import_products")) {
+      return { ok: false, error: `${ctx.role} role cannot bulk import products.` };
+    }
+    const rawRows = Array.isArray(args.rows) ? args.rows : [];
+    if (!rawRows.length) {
+      return { ok: false, error: "Provide at least one product row to import." };
+    }
+    const cleanRows = rawRows
+      .filter((r: any) => r?.name && Number(r?.priceRs) > 0)
+      .slice(0, 100)
+      .map((r: any) => {
+        const name = str(String(r.name), 80);
+        const te = autoEnrichProductAliases(name);
+        return {
+          name,
+          unit: String(r.unit || "1 pack").trim().slice(0, 24) || "1 pack",
+          price: Math.round(Number(r.priceRs) * 100),
+          stock: Math.max(0, Math.round(Number(r.stock || 0))),
+          ...(r.costPriceRs !== undefined ? { costPrice: Math.round(Number(r.costPriceRs) * 100) } : {}),
+          ...(r.mrpRs !== undefined ? { mrpPrice: Math.round(Number(r.mrpRs) * 100) } : {}),
+          cat: inferCategoryIdx(name),
+          aliases: te.aliases,
+          ...(te.nameTe ? { nameTe: te.nameTe } : {}),
+        };
+      });
+    if (!cleanRows.length) {
+      return { ok: false, error: "No valid rows with name and positive priceRs found." };
+    }
+    let summary = { created: 0, updated: 0 };
+    await ctx.db.transaction(async (tx: DbClient) => {
+      const locked = await findStore(tx, ctx.storeId);
+      check(locked, "Store not found");
+      const res = command(
+        locked.doc,
+        { op: "import_products", rows: cleanRows },
+        true,
+        undefined,
+        { role: ctx.role },
+      );
+      summary = { created: Number(res.created || 0), updated: Number(res.updated || 0) };
+      await saveStoreDoc(tx, locked);
+    });
+    ctx.sessionFocus.lastProductName = cleanRows[0].name;
+    ctx.mutatedStore = true;
+    ctx.suggestedTab = "Inventory";
+    ctx.executedActions.push({
+      tool: toolName,
+      summary: `Imported ${cleanRows.length} SKU(s) (${summary.created} new, ${summary.updated} updated)`,
+      ok: true,
+      tabHint: "Inventory",
+    });
+    return { ok: true, count: cleanRows.length, ...summary, names: cleanRows.map((r: any) => r.name) };
+  }
+
+  if (toolName === "analyze_product") {
+    const q = String(args.productQuery || "").trim();
+    const target = matchProductByNameOrQuery(store.doc.products, q);
+    if (!target) {
+      return { ok: false, error: `No product found matching "${q}" in ${store.name}.` };
+    }
+    const batches = (await listBatches(ctx.db, ctx.storeId))
+      .filter((b) => b.productId === target.id && b.remainingQty > 0)
+      .sort((a, b) => (a.expiryDate || "9999").localeCompare(b.expiryDate || "9999"));
+    const reserved = held(store.doc, target.id);
+    const free = Math.max(0, target.stock - reserved);
+    const ordersWithProd = store.doc.orders.filter(
+      (o) => !["Cancelled", "No-show"].includes(o.status) && o.lines.some((l) => l.id === target.id),
+    );
+    const totalOrderedQty = ordersWithProd.reduce(
+      (sum, o) => sum + o.lines.filter((l) => l.id === target.id).reduce((s, l) => s + l.qty, 0),
+      0,
+    );
+    const totalRevenuePaise = ordersWithProd.reduce(
+      (sum, o) => sum + o.lines.filter((l) => l.id === target.id).reduce((s, l) => s + cost(l, l.qty), 0),
+      0,
+    );
+    const marginPct = target.costPrice ? grossMarginPercent(target.costPrice, target.price) : undefined;
+    const markupPct = target.costPrice ? priceMarkupPercent(target.costPrice, target.price) : undefined;
+    const profitPaise = target.costPrice !== undefined ? target.price - target.costPrice : undefined;
+    const supersededNote = target.supersededById
+      ? `Superseded by active #${target.supersededById}`
+      : target.supersedesProductId !== undefined
+        ? `Replaced old SKU #${target.supersedesProductId}`
+        : undefined;
+
+    ctx.sessionFocus.lastProductName = target.name;
+    ctx.suggestedTab = "Inventory";
+    ctx.executedActions.push({
+      tool: toolName,
+      summary: `Deep analysis of ${target.name} (#${target.id})`,
+      ok: true,
+      tabHint: "Inventory",
+    });
+    return {
+      ok: true,
+      id: target.id,
+      name: target.name,
+      nameTe: productTeluguLabel(target),
+      category: cats[target.cat] || "Other",
+      active: target.active,
+      unit: target.unit,
+      stock: loose(target) ? amount(target, target.stock) : `${target.stock} ${target.unit}`,
+      reserved: loose(target) ? amount(target, reserved) : `${reserved}`,
+      freeStock: loose(target) ? amount(target, free) : `${free}`,
+      sell: money(target.price),
+      mrp: target.mrpPrice ? money(target.mrpPrice) : undefined,
+      cost: target.costPrice !== undefined ? money(target.costPrice) : undefined,
+      profitPerUnit: profitPaise !== undefined ? money(profitPaise) : undefined,
+      marginPct: marginPct !== undefined ? Number(marginPct.toFixed(1)) : undefined,
+      markupPct: markupPct !== undefined ? Number(markupPct.toFixed(1)) : undefined,
+      pricingMode: target.pricingRule?.mode || "manual",
+      packSpec: formatPackSpecLabel(target.packSpec) || undefined,
+      promo: formatPromoBadge(target.promo) || undefined,
+      batchCount: batches.length,
+      earliestExpiry: batches[0]?.expiryDate,
+      orderedUnits: loose(target) ? amount(target, totalOrderedQty) : `${totalOrderedQty}`,
+      totalRevenueFormatted: formatInrWithLakhs(totalRevenuePaise),
+      supersededNote,
+    };
   }
 
   return { ok: false, error: `Unknown tool: ${toolName}` };
@@ -1900,22 +2243,140 @@ function extractProductCreateFields(text: string, seed: Record<string, any> = {}
 }
 
 /**
- * Deterministic multi-intent voice NLU + slot-filling fallback so offline tests & zero-key environments
- * run the exact same 14 store tools reliably with Indian Lakhs, Telugu/English queries, RBAC, and multi-turn memory.
+ * Splits a multi-intent merchant sentence into ordered clauses while protecting
+ * intra-command pairs ("Buy 1 Get 1", "buying 160 and selling 175", "pack and ready", "bulk import a, b").
+ */
+function splitCompoundVoiceCommands(raw: string): string[] {
+  const clean = raw.trim();
+  if (/^(?:bulk\s+import|import\s+products?)\b/i.test(clean)) return [clean];
+  // Split first on explicit sentence/pipeline separators `;` or `, then ` or ` and then `
+  const primaryParts = clean
+    .split(/\s*(?:;|,\s*then\s+|\s+and\s+then\s+)\s*/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const out: string[] = [];
+  const intentStartRe =
+    /^(?:add|deduct|remove|create|new|update|set|pause|resume|open|close|accept|pack|ready|verify|collect|cancel|give|show|list|mark|deactivate|record|replace|reply|resolve|escalate|index|run|check|what|morning|ai)\b/i;
+
+  for (const part of primaryParts) {
+    // Only split on " and " when the right side begins with a distinct imperative/query verb
+    // AND the left side isn't an order combo like "pack and ready PK1001" or "buy X and sell Y"
+    const andParts = part.split(/\s+and\s+/i);
+    if (andParts.length > 1 && !/\b(?:pack|accept)\s*$/i.test(andParts[0]) && !/\bbuy(?:ing)?\b[^,]*$/i.test(andParts[0])) {
+      let buffer = andParts[0];
+      for (let i = 1; i < andParts.length; i++) {
+        const nextSeg = andParts[i].trim();
+        if (intentStartRe.test(nextSeg) && !/^(?:sell(?:ing)?|get\s+\d+)\b/i.test(nextSeg)) {
+          out.push(buffer.trim());
+          buffer = nextSeg;
+        } else {
+          buffer = `${buffer} and ${nextSeg}`;
+        }
+      }
+      if (buffer.trim()) out.push(buffer.trim());
+    } else {
+      out.push(part);
+    }
+  }
+  return out.filter(Boolean);
+}
+
+/** Resolves conversational follow-up pronouns ("it", "this product", "that order", "దానికి") from sessionFocus. */
+function resolveSessionPronouns(clause: string, focus: VoiceSessionFocus): string {
+  let out = clause;
+  if (focus.lastProductName) {
+    out = out
+      .replace(/\b(?:this item|that item|this product|that product|same item|same product)\b/gi, focus.lastProductName)
+      .replace(/\b(?:to|for|from|on|of)\s+(?:this|it|that)\b/gi, (m) => m.replace(/\b(?:this|it|that)\b/i, focus.lastProductName!))
+      .replace(/దానికి|దీనికి|దీని/g, focus.lastProductName);
+  }
+  if (focus.lastOrderId && !/\bPK\d+\b/i.test(out)) {
+    out = out.replace(/\b(?:this order|that order|the order)\b/gi, focus.lastOrderId);
+  }
+  if (focus.lastTicketId && !/\bTKT[A-Z0-9]+\b/i.test(out)) {
+    out = out.replace(/\b(?:this ticket|that ticket|the ticket)\b/gi, focus.lastTicketId);
+  }
+  return out;
+}
+
+/**
+ * Deterministic multi-intent voice NLU + slot-filling + compound pipeline + anaphora fallback
+ * so offline tests & zero-key environments execute all 15 tools seamlessly.
  */
 async function runDeterministicVoiceFallback(
   ctx: ExecutionContext,
   store: StoreRecord,
   message: string,
   prevDraft?: VoicePendingDraft,
-): Promise<{ reply: string; pendingDraft?: VoicePendingDraft; quickReplies?: string[] }> {
+): Promise<{ reply: string; pendingDraft?: VoicePendingDraft; quickReplies?: string[]; handled?: boolean }> {
   const clean = message.trim();
+  if (!prevDraft) {
+    const clauses = splitCompoundVoiceCommands(clean);
+    if (clauses.length > 1) {
+      const stepReplies: string[] = [];
+      let lastDraft: VoicePendingDraft | undefined;
+      let lastQuick: string[] | undefined;
+      let anyHandled = false;
+      for (let i = 0; i < clauses.length; i++) {
+        const res = await runSingleDeterministicClause(ctx, store, clauses[i], undefined);
+        stepReplies.push(`${i + 1}. ${res.reply}`);
+        lastDraft = res.pendingDraft;
+        if (res.quickReplies) lastQuick = res.quickReplies;
+        if (res.handled !== false) anyHandled = true;
+      }
+      return {
+        reply: stepReplies.join(" "),
+        pendingDraft: lastDraft,
+        quickReplies: lastQuick,
+        handled: anyHandled,
+      };
+    }
+  }
+  return runSingleDeterministicClause(ctx, store, clean, prevDraft);
+}
+
+async function runSingleDeterministicClause(
+  ctx: ExecutionContext,
+  store: StoreRecord,
+  rawClause: string,
+  prevDraft?: VoicePendingDraft,
+): Promise<{ reply: string; pendingDraft?: VoicePendingDraft; quickReplies?: string[]; handled?: boolean }> {
+  const clean = resolveSessionPronouns(rawClause.trim(), ctx.sessionFocus);
   const low = clean.toLowerCase();
 
   // 1. Continue pending interactive slot-filling draft across multiple turns
   if (prevDraft) {
     if (/^(cancel|stop|nevermind|forget|abort)/i.test(low)) {
       return { reply: "No problem, cancelled that draft.", pendingDraft: undefined };
+    }
+    if (prevDraft.kind === "update_product") {
+      const merged: Record<string, any> = { ...prevDraft.data };
+      const prodHit =
+        merged.productQuery ||
+        store.doc.products.find((p) => low.includes(p.name.toLowerCase()))?.name ||
+        clean.replace(/\b(?:add|deduct|set|stock|price|sell|to|of|for|\d+)\b/gi, " ").replace(/\s+/g, " ").trim();
+      if (prodHit) merged.productQuery = prodHit;
+      const numM = clean.match(/(-?\d+)\s*(?:cases?|pcs|units|kg|g|packs?)?/i);
+      if (/deduct|remove|minus/i.test(low) && numM) merged.stockDelta = -Math.abs(Number(numM[1]));
+      else if (/add|plus|\+/i.test(low) && numM) merged.stockDelta = Math.abs(Number(numM[1]));
+      else if (numM && !merged.stockDelta) merged.stockDelta = Number(numM[1]);
+      if (merged.productQuery && merged.stockDelta !== undefined) {
+        const out = await executeStoreTool(ctx, "update_product_and_stock", {
+          productQuery: merged.productQuery,
+          stockDelta: merged.stockDelta,
+        });
+        return {
+          reply: out.ok
+            ? `Updated ${out.name}: stock is now ${out.newStock} (was ${out.previousStock}).`
+            : String(out.error),
+          pendingDraft: undefined,
+        };
+      }
+      return {
+        reply: "Tell me the product name and quantity change (for example: add 10 to Toor dal).",
+        pendingDraft: { kind: "update_product", data: merged, missingFields: ["productQuery", "stockDelta"] },
+      };
     }
     if (prevDraft.kind === "create_product") {
       const merged = extractProductCreateFields(clean, prevDraft.data);
@@ -1983,6 +2444,114 @@ async function runDeterministicVoiceFallback(
         pendingDraft: prevDraft,
       };
     }
+  }
+
+  // 1B. Telugu Unicode Imperative Commands (natural spoken Telugu support)
+  if (/ఈరోజు\s*రిపోర్ట్|సేల్స్\s*రిపోర్ట్|రిపోర్ట్\s*చెప్పు/i.test(clean)) {
+    const stats = await executeStoreTool(ctx, "get_store_reports", {});
+    return {
+      reply: `${store.name} రిపోర్ట్: వసూలు చేసిన సేల్స్ ${stats.collectedSalesFormatted}, పెండింగ్ ${stats.pendingDueFormatted}, మొత్తం స్టాక్ విలువ ${stats.inventorySellValueFormatted}, యాక్టివ్ ఆర్డర్లు ${stats.openOrdersCount}, అయిపోయిన ఐటమ్స్ ${stats.outOfStockCount}.`,
+    };
+  }
+  if (/అయిపోయినవి|స్టాక్\s*లేనివి/i.test(clean)) {
+    const found = await executeStoreTool(ctx, "find_inventory", { filter: "out_of_stock" });
+    return {
+      reply: found.items.length
+        ? `అయిపోయిన ఐటమ్స్ (${found.count}): ` + found.items.slice(0, 6).map((x: any) => `${x.name} (${x.sell})`).join(", ")
+        : `${store.name} లో ఏ ఐటమ్ అయిపోలేదు — అన్నీ స్టాక్ లో ఉన్నాయి!`,
+    };
+  }
+  if (/షాప్\s*(?:ఆపు|బంద్|క్లోజ్)|ఆర్డర్లు\s*ఆపు/i.test(clean)) {
+    const out = await executeStoreTool(ctx, "manage_store_settings", { action: "update", paused: true });
+    return { reply: out.ok ? `${store.name} కొత్త ఆర్డర్లు తాత్కాలికంగా ఆపబడ్డాయి (Paused).` : String(out.error) };
+  }
+  if (/షాప్\s*(?:ఓపెన్|తెరువు|స్టార్ట్)|ఆర్డర్లు\s*(?:మొదలు|ఓపెన్)/i.test(clean)) {
+    const out = await executeStoreTool(ctx, "manage_store_settings", { action: "update", paused: false });
+    return { reply: out.ok ? `${store.name} ఇప్పుడు లైవ్ లో ఉంది — కొత్త ఆర్డర్లు వస్తాయి!` : String(out.error) };
+  }
+  if (/అన్ని\s*ఆర్డర్లు\s*(?:యాక్సెప్ట్|ఒప్పుకో)|కొత్త\s*ఆర్డర్లు\s*యాక్సెప్ట్/i.test(clean)) {
+    const out = await executeStoreTool(ctx, "manage_orders", { action: "accept_all_submitted" });
+    return {
+      reply: out.acceptedCount > 0
+        ? `అయింది! ${out.acceptedCount} ఆర్డర్లు (${out.orderIds.join(", ")}) యాక్సెప్ట్ చేశాను.`
+        : String(out.message || "కొత్త ఆర్డర్లు ఏమీ లేవు."),
+    };
+  }
+
+  // 1B-2. Hindi / Telugu Kirana Colloquial Idioms ("khatam ho gaya", "అయిపోయింది")
+  if (/(?:^|\s)(?:what|which|any|kya|kaun\s*sa|yevi|emi|ఏవి|ఏమి|ఏ)(?=\s|$).*(?:khatam|khali|అయిపోయాయి|అయిపోయింది)|^(?:khatam\s+ho\s+gaya(?:\s+items?|\s+list)?|stock\s+khatam|అయిపోయాయి|అయిపోయినవి)$/i.test(clean)) {
+    const found = await executeStoreTool(ctx, "find_inventory", { filter: "out_of_stock" });
+    return {
+      reply: found.items.length
+        ? `Out of stock / finished right now (${found.count}): ` + found.items.slice(0, 6).map((x: any) => `${x.name}${x.nameTe ? ` (${x.nameTe})` : ""} · ${x.sell}`).join(", ")
+        : `Nothing is finished or out of stock in ${store.name} right now!`,
+      quickReplies: found.items.length ? ["AI restock plan", "Morning brief"] : undefined,
+      handled: true,
+    };
+  }
+  const khatamProdM = clean.match(/^(.+?)\s+(?:khatam\s*(?:ho\s*gaya|gaya|hai)|khali\s+ho\s+gaya|అయిపోయింది|అయిపోయాయి)$/i);
+  if (khatamProdM && !/^(?:what|which|any|kya|yevi|stock|items?|all|list|ఏవి|ఏమి|ఏ)$/i.test(khatamProdM[1].trim())) {
+    const targetName = khatamProdM[1].replace(/^(?:mark|set)\s+/i, "").trim();
+    const out = await executeStoreTool(ctx, "update_product_and_stock", { productQuery: targetName, setStock: 0 });
+    return {
+      reply: out.ok
+        ? `Marked ${out.name} out of stock (0 left, was ${out.previousStock}). Customers cannot order it until you restock.`
+        : String(out.error || `Could not find "${targetName}".`),
+      quickReplies: out.ok ? [`Add 10 to ${out.name}`, "AI restock plan"] : [`Add new product ${targetName}`],
+      handled: true,
+    };
+  }
+
+  // 1C. Proactive Executive Morning Brief ("morning brief", "what needs my attention")
+  if (/(?:morning\s+brief|daily\s+brief|what\s+needs\s+(?:my\s+)?attention|priority\s+check|business\s+check)/i.test(low)) {
+    const b = await executeStoreTool(ctx, "run_store_ai_insights", { mode: "morning_brief" });
+    if (!b.ok && b.error) return { reply: String(b.error) };
+    const alerts: string[] = [];
+    if (b.submittedCount > 0) alerts.push(`${b.submittedCount} submitted order(s) waiting for acceptance`);
+    if (b.outOfStockCount > 0) alerts.push(`${b.outOfStockCount} out-of-stock SKU(s): ${b.outOfStockItems.slice(0, 3).join(", ")}`);
+    if (b.expiringSoonCount > 0) alerts.push(`${b.expiringSoonCount} batch(es) expiring within 14 days`);
+    if (b.openListsCount > 0) alerts.push(`${b.openListsCount} unclosed shopping list(s)`);
+    if (b.openTicketsCount > 0) alerts.push(`${b.openTicketsCount} open support ticket(s)`);
+    const quickReplies: string[] = [];
+    if (b.submittedCount > 0) quickReplies.push("Accept all submitted orders");
+    if (b.outOfStockCount > 0) quickReplies.push("AI restock plan");
+    if (b.expiringSoonCount > 0) quickReplies.push("Expiry clearance");
+    return {
+      reply: alerts.length
+        ? `Good news & priorities for ${store.name} (Stock worth ${b.inventorySellValueFormatted}): Attention needed on ${alerts.join("; ")}.`
+        : `${store.name} is running smoothly (Stock worth ${b.inventorySellValueFormatted}) — no urgent pending orders, stockouts, or expiring alerts right now!`,
+      ...(quickReplies.length ? { quickReplies } : {}),
+    };
+  }
+
+  // 1D. Bulk Import via Voice ("bulk import Elaichi 100g sell 140 stock 15, Hing 50g sell 85 stock 10")
+  const bulkImpM = clean.match(/(?:bulk\s+import|import\s+products?)\s+(.+)/i);
+  if (bulkImpM) {
+    const segs = bulkImpM[1].split(/\s*[;,]\s*/).filter(Boolean);
+    const parsedRows = segs
+      .map((seg) => {
+        const f = extractProductCreateFields(seg, {});
+        const namePart = seg
+          .replace(/\b(?:\d+(?:\.\d+)?\s*(?:ml|g|kg|l|pcs|pack|rs|₹|mrp|buy|buying|cost|sell|selling|stock|cases?|sheets?)|half\s*kg)\b.*/i, "")
+          .trim();
+        return namePart && f.priceRs
+          ? {
+              name: namePart,
+              unit: f.unit || "1 pack",
+              priceRs: f.priceRs,
+              stock: f.stock ?? 0,
+              ...(f.costPriceRs !== undefined ? { costPriceRs: f.costPriceRs } : {}),
+              ...(f.mrpRs !== undefined ? { mrpRs: f.mrpRs } : {}),
+            }
+          : null;
+      })
+      .filter(Boolean);
+    const out = await executeStoreTool(ctx, "bulk_import_products", { rows: parsedRows });
+    return {
+      reply: out.ok
+        ? `Bulk imported ${out.count} item(s) into ${store.name} (${out.created} new, ${out.updated} updated): ${out.names.join(", ")}.`
+        : String(out.error),
+    };
   }
 
   // 2. Store Settings (Pause / Open / Hours / Capacity)
@@ -2061,11 +2630,39 @@ async function runDeterministicVoiceFallback(
         : `All stocked products in ${store.name} look healthy right now!`,
     };
   }
-  if (/(expir(?:y|ing)\s*(?:clearance|alert|batches|soon)|near\s+expiry)/i.test(low)) {
-    const out = await executeStoreTool(ctx, "run_store_ai_insights", { mode: "expiry_clearance" });
+  if (/(?:which\s+batches?\s+expir|expir(?:y|ing)\s*(?:clearance|alert|batches?|soon|in\s+\d+\s*days?|within\s+\d+\s*days?)|near\s+expiry|batches?\s+expir)/i.test(low)) {
+    const daysM = clean.match(/(?:within|in|next)\s+(\d+)\s*days?/i);
+    const horizonDays = daysM ? Math.min(365, Math.max(1, Number(daysM[1]))) : 30;
+    const [out, allBatches] = await Promise.all([
+      executeStoreTool(ctx, "run_store_ai_insights", { mode: "expiry_clearance" }),
+      listBatches(ctx.db, ctx.storeId),
+    ]);
+    const todayMs = Date.now();
+    const soonBatches = allBatches
+      .filter((b) => b.remainingQty > 0 && b.expiryDate)
+      .map((b) => {
+        const expMs = Date.parse(`${b.expiryDate}T23:59:59Z`);
+        const daysLeft = Number.isFinite(expMs) ? Math.ceil((expMs - todayMs) / 86400000) : 9999;
+        const prod = store.doc.products.find((p) => p.id === b.productId);
+        return { b, daysLeft, prodName: prod?.name || `Item #${b.productId}` };
+      })
+      .filter((x) => x.daysLeft <= horizonDays)
+      .sort((a, b) => a.daysLeft - b.daysLeft);
+    if (soonBatches.length) {
+      const batchSummary = soonBatches
+        .slice(0, 5)
+        .map((x) => `${x.prodName} (Batch ${x.b.batchCode}, ${x.b.remainingQty} left, exp ${x.b.expiryDate} · ${x.daysLeft <= 0 ? "EXPIRED" : `${x.daysLeft}d`})`)
+        .join("; ");
+      const aiNote = out?.summary ? ` · ${out.summary}` : "";
+      return {
+        reply: `${soonBatches.length} batch(es) expiring within ${horizonDays} days in ${store.name}: ${batchSummary}${aiNote}`,
+        handled: true,
+      };
+    }
     if (!out.ok && out.error) return { reply: String(out.error) };
     return {
-      reply: out.summary || `Checked expiring batches in ${store.name}: ${(out.actions || out.items || []).length} clearance suggestion(s).`,
+      reply: out.summary || `No batches expiring within the next ${horizonDays} days in ${store.name}.`,
+      handled: true,
     };
   }
   if (/(index\s+(all\s+)?telugu|telugu\s+index|refresh\s+telugu)/i.test(low)) {
@@ -2084,6 +2681,16 @@ async function runDeterministicVoiceFallback(
     if (!out.ok && out.error) return { reply: String(out.error) };
     return {
       reply: out.headline || out.summary || `Reviewed margins across ${store.name}.`,
+    };
+  }
+  if (/(?:enhance|amazon|erase\s+background|studio)\s+(?:all\s+)?(?:product\s+)?photos?|clean\s+all\s+product\s+backgrounds?/i.test(low)) {
+    const out = await executeStoreTool(ctx, "run_store_ai_insights", { mode: "batch_studio_photos" });
+    if (!out.ok && out.error) return { reply: String(out.error) };
+    return {
+      reply: out.updatedCount > 0
+        ? `Done! Removed backgrounds and enhanced ${out.updatedCount} custom product photo(s) in ${store.name} to crisp Amazon studio style.`
+        : `${store.name} currently has ${out.totalCustomPhotos || 0} custom uploaded photos to enhance — upload or capture a product photo first!`,
+      handled: true,
     };
   }
   const subM = clean.match(/(?:substitutes?|replacement|alternative)\s+(?:for|of)\s+(.+)/i);
@@ -2170,7 +2777,8 @@ async function runDeterministicVoiceFallback(
     };
   }
   const pkIdM = clean.match(/\b(PK\d+)\b/i);
-  const actWordM = clean.match(/\b(accept|pack|ready|verify|collect|cancel)\b/i);
+  const actWordM =
+    clean.match(/\b(ready|collect|verify|cancel|pack|accept)\b/i);
   if (pkIdM && actWordM) {
     const act = actWordM[1].toLowerCase();
     const pinM = clean.match(/(?:pin|code)\s*(?:is|:)?\s*(\d{6})/i) || clean.match(/\b(\d{6})\b/);
@@ -2362,7 +2970,37 @@ async function runDeterministicVoiceFallback(
     };
   }
 
-  // 12. Promotions on existing SKUs ("Buy 2 at 150 on Butter biscuits", "Buy 1 Get 1 on Rose handwash")
+  // 12. Promotions & Direct Price Edits on existing SKUs ("Buy 2 at 150 on Butter biscuits", "Buy 1 Get 1 on Rose handwash", "free gift ... on ...", "clear offer on ...")
+  const clearPromoM = clean.match(/(?:clear|remove|delete|stop)\s+(?:the\s+)?(?:promo|offer|discount)\s+(?:on|for)\s+(.+)/i);
+  if (clearPromoM) {
+    const out = await executeStoreTool(ctx, "update_product_and_stock", {
+      productQuery: clearPromoM[1].trim(),
+      promoKind: "clear",
+    });
+    return { reply: out.ok ? `Removed offer from ${out.name}.` : String(out.error) };
+  }
+  const freeGiftM = clean.match(/free\s+gift\s+(.+?)\s+(?:promo\s+|offer\s+)?(?:on|for|with)\s+(.+)/i);
+  if (freeGiftM) {
+    const out = await executeStoreTool(ctx, "update_product_and_stock", {
+      productQuery: freeGiftM[2].trim(),
+      promoKind: "free_gift",
+      promoGiftText: freeGiftM[1].trim(),
+    });
+    return {
+      reply: out.ok ? `Added free gift offer ("${freeGiftM[1].trim()}") to ${out.name}.` : String(out.error),
+    };
+  }
+  const sellChangeM = clean.match(/(?:change|update|set)\s+(?:the\s+)?(?:sell(?:ing)?\s+)?price\s+(?:of\s+(.+?)\s+)?to\s*(?:₹|rs\.?)?\s*(\d+(?:\.\d+)?)(?:\s+(?:on|for)\s+(.+))?/i);
+  if (sellChangeM && (sellChangeM[1] || sellChangeM[3])) {
+    const targetQ = (sellChangeM[1] || sellChangeM[3] || "").trim();
+    const out = await executeStoreTool(ctx, "update_product_and_stock", {
+      productQuery: targetQ,
+      priceRs: Number(sellChangeM[2]),
+    });
+    return {
+      reply: out.ok ? `Updated selling price for ${out.name} to ${out.sell}.` : String(out.error),
+    };
+  }
   const bogoProdM = clean.match(/buy\s*(\d+)\s*get\s*(\d+)(?:\s*free)?\s+(?:offer\s+)?(?:on|for)\s+(.+)/i);
   if (bogoProdM) {
     const out = await executeStoreTool(ctx, "update_product_and_stock", {
@@ -2473,6 +3111,22 @@ async function runDeterministicVoiceFallback(
         : String(out.error),
     };
   }
+  const addImplicitM =
+    ctx.sessionFocus.lastProductName &&
+    clean.match(/^(?:add|increase|restock)\s+(\d+)\s*(cases?|sheets?|kg|g|pcs|units?)?(?:\s+(?:of|to|for)?\s*(?:this|it|that|this product|this item))?$/i);
+  if (addImplicitM) {
+    const num = Number(addImplicitM[1]);
+    const unitHint = (addImplicitM[2] || "").toLowerCase();
+    const out = await executeStoreTool(ctx, "update_product_and_stock", {
+      productQuery: ctx.sessionFocus.lastProductName!,
+      ...(unitHint.startsWith("case") || unitHint.startsWith("sheet") ? { casesToAdd: num } : { stockDelta: num }),
+    });
+    return {
+      reply: out.ok
+        ? `Updated ${out.name}: stock is now ${out.newStock} (was ${out.previousStock}).`
+        : String(out.error),
+    };
+  }
   const addStockM = clean.match(/(?:add|increase|restock)\s+(\d+)\s*(cases?|sheets?|kg|g|pcs|units?)?\s+(?:to|of|for)?\s*(.+)/i);
   if (addStockM) {
     const num = Number(addStockM[1]);
@@ -2488,6 +3142,13 @@ async function runDeterministicVoiceFallback(
         : String(out.error),
     };
   }
+  if (/^(?:update|edit|change)\s+(?:stock|inventory)$/i.test(low)) {
+    return {
+      reply: "Sure — which product should I update, and how many units or cases should I add or deduct?",
+      pendingDraft: { kind: "update_product", data: {}, missingFields: ["productQuery", "stockDelta"] },
+      quickReplies: ["Add 10 to Whole wheat atta", "Deduct 2 from Toor dal"],
+    };
+  }
 
   // 16. Open orders query
   if (/\borders?\b/i.test(low)) {
@@ -2500,26 +3161,80 @@ async function runDeterministicVoiceFallback(
     };
   }
 
-  // 17. Natural Bilingual Inventory Query (strip Telugu / Roman-Telugu question words first so product search hits cleanly!)
+  // 16B. Deep Product Analysis ("analyze Gold Drop", "full details of Parachute", "Sunflower oil analysis")
+  const analyzeM =
+    clean.match(/(?:analy[sz]e|analysis\s+(?:of|for)|full\s+details?\s+(?:of|for|about)|deep\s+(?:check|view)\s+(?:of|for))\s+(.+)/i) ||
+    clean.match(/(.+?)\s+(?:analy[sz]e|analysis|full\s+details?|గురించి\s+పూర్తి\s+వివరాలు)$/i);
+  if (analyzeM) {
+    const pq = (analyzeM[1] || "").trim();
+    const a = await executeStoreTool(ctx, "analyze_product", { productQuery: pq });
+    if (!a.ok) {
+      return {
+        reply: `${a.error} Say "Add new product ${pq}" if you want to create it.`,
+        quickReplies: [`Add new product ${pq}`],
+        handled: true,
+      };
+    }
+    return {
+      reply:
+        `${a.name}${a.nameTe ? ` (${a.nameTe})` : ""} [${a.category}, ${a.active ? "Active" : "Inactive Old MRP"}]: ` +
+        `Stock ${a.stock} (${a.freeStock} free, ${a.reserved} reserved)` +
+        `${a.packSpec ? `, pack ${a.packSpec}` : ""}. ` +
+        `Sell ${a.sell}${a.mrp ? `, MRP ${a.mrp}` : ""}${a.cost ? `, Buying ${a.cost} (profit ${a.profitPerUnit}, ${a.marginPct}% margin, ${a.markupPct}% markup)` : ""}. ` +
+        `Rule: ${a.pricingMode}${a.promo ? `, Offer: ${a.promo}` : ""}. ` +
+        `Batches: ${a.batchCount}${a.earliestExpiry ? ` (next expiry ${a.earliestExpiry})` : ""}, Orders placed: ${a.orderedUnits} (${a.totalRevenueFormatted}).` +
+        `${a.supersededNote ? ` Note: ${a.supersededNote}.` : ""}`,
+      handled: true,
+    };
+  }
+
+  // 17. Natural Bilingual Inventory Query (precise multi-variant summary + zero-hallucination guard!)
   const strippedQuery = clean
-    .replace(/\b(?:how much|what is|leftover|left|stock|available|rate|price|margin|undy|undi|entha|unnaya|kavali|cheppu|చెప్పు|స్టాక్|ఎంత|ఉంది|ఉన్నాయా|రేటు)\b/gi, " ")
+    .replace(/(?:\s|^)(?:చెప్పు|చూపించు|స్టాక్|ఎంత|ఉంది|ఉన్నాయా|రేటు|ధర|బాకీ)(?=\s|$)/gi, " ")
+    .replace(/\b(?:how much|what is|check|show|tell me|leftover|left|stock|available|rate|price|margin|undy|undi|entha|unnaya|kavali|cheppu|kitna|kithna|kitni|kitne|hai|hain|baki|baaki|kya|bhav|ka|ki|ke)\b/gi, " ")
     .replace(/\s+/g, " ")
     .trim();
-  const search = await executeStoreTool(ctx, "find_inventory", { query: strippedQuery || clean });
+  const lookupTerm = strippedQuery || ctx.sessionFocus.lastProductName || clean;
+  const search = await executeStoreTool(ctx, "find_inventory", { query: lookupTerm });
   if (search.items.length) {
-    const top = search.items[0];
+    if (search.items.length === 1) {
+      const top = search.items[0];
+      return {
+        reply: `${top.name}${top.nameTe ? ` (${top.nameTe})` : ""}: ${top.stock} left (${top.freeStock} free) · Selling ${top.sell}${top.mrp ? `, MRP ${top.mrp}` : ""}${top.cost ? `, Buying ${top.cost} (${top.marginPct}% margin)` : ""}${top.promo ? ` · Offer: ${top.promo}` : ""}.`,
+        handled: true,
+      };
+    }
+    const topLines = search.items
+      .slice(0, 3)
+      .map(
+        (it: any, idx: number) =>
+          `${idx + 1}. ${it.name}${it.nameTe ? ` (${it.nameTe})` : ""}: ${it.stock} left · ${it.sell}${it.mrp ? ` (MRP ${it.mrp})` : ""}`,
+      )
+      .join(" | ");
     return {
-      reply: `${top.name}${top.nameTe ? ` (${top.nameTe})` : ""}: ${top.stock} left (${top.freeStock} free) · Selling ${top.sell}${top.mrp ? `, MRP ${top.mrp}` : ""}${top.cost ? `, Buying ${top.cost} (${top.marginPct}% margin)` : ""}${top.promo ? ` · Offer: ${top.promo}` : ""}.`,
+      reply: `Found ${search.count} matching items for "${lookupTerm}": ${topLines}.`,
+      handled: true,
+    };
+  }
+
+  const wordCount = lookupTerm.split(/\s+/).filter(Boolean).length;
+  if (wordCount <= 3 && lookupTerm.length >= 2) {
+    return {
+      reply: `I couldn't find "${lookupTerm}" in ${store.name}'s inventory yet. Want me to add it as a new product?`,
+      quickReplies: [`Add new product ${lookupTerm}`, "Show out of stock", "Morning brief"],
+      handled: true,
     };
   }
 
   return {
-    reply: `I'm Vinsa, your ${store.name} assistant. Ask me in English or Telugu to check leftover stock, create products (with cases/sheets, BOGO/bundles, MRP), update daily rates, accept/pack/ready/collect orders, quote lists, handle tickets, manage staff/settings, or get today's report (with ₹ & lakhs)!`,
+    handled: false,
+    reply: `I'm Vinsa, your ${store.name} assistant. Ask me in English or Telugu to check leftover stock, analyze any product, create products (with cases/sheets, BOGO/bundles, MRP), update daily rates, accept/pack/ready/collect orders, quote lists, handle tickets, manage staff/settings, or get today's report (with ₹ & lakhs)!`,
   };
 }
 
 /**
  * Main entry point for Merchant Voice & Chat Copilot.
+ * Uses Catalog-Aware Speech Alternative Disambiguation + Fast-First Precision Execution (<15ms deterministic + Gemini fallback).
  * Strictly isolated to a single store (storeId) + staff RBAC role.
  */
 export async function runMerchantVoiceCopilot(params: {
@@ -2529,19 +3244,274 @@ export async function runMerchantVoiceCopilot(params: {
   memberId: string;
   staffName: string;
   message?: string;
+  alternatives?: string[];
   audioBase64?: string;
   audioMime?: string;
+  imageDataUrl?: string;
   previousInteractionId?: string;
   pendingDraft?: VoicePendingDraft;
+  sessionFocus?: VoiceSessionFocus;
 }): Promise<VoiceCopilotResult> {
   const store = await findStore(params.db, params.storeId);
   check(store, "Merchant store not found");
 
-  const queryText = String(params.message || "").trim();
+  const rawQueryText = String(params.message || "").trim();
+  const queryText = rawQueryText
+    ? pickBestTranscriptCandidate(store.doc.products, rawQueryText, params.alternatives)
+    : "";
+  const imgData =
+    typeof params.imageDataUrl === "string" &&
+    /^data:image\/[a-z0-9.+-]+;base64,/i.test(params.imageDataUrl) &&
+    params.imageDataUrl.length > 40
+      ? params.imageDataUrl
+      : undefined;
   check(
-    queryText.length > 0 || (params.audioBase64 && params.audioBase64.length > 40),
-    "Speak or type a message for your store assistant",
+    queryText.length > 0 ||
+      (params.audioBase64 && params.audioBase64.length > 40) ||
+      Boolean(imgData),
+    "Speak, type a message, or attach a product/bill photo for your store assistant",
   );
+
+  const ctx: ExecutionContext = {
+    db: params.db,
+    storeId: store.id,
+    role: params.role,
+    memberId: params.memberId,
+    staffName: params.staffName,
+    executedActions: [],
+    pendingDraft: params.pendingDraft,
+    sessionFocus: { ...(params.sessionFocus || {}) },
+    mutatedStore: false,
+  };
+
+  let imgB64 = "";
+  let imgMime = "image/jpeg";
+  let scannedVisionNote = "";
+  if (imgData && !params.audioBase64) {
+    const imgM = imgData.match(/^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i);
+    if (imgM) {
+      imgMime = imgM[1].toLowerCase();
+      imgB64 = imgM[2].trim();
+    }
+
+    if (queryText && /\b(?:dealer\s+bill|purchase\s+bill|invoice|receipt|bill)\b/i.test(queryText)) {
+      const ocr = await scanListPhoto(imgData, "dealer_bill");
+      ctx.suggestedTab = "Inventory";
+      ctx.executedActions.push({
+        tool: "scan_dealer_bill",
+        summary: ocr.text ? `Scanned dealer bill (${ocr.engine})` : "Dealer bill image checked",
+        ok: Boolean(ocr.text),
+        tabHint: "Inventory",
+      });
+      const reply = ocr.text
+        ? `📷 Read your dealer bill (${ocr.engine}):\n${ocr.text.slice(0, 600)}\nSay "update rates..." or open Daily Rate & Margin Desk to apply batch updates.`
+        : "I couldn't read line items clearly from that receipt image. Please upload a brighter flat photo of the bill.";
+      return {
+        storeId: store.id,
+        storeName: store.name,
+        storeCode: store.code,
+        engine: `Vinsa Voice + Vision (${ocr.engine})`,
+        transcript: queryText,
+        reply,
+        spokenReply: toNaturalSpokenReply(reply),
+        pendingDraft: params.pendingDraft,
+        sessionFocus: ctx.sessionFocus,
+        executedActions: ctx.executedActions,
+        suggestedTab: ctx.suggestedTab,
+        quickReplies: ["Open Daily Rate & Margin Desk", "Morning brief"],
+        mutatedStore: ctx.mutatedStore,
+      };
+    }
+
+    const scanned = await scanProductInput(
+      { image: imgData, fast: true },
+      store.doc.products,
+    );
+    if (scanned.name && scanned.name !== "Scanned Item") {
+      const matchedProd =
+        scanned.matchedProductId !== undefined
+          ? store.doc.products.find((p) => p.id === scanned.matchedProductId)
+          : undefined;
+      const focusName = matchedProd ? matchedProd.name : scanned.name;
+      ctx.sessionFocus.lastProductName = focusName;
+      ctx.executedActions.push({
+        tool: "vision_scan_packet",
+        summary: `Identified ${focusName} (${scanned.unit}${scanned.expiryDate ? ` · Exp ${scanned.expiryDate}` : ""})`,
+        ok: true,
+        tabHint: "Inventory",
+      });
+      const visMrpRs = scanned.mrpPrice
+        ? Math.round(Math.max(scanned.mrpPrice, scanned.price || 0)) / 100
+        : scanned.price
+          ? scanned.price / 100
+          : undefined;
+      const visSellRs = scanned.price ? scanned.price / 100 : visMrpRs;
+      scannedVisionNote = `Saw ${focusName}${scanned.nameTe ? ` (${scanned.nameTe})` : ""} [${scanned.unit}${visMrpRs ? `, MRP ₹${visMrpRs}` : ""}${scanned.expiryDate ? `, Exp ${scanned.expiryDate}` : ""}]`;
+
+      const isPureIdentify =
+        !queryText ||
+        /^(?:what\s+is\s+(?:this|that|it)|scan(?:\s+this)?|identify(?:\s+this)?|check\s+(?:this|it)|analy[sz]e\s+(?:this|it)|kya\s+hai(?:\s+yeh)?|ఇది\s+ఏంటి|దీన్ని\s+స్కాన్\s+చెయ్యి)$/i.test(
+          queryText,
+        );
+      if (isPureIdentify) {
+        if (matchedProd) {
+          const analysis = await executeStoreTool(ctx, "analyze_product", {
+            productQuery: matchedProd.name,
+          });
+          const expNote = scanned.expiryDate ? ` · Packet Expiry: ${scanned.expiryDate}` : "";
+          const reply = analysis.ok
+            ? `📷 ${analysis.name}${analysis.nameTe ? ` (${analysis.nameTe})` : ""}: Stock ${analysis.stock} (${analysis.freeStock} free), Sell ${analysis.sell}${analysis.mrp ? `, MRP ${analysis.mrp}` : ""}${analysis.cost ? `, Buying ${analysis.cost} (${analysis.marginPct}% margin)` : ""}${expNote}.`
+            : `📷 ${scannedVisionNote}`;
+          return {
+            storeId: store.id,
+            storeName: store.name,
+            storeCode: store.code,
+            engine: `Vinsa Voice + Vision (${scanned.engine})`,
+            transcript: queryText || "📷 Photo scanned",
+            reply,
+            spokenReply: toNaturalSpokenReply(reply),
+            sessionFocus: ctx.sessionFocus,
+            executedActions: ctx.executedActions,
+            suggestedTab: "Inventory",
+            quickReplies: [
+              `Add 10 to ${matchedProd.name}`,
+              `Mark ${matchedProd.name} out of stock`,
+            ],
+            mutatedStore: ctx.mutatedStore,
+          };
+        }
+        const draftInit: VoicePendingDraft = {
+          kind: "create_product",
+          data: {
+            name: scanned.name,
+            unit: scanned.unit || "1 pack",
+            ...(visMrpRs ? { mrpRs: visMrpRs } : {}),
+            ...(visSellRs ? { priceRs: visSellRs } : {}),
+            ...(scanned.barcode ? { barcode: scanned.barcode } : {}),
+          },
+          missingFields: ["stock / cases", ...(visSellRs ? [] : ["selling price"])],
+        };
+        const reply = `📷 Scanned new item: ${scanned.name}${scanned.nameTe ? ` (${scanned.nameTe})` : ""}, ${scanned.unit}${visMrpRs ? `, MRP ₹${visMrpRs}` : ""}${scanned.expiryDate ? `, Expiry ${scanned.expiryDate}` : ""}. How many pieces or cases arrived, and what are your buying & selling rates?`;
+        return {
+          storeId: store.id,
+          storeName: store.name,
+          storeCode: store.code,
+          engine: `Vinsa Voice + Vision (${scanned.engine})`,
+          transcript: queryText || "📷 Photo scanned",
+          reply,
+          spokenReply: toNaturalSpokenReply(reply),
+          pendingDraft: draftInit,
+          sessionFocus: ctx.sessionFocus,
+          executedActions: ctx.executedActions,
+          suggestedTab: "Inventory",
+          quickReplies: [
+            `20 pcs stock, buying ${visSellRs ? Math.max(1, Math.round(visSellRs * 0.85)) : 45}, sell ${visSellRs || 55}`,
+            "1 case of 12 pcs, buy 50, sell 60",
+          ],
+          mutatedStore: ctx.mutatedStore,
+        };
+      }
+
+      if (!matchedProd && /(?:create|add|new|stock)\b/i.test(queryText)) {
+        const merged = extractProductCreateFields(queryText, {
+          name: scanned.name,
+          unit: scanned.unit || "1 pack",
+          ...(visMrpRs ? { mrpRs: visMrpRs } : {}),
+          ...(visSellRs ? { priceRs: visSellRs } : {}),
+          ...(scanned.barcode ? { barcode: scanned.barcode } : {}),
+        });
+        if (merged.priceRs && (merged.stock !== undefined || merged.casesToAdd !== undefined)) {
+          const created = await executeStoreTool(ctx, "create_product", merged);
+          const reply = created.ok
+            ? `📷 Scanned & created ${created.name}${created.nameTe ? ` (${created.nameTe})` : ""}: ${created.unit}, ${created.stock} in stock, selling ${created.sell}${created.mrp ? ` (MRP ${created.mrp})` : ""}${scanned.expiryDate ? ` · Packet Expiry ${scanned.expiryDate}` : ""}.`
+            : String(created.error);
+          return {
+            storeId: store.id,
+            storeName: store.name,
+            storeCode: store.code,
+            engine: `Vinsa Voice + Vision (${scanned.engine})`,
+            transcript: queryText,
+            reply,
+            spokenReply: toNaturalSpokenReply(reply),
+            sessionFocus: ctx.sessionFocus,
+            executedActions: ctx.executedActions,
+            suggestedTab: "Inventory",
+            mutatedStore: ctx.mutatedStore,
+          };
+        }
+        const reply = `📷 Identified ${scanned.name}${scanned.nameTe ? ` (${scanned.nameTe})` : ""}. Please also share ${merged.stock === undefined && merged.casesToAdd === undefined ? "opening stock / cases" : "selling price"}.`;
+        return {
+          storeId: store.id,
+          storeName: store.name,
+          storeCode: store.code,
+          engine: `Vinsa Voice + Vision (${scanned.engine})`,
+          transcript: queryText,
+          reply,
+          spokenReply: toNaturalSpokenReply(reply),
+          pendingDraft: {
+            kind: "create_product",
+            data: merged,
+            missingFields: ["stock / cases", ...(merged.priceRs ? [] : ["selling price"])],
+          },
+          sessionFocus: ctx.sessionFocus,
+          executedActions: ctx.executedActions,
+          suggestedTab: "Inventory",
+          mutatedStore: ctx.mutatedStore,
+        };
+      }
+    } else if (!queryText) {
+      const reply = scanned.sceneSummary
+        ? `📷 ${scanned.sceneSummary}. Hold the packet label closer or say the product name to add or check stock.`
+        : "📷 Could not read a clear packet label from that image. Tell me the item name or upload a closer photo.";
+      return {
+        storeId: store.id,
+        storeName: store.name,
+        storeCode: store.code,
+        engine: `Vinsa Voice + Vision (${scanned.engine})`,
+        transcript: "📷 Photo scanned",
+        reply,
+        spokenReply: toNaturalSpokenReply(reply),
+        sessionFocus: ctx.sessionFocus,
+        executedActions: ctx.executedActions,
+        suggestedTab: "Inventory",
+        mutatedStore: ctx.mutatedStore,
+      };
+    }
+  }
+
+  // Fast-First Path: execute clear deterministic commands / SKU lookups in < 15ms with 100% precision
+  if (queryText && !params.audioBase64) {
+    const fast = await runDeterministicVoiceFallback(
+      ctx,
+      store,
+      queryText,
+      params.pendingDraft,
+    );
+    if (fast.handled !== false || !getAiClient()) {
+      const fullReply =
+        scannedVisionNote && !fast.reply.includes(ctx.sessionFocus.lastProductName || "\0")
+          ? `📷 ${scannedVisionNote} — ${fast.reply}`
+          : fast.reply;
+      return {
+        storeId: store.id,
+        storeName: store.name,
+        storeCode: store.code,
+        engine: imgData ? "Vinsa Voice + Vision Engine" : "Vinsa Instant Store Engine",
+        transcript: queryText,
+        reply: fullReply,
+        spokenReply: toNaturalSpokenReply(fullReply),
+        pendingDraft: fast.pendingDraft,
+        sessionFocus: ctx.sessionFocus,
+        executedActions: ctx.executedActions,
+        suggestedTab: ctx.suggestedTab,
+        quickReplies: fast.quickReplies,
+        mutatedStore: ctx.mutatedStore,
+      };
+    }
+    // Reset actions/focus cleanly if unhandled complex open query falls through to Gemini
+    ctx.executedActions = [];
+    ctx.mutatedStore = false;
+  }
 
   const [batches, tickets, ledger] = await Promise.all([
     listBatches(params.db, store.id),
@@ -2557,17 +3527,6 @@ export async function runMerchantVoiceCopilot(params: {
     query: queryText,
   });
 
-  const ctx: ExecutionContext = {
-    db: params.db,
-    storeId: store.id,
-    role: params.role,
-    memberId: params.memberId,
-    staffName: params.staffName,
-    executedActions: [],
-    pendingDraft: params.pendingDraft,
-    mutatedStore: false,
-  };
-
   const ai = getAiClient();
   if (ai) {
     const sysInstruction = [
@@ -2577,11 +3536,15 @@ export async function runMerchantVoiceCopilot(params: {
       `- Staff member talking to you: "${params.staffName}" with role "${params.role}". Respect role limits cleanly.`,
       `CAPABILITIES & RULES:`,
       `- Understand English, Telugu, and Roman Telugu ("pindi", "aavulu", "bellam", "nune", "entha stock undi") plus Indian currency ("1 lakh" = ₹1,00,000, "2.5 lakhs" = ₹2,50,000).`,
-      `- You have 14 real-time store tools to execute EVERYTHING on "${store.name}": find inventory, create products (auto Telugu name + wholesale cases/sheets + BOGO/bundles), update stock/rates/pricing rules, upgrade fixed MRPs (retire old MRP -> launch new MRP), manage full order pipeline (accept/pack/ready/verify/collect/UPI/out-of-stock/propose replacement/missed/cancel), quote/dismiss customer lists, reply/resolve/escalate tickets, record supplier batches, pause/update store settings, manage staff roles, run AI Restock/Pricing/Expiry/Telugu-Indexing/Substitutes, and compute financial reports.`,
+      `- You have 15 real-time store tools to execute EVERYTHING on "${store.name}": find inventory, create products (auto Telugu name + wholesale cases/sheets + BOGO/free-gift/bundles), bulk import products, update stock/rates/pricing rules, upgrade fixed MRPs (retire old MRP -> launch new MRP), manage full order pipeline (accept/pack/ready/verify/collect/UPI/out-of-stock/propose replacement/missed/cancel), quote/dismiss customer lists, reply/resolve/escalate tickets, record supplier batches, pause/update store settings, manage staff roles, run AI Restock/Pricing/Expiry/Telugu-Indexing/Substitutes/Morning Brief, and compute financial reports.`,
+      `- MULTI-STEP PIPELINES: If the merchant asks multiple things in one sentence (e.g. "add stock and accept orders and pause shop"), execute all needed tools cleanly before summarizing.`,
       `- INTERACTIVE PRODUCT CREATION: When the merchant asks to create/add a new product without giving key numbers (unit size, opening stock qty or wholesale cases/sheets, printed MRP, buying cost, selling price), call ask_merchant_clarification and naturally ask the missing questions conversationally! Never invent fake prices.`,
       `- Whenever the user asks to perform an action, execute the appropriate tool(s) first, then reply concisely (1-3 warm spoken sentences) confirming the exact outcome (including profit/margin %, Indian Lakh figures if large, or Telugu name added).`,
       params.pendingDraft
         ? `PENDING DRAFT IN PROGRESS: ${JSON.stringify(params.pendingDraft)}`
+        : "",
+      Object.keys(ctx.sessionFocus).length
+        ? `CONVERSATION FOCUS (ANAPHORA): ${JSON.stringify(ctx.sessionFocus)}`
         : "",
       `LIVE RAG CONTEXT FOR "${store.name}": ${JSON.stringify(ragContext)}`,
     ]
@@ -2598,6 +3561,7 @@ export async function runMerchantVoiceCopilot(params: {
                   data: params.audioBase64,
                   mime_type: params.audioMime || "audio/webm",
                 },
+                ...(imgB64 ? [{ type: "image", data: imgB64, mime_type: imgMime }] : []),
                 {
                   type: "text",
                   text: "Listen to this store merchant's voice request (English/Telugu) and handle it using the store tools.",
@@ -2610,9 +3574,15 @@ export async function runMerchantVoiceCopilot(params: {
                     data: params.audioBase64,
                     mime_type: params.audioMime || "audio/webm",
                   },
+                  ...(imgB64 ? [{ type: "image", data: imgB64, mime_type: imgMime }] : []),
                   { type: "text", text: queryText },
                 ]
-              : queryText;
+              : imgB64
+                ? [
+                    { type: "image", data: imgB64, mime_type: imgMime },
+                    { type: "text", text: queryText || "Identify this product or bill for the store inventory." },
+                  ]
+                : queryText;
 
         let interaction: any = await Promise.race([
           ai.interactions.create({
@@ -2630,7 +3600,7 @@ export async function runMerchantVoiceCopilot(params: {
               : {}),
           }),
           new Promise<never>((_, rej) =>
-            setTimeout(() => rej(new Error("timeout")), 12000),
+            setTimeout(() => rej(new Error("timeout")), 5500),
           ),
         ]);
 
@@ -2669,7 +3639,7 @@ export async function runMerchantVoiceCopilot(params: {
               store: true,
             }),
             new Promise<never>((_, rej) =>
-              setTimeout(() => rej(new Error("timeout")), 12000),
+              setTimeout(() => rej(new Error("timeout")), 5500),
             ),
           ]);
         }
@@ -2683,9 +3653,10 @@ export async function runMerchantVoiceCopilot(params: {
             engine: `Vinsa Autonomous Voice (${model})`,
             transcript: queryText || undefined,
             reply: replyText,
-            spokenReply: replyText.replace(/[*_`#]/g, "").slice(0, 420),
+            spokenReply: toNaturalSpokenReply(replyText),
             interactionId: interaction?.id,
             pendingDraft: ctx.pendingDraft,
+            sessionFocus: ctx.sessionFocus,
             executedActions: ctx.executedActions,
             suggestedTab: ctx.suggestedTab,
             quickReplies: ctx.quickReplies,
@@ -2712,8 +3683,9 @@ export async function runMerchantVoiceCopilot(params: {
     engine: "Vinsa Autonomous Store Engine (Deterministic)",
     transcript: queryText || undefined,
     reply: fb.reply,
-    spokenReply: fb.reply.replace(/[*_`#]/g, "").slice(0, 420),
+    spokenReply: toNaturalSpokenReply(fb.reply),
     pendingDraft: fb.pendingDraft,
+    sessionFocus: ctx.sessionFocus,
     executedActions: ctx.executedActions,
     suggestedTab: ctx.suggestedTab,
     quickReplies: fb.quickReplies,

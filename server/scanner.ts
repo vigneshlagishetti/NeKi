@@ -27,10 +27,13 @@ export type ScannedProductDraft = {
   productType: string;
   unit: string;
   price: number;
+  mrpPrice?: number;
+  costPrice?: number;
   cat: number;
   aliases: string;
   barcode?: string;
   promoText?: string;
+  expiryDate?: string;
   qty: number;
   rawText: string;
   engine: string;
@@ -192,21 +195,49 @@ function titleCase(text: string) {
     .trim();
 }
 
-function extractPricePaise(text: string): number {
-  const mrpPatterns = [
-    /(?:m\.?\s*r\.?\s*p\.?|price|rate|rs\.?|inr|₹)\s*[:.\-]?\s*(\d+(?:\.\d{1,2})?)/i,
-    /(\d+(?:\.\d{1,2})?)\s*\/-/,
+function extractPriceAndMrp(text: string): { price: number; mrpPrice?: number } {
+  const cleaned = text
+    .replace(/\b(?:save|off|discount)\s*(?:rs\.?|inr|₹)?\s*\d+(?:\.\d{1,2})?/gi, " ")
+    .replace(/\bbuy\s+\d+\s+(?:at|for)\s*(?:rs\.?|inr|₹)?\s*\d+(?:\.\d{1,2})?/gi, " ");
+  const explicitMrps: number[] = [];
+  const mrpRe = /m\.?\s*r\.?\s*p\.?(?:\s*\(?incl[^)]*\)?)?\s*[:.\-\s]*(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d{1,2})?)/gi;
+  for (const m of cleaned.matchAll(mrpRe)) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val) && val > 0 && val <= 10000) {
+      explicitMrps.push(Math.round(val * 100));
+    }
+  }
+  const allPrices: number[] = [];
+  const pricePatterns = [
+    /(?:price|rate|sell(?:ing)?|rs\.?|inr|₹)\s*[:.\-]?\s*(\d+(?:\.\d{1,2})?)/gi,
+    /(\d+(?:\.\d{1,2})?)\s*\/-/g,
   ];
-  for (const pat of mrpPatterns) {
-    const m = text.match(pat);
-    if (m) {
+  for (const pat of pricePatterns) {
+    for (const m of cleaned.matchAll(pat)) {
       const val = Number(m[1]);
       if (Number.isFinite(val) && val > 0 && val <= 10000) {
-        return Math.round(val * 100);
+        allPrices.push(Math.round(val * 100));
       }
     }
   }
-  return 0;
+  const mrpPrice = explicitMrps.length
+    ? Math.max(...explicitMrps)
+    : allPrices.length
+      ? Math.max(...allPrices)
+      : undefined;
+  const sellCandidates = allPrices.filter((p) => (mrpPrice ? p <= mrpPrice : true));
+  const price =
+    sellCandidates.length > 0 && mrpPrice !== undefined && Math.min(...sellCandidates) < mrpPrice && explicitMrps.length > 0
+      ? Math.min(...sellCandidates)
+      : mrpPrice || allPrices[0] || 0;
+  return {
+    price,
+    ...(mrpPrice && mrpPrice > 0 ? { mrpPrice: Math.max(mrpPrice, price) } : {}),
+  };
+}
+
+function extractPricePaise(text: string): number {
+  return extractPriceAndMrp(text).price;
 }
 
 function extractUnit(text: string): string | undefined {
@@ -227,6 +258,25 @@ function extractUnit(text: string): string | undefined {
 function extractBarcode(text: string): string | undefined {
   const m = text.match(/\b(\d{8}|\d{12,14})\b/);
   return m ? m[1] : undefined;
+}
+
+function extractExpiryDate(text: string): string | undefined {
+  const iso = text.match(/\b(?:exp(?:iry)?|use\s*by|best\s*before)\s*[:.\-\s]*(\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?)\b/i);
+  if (iso) return iso[1].replace(/\//g, "-");
+  const dmy = text.match(/\b(?:exp(?:iry)?|use\s*by|best\s*before)\s*[:.\-\s]*(\d{1,2})[/-](\d{1,2})[/-](20\d{2}|\d{2})\b/i);
+  if (dmy) {
+    const dd = dmy[1].padStart(2, "0");
+    const mm = dmy[2].padStart(2, "0");
+    const yyyy = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
+    return `${yyyy}-${mm}-${dd}`;
+  }
+  const mmYy = text.match(/\b(?:exp(?:iry)?|use\s*by|best\s*before)\s*[:.\-\s]*(\d{1,2})[/-](20\d{2}|\d{2})\b/i);
+  if (mmYy) {
+    const mm = mmYy[1].padStart(2, "0");
+    const yyyy = mmYy[2].length === 2 ? `20${mmYy[2]}` : mmYy[2];
+    return `${yyyy}-${mm}`;
+  }
+  return undefined;
 }
 
 function inferCategory(text: string): number {
@@ -419,7 +469,7 @@ export function analyzePacketText(
   const text = rawText.replace(/\s+/g, " ").trim();
   const rule = BRAND_RULES.find((r) => r.keywords.test(text));
   const unit = extractUnit(text) || rule?.defaultUnit || "1 pack";
-  const price = extractPricePaise(text);
+  const { price, mrpPrice } = extractPriceAndMrp(text);
   const barcode = barcodeHint?.trim() || extractBarcode(text);
   const name = cleanProductName(nameSourceText || text, rule);
   const cat = rule ? rule.cat : inferCategory(text);
@@ -485,12 +535,18 @@ export function analyzePacketText(
         matched?.nameTe,
       )
     : undefined;
+  const resolvedPrice = price > 0 ? price : matched?.price || 0;
+  const rawMrp = mrpPrice || matched?.mrpPrice || (resolvedPrice > 0 ? resolvedPrice : undefined);
+  const resolvedMrp = rawMrp && rawMrp > 0 ? Math.max(rawMrp, resolvedPrice) : undefined;
+  const expiryDate = extractExpiryDate(text);
   return {
     name: resolvedName,
     ...(ocrEnriched?.nameTe ? { nameTe: ocrEnriched.nameTe } : {}),
     productType: matched?.productType || productType,
     unit: matched ? matched.unit : unit,
-    price: price > 0 ? price : matched?.price || 0,
+    price: resolvedPrice,
+    ...(resolvedMrp ? { mrpPrice: resolvedMrp } : {}),
+    ...(matched?.costPrice !== undefined ? { costPrice: matched.costPrice } : {}),
     cat: matched ? matched.cat : cat,
     aliases:
       matched?.aliases ||
@@ -501,6 +557,7 @@ export function analyzePacketText(
         .slice(0, 140),
     ...(barcode ? { barcode } : matched?.barcode ? { barcode: matched.barcode } : {}),
     ...(promoText ? { promoText } : {}),
+    ...(expiryDate ? { expiryDate } : {}),
     qty: 1,
     rawText: text,
     engine,
@@ -980,9 +1037,23 @@ function draftFromAiJson(
     catExact >= 0
       ? catExact
       : inferCategory([name, String(parsed.category || ""), rawText].join(" "));
-  const priceNum = Number(parsed.priceInr || parsed.price || parsed.mrp || 0);
-  const price =
-    Number.isFinite(priceNum) && priceNum > 0 ? Math.round(priceNum * 100) : 0;
+  const rawMrp = Number(parsed.mrpInr || parsed.mrp || 0);
+  const rawSell = Number(parsed.priceInr || parsed.price || rawMrp || 0);
+  const rawCost = Number(parsed.costInr || parsed.cost || 0);
+  const highMrpInr = Math.max(
+    Number.isFinite(rawMrp) && rawMrp > 0 ? rawMrp : 0,
+    Number.isFinite(rawSell) && rawSell > 0 ? rawSell : 0,
+  );
+  const mrpPaise = highMrpInr > 0 ? Math.round(highMrpInr * 100) : 0;
+  const sellInr =
+    Number.isFinite(rawSell) && rawSell > 0
+      ? highMrpInr > 0
+        ? Math.min(rawSell, highMrpInr)
+        : rawSell
+      : highMrpInr;
+  const price = Number.isFinite(sellInr) && sellInr > 0 ? Math.round(sellInr * 100) : 0;
+  const costPrice =
+    Number.isFinite(rawCost) && rawCost > 0 ? Math.round(rawCost * 100) : undefined;
   const rawUnit = String(parsed.unit || parsed.weight || parsed.size || "").trim();
   const validUnit = /\d|^(kg|1 pack)$/i.test(rawUnit)
     ? rawUnit
@@ -1025,16 +1096,30 @@ function draftFromAiJson(
       : validAiTe === "వంట నూనె"
         ? enriched.nameTe
         : enriched.nameTe;
+  const finalPrice = price > 0 ? price : matched?.price || 0;
+  const finalMrp =
+    mrpPaise > 0
+      ? Math.max(mrpPaise, finalPrice)
+      : matched?.mrpPrice
+        ? Math.max(matched.mrpPrice, finalPrice)
+        : finalPrice > 0
+          ? finalPrice
+          : undefined;
+  const expiryDate =
+    String(parsed.expiryDate || "").trim() || extractExpiryDate(rawText);
   return {
     name: finalName,
     ...(resolvedNameTe ? { nameTe: resolvedNameTe } : {}),
     productType,
     unit: matched ? matched.unit : validUnit,
-    price: price > 0 ? price : matched?.price || 0,
+    price: finalPrice,
+    ...(finalMrp ? { mrpPrice: finalMrp } : {}),
+    ...(costPrice !== undefined ? { costPrice } : matched?.costPrice !== undefined ? { costPrice: matched.costPrice } : {}),
     cat: matched ? matched.cat : catIdx,
     aliases: enriched.aliases.slice(0, 180),
     ...(barcode ? { barcode } : {}),
     ...(promoText ? { promoText } : {}),
+    ...(expiryDate ? { expiryDate } : {}),
     qty: 1,
     rawText,
     engine,
@@ -1069,9 +1154,10 @@ Classify accurately:
 - Wholesale bill/invoice -> sceneKind:"receipt", name:"", sceneSummary:"Receipt / Dealer bill detected", visualTags:["Receipt","Bill"].
 - Non-grocery (phone/laptop/wall/counter) -> sceneKind:"object", name:"", sceneSummary:"Non-grocery: <object>", visualTags:["<object>"].
 - Holding item -> "hand_with_product"; unwrapped/bulk dal/soap/produce -> "loose_grocery"; packaged -> "product".
-- Fill nameTe in authentic Telugu script (e.g. Parachute Coconut Hair Oil -> "కొబ్బరి నూనె", Almond Hair Oil -> "తల నూనె", Yoga Bar Millet Muesli -> "యోగా బార్ మిల్లెట్ ముఎస్లీ", Sensodyne Gel -> "సెన్సోడైన్ టూత్ పేస్ట్"); NEVER use "వంట నూనె" for hair oil, toothpaste, cereal, or snacks.
+- Read English, printed Telugu labels, or Hindi text cleanly. Extract BOTH printed packet mrpInr (highest M.R.P.) and priceInr (<= mrpInr), exact net weight unit (e.g. "500 ml", "100 g", "1 kg"), and expiryDate if visible (e.g. "06/2027").
+- Fill nameTe in authentic Telugu script (e.g. Parachute Coconut Hair Oil -> "కొబ్బరి నూనె", Almond Hair Oil -> "తల నూనె", Gold Drop Sunflower Oil -> "వంట నూనె", Yoga Bar Millet Muesli -> "యోగా బార్ మిల్లెట్ ముఎస్లీ", Sensodyne Gel -> "సెన్సోడైన్ టూత్ పేస్ట్"); NEVER use "వంట నూనె" for hair oil, toothpaste, cereal, or snacks.
 Return compact JSON only (include natural Telugu nameTe & Roman-Telugu aliases; keep rawText under 60 chars):
-{"sceneKind":"product"|"hand_with_product"|"loose_grocery"|"person"|"receipt"|"shelf"|"object","sceneSummary":string,"visualTags":string[],"name":string,"nameTe":string,"productType":string,"unit":string,"priceInr":number,"category":one of ${JSON.stringify(cats)},"barcode":string,"promoText":string,"aliases":string,"rawText":string}`;
+{"sceneKind":"product"|"hand_with_product"|"loose_grocery"|"person"|"receipt"|"shelf"|"object","sceneSummary":string,"visualTags":string[],"name":string,"nameTe":string,"productType":string,"unit":string,"mrpInr":number,"priceInr":number,"category":one of ${JSON.stringify(cats)},"barcode":string,"promoText":string,"expiryDate":string,"aliases":string,"rawText":string}`;
 }
 
 const VINSA_VISION_SCHEMA = {
@@ -1087,14 +1173,16 @@ const VINSA_VISION_SCHEMA = {
     nameTe: { type: "string" },
     productType: { type: "string" },
     unit: { type: "string" },
+    mrpInr: { type: "number" },
     priceInr: { type: "number" },
     category: { type: "string" },
     barcode: { type: "string" },
     promoText: { type: "string" },
+    expiryDate: { type: "string" },
     aliases: { type: "string" },
     rawText: { type: "string" },
   },
-  required: ["sceneKind", "sceneSummary", "visualTags", "name", "productType", "unit", "priceInr", "category"],
+  required: ["sceneKind", "sceneSummary", "visualTags", "name", "productType", "unit", "mrpInr", "priceInr", "category"],
 };
 
 type VisionFrame = { mimeType: string; base64: string; buf: Buffer };
@@ -1973,13 +2061,18 @@ async function runNanoBananaStudioEdit(
     .jpeg({ quality: 88 })
     .toBuffer();
   const base64Img = jpg.toString("base64");
-  const { ai } = getGeminiVisionClients(geminiKey);
+  const { ai, aiBeta } = getGeminiVisionClients(geminiKey);
   const prompt =
-    "Edit this grocery or household product photo into a crisp Amazon e-commerce main catalog image: completely remove any hands, fingers, tables, counters, shelves, or room background; stand the single primary product upright, straight, clean, and centered on a pure solid white (#FFFFFF) studio background with balanced bright studio lighting and a soft faint natural shadow underneath the base. Preserve the exact brand logo, colors, typography, and printed net weight labels accurately.";
-  for (const model of ["gemini-3.1-flash-image", "gemini-nano-banana-2.1"]) {
+    "Isolate ONLY the single retail grocery or household product into a pure solid white (#FFFFFF) Amazon main catalog studio photo. Completely erase ALL human hands, fingers, palms, wrists, skin, tabletop, counter, shelves, and room background. Place ONLY the clean upright centered product on pure #FFFFFF white with balanced studio lighting and a soft faint shadow directly under its base. Preserve the authentic brand logo, colors, typography, and printed net weight labels accurately.";
+  const attempts: { client: GoogleGenAI; model: string; isV3?: boolean }[] = [
+    { client: ai, model: "gemini-3.1-flash-lite-image" },
+    { client: ai, model: "gemini-nano-banana-2.1" },
+    { client: aiBeta, model: "gemini-nano-banana-3", isV3: true },
+  ];
+  for (const { client, model, isV3 } of attempts) {
     try {
       const interaction: any = await Promise.race([
-        ai.interactions.create({
+        client.interactions.create({
           model,
           input: [
             { type: "text", text: prompt },
@@ -1989,10 +2082,16 @@ async function runNanoBananaStudioEdit(
               data: base64Img,
             },
           ],
+          response_format: {
+            type: "image",
+            mime_type: "image/jpeg",
+            aspect_ratio: "1:1",
+          },
+          ...(isV3 ? { generation_config: { thinking_level: "minimal" } } : {}),
           store: false,
-        }),
+        } as any),
         new Promise<never>((_, rej) =>
-          setTimeout(() => rej(new Error("timeout")), 8500),
+          setTimeout(() => rej(new Error("timeout")), 10500),
         ),
       ]);
       const outData =
@@ -2002,31 +2101,38 @@ async function runNanoBananaStudioEdit(
         return Buffer.from(outData, "base64");
       }
     } catch {
-      // Try next active Nano Banana model or fall back to exact pixel cutout
+      // Try next active Nano Banana model or fall back to segmentation + pixel cutout
     }
   }
   return undefined;
 }
 
-async function detectProductSubjectBox(
+type SubjectSegmentation = {
+  box: [number, number, number, number];
+  polygon?: [number, number][];
+  hasHands: boolean;
+  handBoxes: [number, number, number, number][];
+};
+
+async function detectProductSegmentation(
   buf: Buffer,
-): Promise<[number, number, number, number] | undefined> {
+): Promise<SubjectSegmentation | undefined> {
   const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
   if (!geminiKey) return undefined;
   try {
     const thumb = await sharp(buf)
       .rotate()
       .resize({ width: 384, height: 384, fit: "inside", withoutEnlargement: true })
-      .jpeg({ quality: 72 })
+      .jpeg({ quality: 74 })
       .toBuffer();
     const { aiBeta } = getGeminiVisionClients(geminiKey);
     const configured = (process.env.GEMINI_VISION_MODEL || "").trim();
-    const model = configured || "gemini-3.1-flash-lite-preview";
+    const model = configured || "gemini-3.5-flash-lite";
     const res = await Promise.race([
       aiBeta.models.generateContent({
         model,
         contents: [
-          'Locate ONLY the primary retail product (bottle, packet, soap, box, jar, or pouch) in this photo. Exclude hands, fingers, table, shelves, and room background. Reply with JSON: {"box_2d":[ymin,xmin,ymax,xmax]} where coordinates are integers 0..1000.',
+          'Segment ONLY the primary retail product package (bottle, jar, soap, box, or pouch). Strictly EXCLUDE any human fingers, hand, palm, wrist, tabletop, shelf, and room background. Return JSON with 0..1000 coordinates: {"box_2d":[ymin,xmin,ymax,xmax],"polygon":[[x,y],...],"hasHands":boolean,"handBoxes":[[ymin,xmin,ymax,xmax],...]}. Keep polygon 6..18 points tracing ONLY the product contour.',
           {
             inlineData: {
               mimeType: "image/jpeg",
@@ -2037,12 +2143,12 @@ async function detectProductSubjectBox(
         config: {
           responseMimeType: "application/json",
           temperature: 0.05,
-          maxOutputTokens: 90,
+          maxOutputTokens: 320,
           thinkingConfig: { thinkingLevel: "minimal" as any },
         },
       }),
       new Promise<never>((_, rej) =>
-        setTimeout(() => rej(new Error("timeout")), 2200),
+        setTimeout(() => rej(new Error("timeout")), 3800),
       ),
     ]);
     const parsed = safeParseAiJson(res?.text || "");
@@ -2059,12 +2165,54 @@ async function detectProductSubjectBox(
       b[3] - b[1] >= 80 &&
       (b[2] - b[0]) * (b[3] - b[1]) >= 25000
     ) {
-      return [b[0], b[1], b[2], b[3]];
+      const polyRaw = Array.isArray(parsed?.polygon) ? parsed.polygon : [];
+      const polygon: [number, number][] = polyRaw
+        .map((pt: any) =>
+          Array.isArray(pt) && pt.length >= 2 ? [Number(pt[0]), Number(pt[1])] : null,
+        )
+        .filter(
+          (pt: [number, number] | null): pt is [number, number] =>
+            Boolean(pt && Number.isFinite(pt[0]) && Number.isFinite(pt[1]) && pt[0] >= 0 && pt[0] <= 1000 && pt[1] >= 0 && pt[1] <= 1000),
+        );
+      const handRaw = Array.isArray(parsed?.handBoxes) ? parsed.handBoxes : [];
+      const handBoxes: [number, number, number, number][] = handRaw
+        .map((hb: any) => (Array.isArray(hb) && hb.length === 4 ? hb.map(Number) : null))
+        .filter(
+          (hb: number[] | null): hb is [number, number, number, number] =>
+            Boolean(hb && hb.every((n) => Number.isFinite(n) && n >= 0 && n <= 1000) && hb[2] > hb[0] && hb[3] > hb[1]),
+        );
+      return {
+        box: [b[0], b[1], b[2], b[3]],
+        ...(polygon.length >= 4 ? { polygon } : {}),
+        hasHands: Boolean(parsed?.hasHands || handBoxes.length > 0),
+        handBoxes,
+      };
     }
   } catch {
-    // Fall back silently to deterministic cutout
+    // Fall back silently to deterministic cutout + skin eraser
   }
   return undefined;
+}
+
+function isHumanSkinPixel(r: number, g: number, b: number): boolean {
+  if (r < 75 || g < 35 || b < 15) return false;
+  if (!(r > g && r > b && r - Math.min(g, b) >= 12)) return false;
+  const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+  const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+  return cb >= 74 && cb <= 132 && cr >= 131 && cr <= 178;
+}
+
+function pointInPolygon(px: number, py: number, poly: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0];
+    const yi = poly[i][1];
+    const xj = poly[j][0];
+    const yj = poly[j][1];
+    const intersect = yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-9) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
 }
 
 /**
@@ -2094,7 +2242,14 @@ export async function enhanceAmazonStudioPhoto(
     .removeAlpha()
     .toBuffer();
 
-  if (mode === "ai_pro") {
+  const [hiMeta, seg] = await Promise.all([
+    sharp(uprightBuf).metadata(),
+    detectProductSegmentation(uprightBuf),
+  ]);
+  const geminiBox = seg?.box;
+
+  // Whenever AI Studio Pro is selected OR Vision sees hands/fingers holding the product, invoke active Nano Banana Studio Edit!
+  if (mode === "ai_pro" || seg?.hasHands) {
     const proBuf = await runNanoBananaStudioEdit(uprightBuf);
     if (proBuf?.length) {
       try {
@@ -2105,12 +2260,12 @@ export async function enhanceAmazonStudioPhoto(
         let trimmed: Buffer;
         try {
           trimmed = await sharp(flat)
-            .trim({ threshold: 14 })
-            .resize(680, 680, { fit: "inside" })
+            .trim({ threshold: 16 })
+            .resize(672, 672, { fit: "inside" })
             .toBuffer();
         } catch {
           trimmed = await sharp(flat)
-            .resize(680, 680, { fit: "inside" })
+            .resize(672, 672, { fit: "inside" })
             .toBuffer();
         }
         const canvasSize = 800;
@@ -2130,19 +2285,14 @@ export async function enhanceAmazonStudioPhoto(
           enhanced: true,
           bgRemoved: true,
           boundsUsed: true,
-          engine: "Nano Banana AI Studio Pro",
+          engine: seg?.hasHands ? "Nano Banana AI (Hands & BG Removed)" : "Nano Banana AI Studio Pro",
           elapsedMs: Date.now() - started,
         };
       } catch {
-        // Fall through cleanly to pixel-exact studio cutout
+        // Fall through cleanly to polygon + YCbCr hand-removing pixel cutout
       }
     }
   }
-
-  const [hiMeta, geminiBox] = await Promise.all([
-    sharp(uprightBuf).metadata(),
-    detectProductSubjectBox(uprightBuf),
-  ]);
 
   const hiW = hiMeta.width || 640;
   const hiH = hiMeta.height || 640;
@@ -2197,10 +2347,10 @@ export async function enhanceAmazonStudioPhoto(
     : undefined;
   const core = box
     ? {
-        ymin: Math.round(box.ymin + (box.ymax - box.ymin) * 0.22),
-        ymax: Math.round(box.ymax - (box.ymax - box.ymin) * 0.22),
-        xmin: Math.round(box.xmin + (box.xmax - box.xmin) * 0.22),
-        xmax: Math.round(box.xmax - (box.xmax - box.xmin) * 0.22),
+        ymin: Math.round(box.ymin + (box.ymax - box.ymin) * 0.24),
+        ymax: Math.round(box.ymax - (box.ymax - box.ymin) * 0.24),
+        xmin: Math.round(box.xmin + (box.xmax - box.xmin) * 0.28),
+        xmax: Math.round(box.xmax - (box.xmax - box.xmin) * 0.28),
       }
     : {
         ymin: Math.round(mh * 0.34),
@@ -2291,12 +2441,49 @@ export async function enhanceAmazonStudioPhoto(
     pushBg(y * mw);
     pushBg(y * mw + (mw - 1));
   }
-  // Any region strictly outside Gemini's product bounding box (+ margin) is erased cleanly
+  // Any region strictly outside Gemini's product bounding box (+ polygon contour when available) is erased cleanly
   if (box) {
     for (let y = 0; y < mh; y++) {
       for (let x = 0; x < mw; x++) {
         if (x < box.xmin || x > box.xmax || y < box.ymin || y > box.ymax) {
           pushBg(y * mw + x);
+        }
+      }
+    }
+  }
+  if (seg?.polygon && seg.polygon.length >= 4) {
+    const pxPoly: [number, number][] = seg.polygon.map(([px, py]) => [
+      (px / 1000) * mw,
+      (py / 1000) * mh,
+    ]);
+    for (let y = 0; y < mh; y++) {
+      for (let x = 0; x < mw; x++) {
+        if (!pointInPolygon(x + 0.5, y + 0.5, pxPoly)) {
+          // Keep 2px safety dilation so label border never gets shaved
+          const nearInside =
+            pointInPolygon(x + 2, y + 0.5, pxPoly) ||
+            pointInPolygon(x - 2, y + 0.5, pxPoly) ||
+            pointInPolygon(x + 0.5, y + 2, pxPoly) ||
+            pointInPolygon(x + 0.5, y - 2, pxPoly);
+          if (!nearInside) pushBg(y * mw + x);
+        }
+      }
+    }
+  }
+  // Explicitly clear overlapping hands/fingers regions spotted by Vision segmentation
+  if (seg?.handBoxes?.length) {
+    for (const [hy0, hx0, hy1, hx1] of seg.handBoxes) {
+      const y0 = Math.max(0, Math.floor((hy0 / 1000) * mh));
+      const x0 = Math.max(0, Math.floor((hx0 / 1000) * mw));
+      const y1 = Math.min(mh - 1, Math.ceil((hy1 / 1000) * mh));
+      const x1 = Math.min(mw - 1, Math.ceil((hx1 / 1000) * mw));
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          const idx = y * mw + x;
+          const o = idx * 3;
+          if (isHumanSkinPixel(smallRgb[o], smallRgb[o + 1], smallRgb[o + 2])) {
+            pushBg(idx);
+          }
         }
       }
     }
@@ -2321,7 +2508,6 @@ export async function enhanceAmazonStudioPhoto(
       if (nxt < 0 || bgMask[nxt]) continue;
       const nx = nxt % mw;
       const ny = (nxt - nx) / mw;
-      // Never punch into the protected core center unless the center color itself is near-identical flat border white/gray
       const inCore =
         nx >= core.xmin && nx <= core.xmax && ny >= core.ymin && ny <= core.ymax;
       const no = nxt * 3;
@@ -2330,12 +2516,122 @@ export async function enhanceAmazonStudioPhoto(
       const edgeMag = edge[nxt];
 
       if (inCore) continue;
-      if (curOutsideBox && edgeMag < 28 && stepDiff < 42) {
+      if (curOutsideBox && edgeMag < 32 && stepDiff < 48) {
         pushBg(nxt);
         continue;
       }
-      if (edgeMag < 18 && (borderDist < 34 || stepDiff < 18) && borderDist < 62) {
+      if (edgeMag < 24 && (borderDist < 54 || stepDiff < 24) && borderDist < 78) {
         pushBg(nxt);
+      }
+    }
+  }
+
+  // Sweep border-connected human skin components (arm, wrist, palm, fingers gripping bottle/pack)
+  // Seed from frame perimeter even if box already marked outer edge, so arm->wrist->fingers trace cleanly inward!
+  const skinQueue = new Int32Array(total);
+  const skinVisited = new Uint8Array(total);
+  let skHead = 0;
+  let skTail = 0;
+  for (let y = 0; y < mh; y++) {
+    for (let x = 0; x < mw; x++) {
+      if (!(x <= 4 || x >= mw - 5 || y <= 4 || y >= mh - 5)) continue;
+      const idx = y * mw + x;
+      const o = idx * 3;
+      if (isHumanSkinPixel(smallRgb[o], smallRgb[o + 1], smallRgb[o + 2])) {
+        skinVisited[idx] = 1;
+        skinQueue[skTail++] = idx;
+      }
+    }
+  }
+  while (skHead < skTail) {
+    const cur = skinQueue[skHead++];
+    bgMask[cur] = 1;
+    const cx = cur % mw;
+    const cy = (cur - cx) / mw;
+    const co = cur * 3;
+    const nbrs = [
+      cx > 0 ? cur - 1 : -1,
+      cx < mw - 1 ? cur + 1 : -1,
+      cy > 0 ? cur - mw : -1,
+      cy < mh - 1 ? cur + mw : -1,
+    ];
+    for (let k = 0; k < 4; k++) {
+      const nxt = nbrs[k];
+      if (nxt < 0 || skinVisited[nxt]) continue;
+      const no = nxt * 3;
+      const skinMatch = isHumanSkinPixel(smallRgb[no], smallRgb[no + 1], smallRgb[no + 2]);
+      const closeShade = colorDist(no, smallRgb[co], smallRgb[co + 1], smallRgb[co + 2]) < 34;
+      if (skinMatch || (bgMask[nxt] === 0 && closeShade && edge[nxt] < 20)) {
+        skinVisited[nxt] = 1;
+        skinQueue[skTail++] = nxt;
+      }
+    }
+  }
+
+  // Sweep concave holes / trapped background pockets outside protected center core matching sampled perimeter background
+  for (let y = 1; y < mh - 1; y++) {
+    for (let x = 1; x < mw - 1; x++) {
+      const idx = y * mw + x;
+      if (bgMask[idx]) continue;
+      if (x >= core.xmin && x <= core.xmax && y >= core.ymin && y <= core.ymax) continue;
+      if (edge[idx] < 16 && minBgClusterDist(idx * 3) < 38) {
+        bgMask[idx] = 1;
+      }
+    }
+  }
+
+  // Keep ONLY the primary connected product component (removes stray corner/finger/table scraps)
+  const compId = new Int32Array(total).fill(-1);
+  const compSizes: number[] = [];
+  const compTouchesCore: boolean[] = [];
+  const ccQueue = new Int32Array(total);
+  for (let start = 0; start < total; start++) {
+    if (bgMask[start] || compId[start] >= 0) continue;
+    const cid = compSizes.length;
+    let cHead = 0;
+    let cTail = 0;
+    let hitsCore = false;
+    compId[start] = cid;
+    ccQueue[cTail++] = start;
+    while (cHead < cTail) {
+      const p = ccQueue[cHead++];
+      const px = p % mw;
+      const py = (p - px) / mw;
+      if (px >= core.xmin && px <= core.xmax && py >= core.ymin && py <= core.ymax) {
+        hitsCore = true;
+      }
+      const nbs = [
+        px > 0 ? p - 1 : -1,
+        px < mw - 1 ? p + 1 : -1,
+        py > 0 ? p - mw : -1,
+        py < mh - 1 ? p + mw : -1,
+      ];
+      for (let k = 0; k < 4; k++) {
+        const nb = nbs[k];
+        if (nb >= 0 && !bgMask[nb] && compId[nb] < 0) {
+          compId[nb] = cid;
+          ccQueue[cTail++] = nb;
+        }
+      }
+    }
+    compSizes.push(cTail);
+    compTouchesCore.push(hitsCore);
+  }
+  if (compSizes.length > 1) {
+    let bestCid = 0;
+    for (let c = 1; c < compSizes.length; c++) {
+      if (
+        (compTouchesCore[c] && !compTouchesCore[bestCid]) ||
+        (compTouchesCore[c] === compTouchesCore[bestCid] && compSizes[c] > compSizes[bestCid])
+      ) {
+        bestCid = c;
+      }
+    }
+    const minKeepSize = Math.max(20, Math.round(compSizes[bestCid] * 0.15));
+    for (let i = 0; i < total; i++) {
+      const cid = compId[i];
+      if (cid >= 0 && cid !== bestCid && (!compTouchesCore[cid] || compSizes[cid] < minKeepSize)) {
+        bgMask[i] = 1;
       }
     }
   }
@@ -2358,7 +2654,7 @@ export async function enhanceAmazonStudioPhoto(
         if (x === mw - 1 || bgMask[idx + 1]) bgNbr++;
         if (y === 0 || bgMask[idx - mw]) bgNbr++;
         if (y === mh - 1 || bgMask[idx + mw]) bgNbr++;
-        alphaSmall[idx] = bgNbr >= 3 ? 90 : bgNbr >= 2 ? 175 : bgNbr === 1 ? 228 : 255;
+        alphaSmall[idx] = bgNbr >= 3 ? 65 : bgNbr >= 2 ? 155 : bgNbr === 1 ? 225 : 255;
         fgCount++;
         if (x < fgMinX) fgMinX = x;
         if (x > fgMaxX) fgMaxX = x;

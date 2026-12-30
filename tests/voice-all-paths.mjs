@@ -6,13 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
+import sharp from "sharp";
 import { formatInrWithLakhs, parseIndianSpokenNumber } from "../build/server/voice-agent.js";
 
 const slots = (d) => {
   const b = new Date();
   b.setMinutes(0, 0, 0);
   const out = [];
-  for (let i = 1; i <= 8; i++) {
+  for (let i = 1; i <= 24; i++) {
     const t = b.getTime() + i * 3600000;
     const h = new Date(t).getHours();
     if (h >= d.settings.open && h < d.settings.close) out.push(t);
@@ -255,7 +256,7 @@ test("Voice AI All-Possibilities & All-Paths Matrix (14 tools, RBAC, multi-turn,
 
     // 8. Complete Order Pipeline via Voice (Submit 3 orders -> accept all -> ready auto-pack -> verify PIN -> collect -> propose replacement -> cancel)
     const custStateForOrder = await customer.get("/api/state");
-    const slot = slots(custStateForOrder.json)[1] || Date.now() + 3600000;
+    const slot = slots(custStateForOrder.json)[0];
     const atta = custStateForOrder.json.products.find((p) => /Whole wheat atta/i.test(p.name));
     const oil = custStateForOrder.json.products.find((p) => /Sunflower oil/i.test(p.name));
     const sugar = custStateForOrder.json.products.find((p) => /White sugar/i.test(p.name));
@@ -485,7 +486,8 @@ test("Voice AI All-Possibilities & All-Paths Matrix (14 tools, RBAC, multi-turn,
 
     const saiIsoSearch = await saiOwner.call("/api/ai/voice-copilot", { message: "Santoor Sandalwood Soap" });
     assert.equal(saiIsoSearch.ok, true);
-    assert.doesNotMatch(saiIsoSearch.json.reply, /Santoor Sandalwood Soap/i);
+    assert.match(saiIsoSearch.json.reply, /couldn't find/i);
+    assert.doesNotMatch(saiIsoSearch.json.reply, /₹34|₹40|24|44/);
     assert.match(saiIsoSearch.json.storeName, /Sai Stores/);
 
     const saiOwnOrders = await saiOwner.call("/api/ai/voice-copilot", { message: `collect ${ord1.json.id} pin 111111` });
@@ -528,7 +530,7 @@ test("Voice AI All-Possibilities & All-Paths Matrix (14 tools, RBAC, multi-turn,
 
     // Create 2-item UPI order to test confirm_upi + mark_unavailable via voice
     const pre4 = await customer.get("/api/state");
-    const slot4 = slots(pre4.json)[1] || Date.now() + 3600000;
+    const slot4 = slots(pre4.json)[0];
     const bis = pre4.json.products.find((p) => /Butter biscuits/i.test(p.name));
     const jag = pre4.json.products.find((p) => /Jaggery/i.test(p.name));
     const ord4 = await customer.call("/api/action", {
@@ -564,6 +566,266 @@ test("Voice AI All-Possibilities & All-Paths Matrix (14 tools, RBAC, multi-turn,
     // Store must retain at least one active Owner (last owner deactivation rejected cleanly)
     const lastOwnerGuard = await saiOwner.call("/api/ai/voice-copilot", { message: "deactivate 9888888802" });
     assert.equal(lastOwnerGuard.ok, false);
+
+    // 15. Conversational Anaphora / Context Memory ("Jaggery" -> "add 500 to it" -> "change selling price to 82 on it")
+    const jagTurn1 = await owner.call("/api/ai/voice-copilot", { message: "Jaggery" });
+    assert.equal(jagTurn1.ok, true);
+    assert.equal(jagTurn1.json.sessionFocus?.lastProductName, "Jaggery");
+
+    const jagBefore = (await owner.get("/api/state")).json.products.find((p) => /Jaggery/i.test(p.name)).stock;
+    const jagTurn2 = await owner.call("/api/ai/voice-copilot", {
+      message: "add 500 to it",
+      sessionFocus: jagTurn1.json.sessionFocus,
+    });
+    assert.equal(jagTurn2.ok, true);
+    const jagTurn3 = await owner.call("/api/ai/voice-copilot", {
+      message: "change selling price to 82 on it",
+      sessionFocus: jagTurn2.json.sessionFocus,
+    });
+    assert.equal(jagTurn3.ok, true);
+    const jagAfter = (await owner.get("/api/state")).json.products.find((p) => /Jaggery/i.test(p.name));
+    assert.equal(jagAfter.stock, jagBefore + 500);
+    assert.equal(jagAfter.price, 8200);
+
+    // 16. Compound Multi-Step Pipeline in One Breath ("Add 15 to Basmati rice and pause the store")
+    const riceBefore = (await owner.get("/api/state")).json.products.find((p) => /Basmati rice/i.test(p.name)).stock;
+    const compound = await owner.call("/api/ai/voice-copilot", {
+      message: "Add 15 to Basmati rice and pause the store",
+    });
+    assert.equal(compound.ok, true);
+    assert.equal(compound.json.executedActions.length, 2);
+    const stComp = await owner.get("/api/state");
+    assert.equal(
+      stComp.json.products.find((p) => /Basmati rice/i.test(p.name)).stock,
+      riceBefore + 15,
+      JSON.stringify({ reply: compound.json.reply, actions: compound.json.executedActions }),
+    );
+    assert.equal(stComp.json.settings.paused, true);
+
+    // 17. Telugu Unicode Action Imperatives ("షాప్ ఓపెన్ చెయ్యి", "ఈరోజు రిపోర్ట్ చెప్పు", "అయిపోయినవి ఏంటి")
+    assert.equal((await owner.call("/api/ai/voice-copilot", { message: "షాప్ ఓపెన్ చెయ్యి" })).ok, true);
+    assert.equal((await owner.get("/api/state")).json.settings.paused, false);
+    const teRep = await owner.call("/api/ai/voice-copilot", { message: "ఈరోజు రిపోర్ట్ చెప్పు" });
+    assert.equal(teRep.ok, true);
+    assert.match(teRep.json.reply, /రిపోర్ట్/);
+    const teOos = await owner.call("/api/ai/voice-copilot", { message: "అయిపోయినవి ఏంటి" });
+    assert.equal(teOos.ok, true);
+
+    // 18. Executive Morning Brief + Bulk Voice Import + Free-Gift & Clear Offer + Interactive Update-Stock Slot Filling
+    const brief = await owner.call("/api/ai/voice-copilot", { message: "morning brief" });
+    assert.equal(brief.ok, true);
+    assert.match(brief.json.reply, /Pooja Kiranam/);
+
+    const bulkVoice = await owner.call("/api/ai/voice-copilot", {
+      message: "bulk import Cardamom Pods 100g sell 140 stock 15, Hing Powder 50g sell 85 stock 10",
+    });
+    assert.equal(bulkVoice.ok, true);
+    assert.equal(bulkVoice.json.mutatedStore, true);
+    const stBulk = await owner.get("/api/state");
+    assert.ok(stBulk.json.products.find((p) => /Cardamom Pods/i.test(p.name)));
+    assert.ok(stBulk.json.products.find((p) => /Hing Powder/i.test(p.name)));
+
+    const giftSet = await owner.call("/api/ai/voice-copilot", {
+      message: "free gift Steel Spoon on Fresh detergent",
+    });
+    assert.equal(giftSet.ok, true);
+    assert.equal(
+      (await owner.get("/api/state")).json.products.find((p) => /Fresh detergent/i.test(p.name))?.promo?.kind,
+      "free_gift",
+    );
+    const giftClear = await owner.call("/api/ai/voice-copilot", {
+      message: "clear offer on Fresh detergent",
+    });
+    assert.equal(giftClear.ok, true);
+    assert.equal(
+      (await owner.get("/api/state")).json.products.find((p) => /Fresh detergent/i.test(p.name))?.promo,
+      undefined,
+    );
+
+    const updAsk = await owner.call("/api/ai/voice-copilot", { message: "update stock" });
+    assert.equal(updAsk.ok, true);
+    assert.equal(updAsk.json.pendingDraft?.kind, "update_product");
+    const updFinish = await owner.call("/api/ai/voice-copilot", {
+      message: "add 5 to Cardamom Pods",
+      pendingDraft: updAsk.json.pendingDraft,
+    });
+    assert.equal(updFinish.ok, true);
+    assert.equal((await owner.get("/api/state")).json.products.find((p) => /Cardamom Pods/i.test(p.name))?.stock, 20);
+
+    // 19. Base64 Audio Payload Path (non-empty recorded voice clip safely handled)
+    const audioRes = await owner.call("/api/ai/voice-copilot", {
+      audioBase64: Buffer.from("synthetic-webm-audio-payload-for-voice-copilot-testing-ok").toString("base64"),
+      audioMime: "audio/webm",
+    });
+    assert.equal(audioRes.ok, true);
+    assert.match(audioRes.json.reply, /Pooja Kiranam/);
+
+    // 20. Precision Voice Disambiguation ("golddrop" vs "gollapalli"), ASR Alternatives, Deep Product Analysis & Sub-250ms Speed
+    assert.equal(
+      (await owner.call("/api/ai/voice-copilot", {
+        message: "Create product Gollapalli Sona Rice 1 kg, 15 pcs stock, buying 55, MRP 75, sell 70",
+      })).ok,
+      true,
+    );
+    // Owner has Gollapalli ONLY so far: saying "golddrop" must NEVER hallucinate "Gollapalli"!
+    const missingGold = await owner.call("/api/ai/voice-copilot", { message: "golddrop" });
+    assert.equal(missingGold.ok, true);
+    assert.doesNotMatch(missingGold.json.reply, /Gollapalli/i);
+    assert.match(missingGold.json.reply, /couldn't find "golddrop"/i);
+
+    // Owner creates Gold Drop Sunflower Oil -> "golddrop" hits Gold Drop cleanly & fast!
+    assert.equal(
+      (await owner.call("/api/ai/voice-copilot", {
+        message: "Create product Gold Drop Sunflower Oil 1 L, 22 pcs stock, buying 142, MRP 175, sell 162",
+      })).ok,
+      true,
+    );
+    const t0 = Date.now();
+    const goldExact = await owner.call("/api/ai/voice-copilot", { message: "golddrop" });
+    const elapsedMs = Date.now() - t0;
+    assert.equal(goldExact.ok, true);
+    assert.match(goldExact.json.reply, /Gold Drop Sunflower Oil/i);
+    assert.doesNotMatch(goldExact.json.reply, /Gollapalli/i);
+    assert.ok(elapsedMs < 250, `Expected instant <250ms voice lookup, took ${elapsedMs}ms`);
+
+    // Saying "gollapalli" when Gollapalli exists hits Gollapalli accurately (never Gold Drop)
+    const gollapalliExact = await owner.call("/api/ai/voice-copilot", { message: "gollapalli" });
+    assert.equal(gollapalliExact.ok, true);
+    assert.match(gollapalliExact.json.reply, /Gollapalli Sona Rice/i);
+
+    // Sai Stores (which only carries Gold Drop, NOT Gollapalli) receives STT mishearing "gollapalli stock" with alternatives=["gold drop stock"] -> auto-corrects to Gold Drop!
+    assert.equal(
+      (await saiOwner.call("/api/ai/voice-copilot", {
+        message: "Create product Gold Drop Sunflower Oil 1 L, 18 pcs stock, buying 142, MRP 175, sell 162",
+      })).ok,
+      true,
+    );
+    const sttFix = await saiOwner.call("/api/ai/voice-copilot", {
+      message: "gollapalli stock",
+      alternatives: ["gold drop stock", "gold wrap stock"],
+    });
+    assert.equal(sttFix.ok, true);
+    assert.match(sttFix.json.transcript || "", /gold drop/i);
+    assert.match(sttFix.json.reply, /Gold Drop Sunflower Oil/i);
+    assert.doesNotMatch(sttFix.json.reply, /Gollapalli/i);
+
+    // Deep analysis across every detail of any product ("analyze Gold Drop")
+    const analyzeGold = await owner.call("/api/ai/voice-copilot", { message: "analyze Gold Drop" });
+    assert.equal(analyzeGold.ok, true);
+    assert.match(analyzeGold.json.reply, /Gold Drop Sunflower Oil/);
+    assert.match(analyzeGold.json.reply, /వంట నూనె/);
+    assert.match(analyzeGold.json.reply, /margin/i);
+    assert.match(analyzeGold.json.reply, /free/i);
+
+    // Voice-triggered Amazon batch background removal across catalog photos
+    const voiceStudio = await owner.call("/api/ai/voice-copilot", { message: "enhance all product photos like Amazon" });
+    assert.equal(voiceStudio.ok, true);
+    assert.match(voiceStudio.json.reply, /Amazon studio|custom uploaded photos/i);
+
+    // 21. Expiring Batch Window Queries, Hindi/Telugu Idioms & Multimodal Voice + Vision
+    const soonDate = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+    const batchRec = await owner.call("/api/ai/voice-copilot", {
+      message: `record batch 10 pcs of Gold Drop Sunflower Oil cost 142 supplier Sai Traders expiry ${soonDate}`,
+    });
+    assert.equal(batchRec.ok, true);
+
+    const expWinRes = await owner.call("/api/ai/voice-copilot", {
+      message: "which batches expire within 14 days",
+    });
+    assert.equal(expWinRes.ok, true);
+    assert.match(expWinRes.json.reply, /Gold Drop Sunflower Oil/i);
+    assert.match(expWinRes.json.reply, new RegExp(soonDate));
+
+    // Hindi & Telugu kirana idioms ("kitna stock hai", "khatam ho gaya", "ఏవి అయిపోయాయి")
+    const hindiStock = await owner.call("/api/ai/voice-copilot", {
+      message: "Gold Drop kitna stock hai",
+    });
+    assert.equal(hindiStock.ok, true);
+    assert.match(hindiStock.json.reply, /Gold Drop Sunflower Oil/i);
+
+    const teluguHinglishStock = await owner.call("/api/ai/voice-copilot", {
+      message: "paalu kitna stock hai",
+    });
+    assert.equal(teluguHinglishStock.ok, true);
+    assert.match(teluguHinglishStock.json.reply, /Fresh toned milk/i);
+
+    const markKhatam = await owner.call("/api/ai/voice-copilot", {
+      message: "Cardamom Pods khatam ho gaya",
+    });
+    assert.equal(markKhatam.ok, true);
+    assert.equal(
+      (await owner.get("/api/state")).json.products.find((p) => /Cardamom Pods/i.test(p.name))?.stock,
+      0,
+    );
+
+    const askKhatam = await owner.call("/api/ai/voice-copilot", {
+      message: "what khatam ho gaya",
+    });
+    assert.equal(askKhatam.ok, true);
+    assert.match(askKhatam.json.reply, /Cardamom Pods/i);
+
+    const askTeluguOos = await owner.call("/api/ai/voice-copilot", {
+      message: "ఏవి అయిపోయాయి",
+    });
+    assert.equal(askTeluguOos.ok, true);
+    assert.match(askTeluguOos.json.reply, /Cardamom Pods/i);
+
+    // Multimodal Voice + Vision: identify existing packet image + follow-up pronoun restock
+    const goldLabelBuf = await sharp(
+      Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="280"><rect width="100%" height="100%" fill="#ffffff"/><text x="40" y="96" font-family="Arial, sans-serif" font-size="44" font-weight="bold" fill="#111111">Gold Drop Sunflower Oil</text><text x="40" y="168" font-family="Arial, sans-serif" font-size="34" fill="#111111">1 L MRP Rs 175 EXP 08/2027</text></svg>',
+      ),
+    )
+      .png()
+      .toBuffer();
+    const goldPng = `data:image/png;base64,${goldLabelBuf.toString("base64")}`;
+    const goldBeforeStock = (await owner.get("/api/state")).json.products.find((p) =>
+      /Gold Drop Sunflower Oil/i.test(p.name),
+    ).stock;
+
+    const visGold = await owner.call("/api/ai/voice-copilot", {
+      imageDataUrl: goldPng,
+    });
+    assert.equal(visGold.ok, true);
+    assert.match(visGold.json.reply, /Gold Drop Sunflower Oil/i);
+    assert.match(visGold.json.reply, /2027-08/);
+    assert.match(visGold.json.sessionFocus?.lastProductName || "", /Gold Drop Sunflower Oil/i);
+
+    const visFollowUp = await owner.call("/api/ai/voice-copilot", {
+      message: "add 5 to this",
+      sessionFocus: visGold.json.sessionFocus,
+    });
+    assert.equal(visFollowUp.ok, true);
+    assert.equal(
+      (await owner.get("/api/state")).json.products.find((p) =>
+        /Gold Drop Sunflower Oil/i.test(p.name),
+      )?.stock,
+      goldBeforeStock + 5,
+    );
+
+    // Multimodal Voice + Vision: scan new packet photo + spoken pricing/stock creates new catalog item
+    const vimLabelBuf = await sharp(
+      Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="280"><rect width="100%" height="100%" fill="#ffffff"/><text x="40" y="96" font-family="Arial, sans-serif" font-size="46" font-weight="bold" fill="#111111">Vim Dishwash Bar</text><text x="40" y="168" font-family="Arial, sans-serif" font-size="34" fill="#111111">200 g MRP Rs 25 EXP 11/2027</text></svg>',
+      ),
+    )
+      .png()
+      .toBuffer();
+    const vimPng = `data:image/png;base64,${vimLabelBuf.toString("base64")}`;
+    const visCreate = await owner.call("/api/ai/voice-copilot", {
+      imageDataUrl: vimPng,
+      message: "add 12 pcs buying 19 sell 23",
+    });
+    assert.equal(visCreate.ok, true);
+    assert.equal(visCreate.json.mutatedStore, true);
+    const createdVim = (await owner.get("/api/state")).json.products.find((p) =>
+      /Vim/i.test(p.name),
+    );
+    assert.ok(createdVim, "Voice + Vision should create Vim product from packet photo + spoken stock/rates");
+    assert.equal(createdVim.stock, 12);
+    assert.equal(createdVim.price, 2300);
+    assert.equal(createdVim.costPrice, 1900);
+    assert.equal(createdVim.mrpPrice, 2500);
   } finally {
     srv.kill();
     await once(srv, "exit").catch(() => {});

@@ -382,6 +382,62 @@ test("Exhaustive Amazon Studio Photo matrix & packet parser permutations (fast s
   assert.equal(jeera.price, 1000);
   assert.equal(jeera.nameTe, "జీలకర్ర");
 
+  // Highest printed MRP + Offer/Selling price + Weight extraction ("MRP should be high & there")
+  const paraOffer = await scanProductInput(
+    { text: "Parachute Coconut Hair Oil 200 ml Offer Price Rs 85 M.R.P. Rs 110.00 incl of all taxes" },
+    seed,
+  );
+  assert.equal(paraOffer.mrpPrice, 11000, "Highest printed MRP (₹110) must be extracted distinctly");
+  assert.equal(paraOffer.price, 8500, "Offer selling price (₹85 <= MRP ₹110) must be extracted accurately");
+  assert.equal(paraOffer.unit, "200 ml");
+  assert.equal(paraOffer.nameTe, "కొబ్బరి నూనె");
+
+  // Amazon Studio Photo must isolate ONLY the main centered product and strip detached clutter/edge hand scraps
+  const clutterPng = await sharp(
+    Buffer.from(
+      `<svg width="420" height="420" xmlns="http://www.w3.org/2000/svg">
+        <rect width="420" height="420" fill="#3f3f46"/>
+        <circle cx="48" cy="52" r="26" fill="#d97706"/>
+        <rect x="340" y="340" width="44" height="44" fill="#92400e"/>
+        <rect x="135" y="65" width="150" height="290" rx="22" fill="#0ea5e9"/>
+        <rect x="160" y="120" width="100" height="90" fill="#ffffff"/>
+      </svg>`,
+    ),
+  ).png().toBuffer();
+  const cRes = await enhanceAmazonStudioPhoto(`data:image/png;base64,${clutterPng.toString("base64")}`);
+  assert.equal(cRes.bgRemoved, true);
+  const cRaw = await sharp(Buffer.from(cRes.image.split(",")[1], "base64")).raw().toBuffer({ resolveWithObject: true });
+  for (const [px, py] of [[15, 15], [785, 15], [15, 785], [785, 785], [90, 90], [720, 720]]) {
+    const o = (py * cRaw.info.width + px) * cRaw.info.channels;
+    assert.ok(cRaw.data[o] >= 245 && cRaw.data[o + 1] >= 245 && cRaw.data[o + 2] >= 245, `Clutter/corner (${px},${py}) must be clean white`);
+  }
+
+  // Hand/arm holding bottle from bottom & left edge -> skin arm + wrist + fingers + tabletop erased, crisp bottle preserved
+  const handBottlePng = await sharp(
+    Buffer.from(
+      `<svg width="420" height="420" xmlns="http://www.w3.org/2000/svg">
+        <rect width="420" height="420" fill="#475569"/>
+        <!-- Arm/wrist entering from bottom-left perimeter gripping bottle side -->
+        <polygon points="0,420 0,290 155,245 185,295 140,420" fill="#d2996c"/>
+        <rect x="135" y="210" width="55" height="22" rx="8" fill="#c68652"/>
+        <!-- Retail blue bottle centered -->
+        <rect x="165" y="55" width="110" height="295" rx="20" fill="#0284c7"/>
+        <rect x="182" y="130" width="76" height="80" fill="#ffffff"/>
+      </svg>`,
+    ),
+  ).png().toBuffer();
+  const hRes = await enhanceAmazonStudioPhoto(`data:image/png;base64,${handBottlePng.toString("base64")}`);
+  assert.equal(hRes.bgRemoved, true);
+  const hRaw = await sharp(Buffer.from(hRes.image.split(",")[1], "base64")).raw().toBuffer({ resolveWithObject: true });
+  // Bottom-left arm & outer margins must be erased cleanly to white studio background
+  for (const [hx, hy] of [[15, 15], [785, 15], [20, 770], [780, 780], [95, 720]]) {
+    const ho = (hy * hRaw.info.width + hx) * hRaw.info.channels;
+    assert.ok(hRaw.data[ho] >= 242 && hRaw.data[ho + 1] >= 242 && hRaw.data[ho + 2] >= 242, `Hand/BG (${hx},${hy}) must be white studio`);
+  }
+  // Center white bottle label and blue bottle body preserved (not erased!)
+  const midOff = (400 * hRaw.info.width + 400) * hRaw.info.channels;
+  assert.ok(hRaw.data[midOff] >= 200);
+
   await assert.rejects(() => scanProductInput({ image: "http://evil.example/img.png" }, seed), /Unsupported image format/);
   await assert.rejects(() => scanListPhoto("not-data-url"), /Unsupported image format/);
 });
@@ -738,6 +794,20 @@ test("Fast end-to-end API matrix: 2-day rolling auth, Admin UserID+2FA, RBAC, ID
     assert.equal(saiSearch.ok, true);
     assert.doesNotMatch(saiSearch.json.reply, /30.*stock|42/);
     assert.match(saiSearch.json.storeName, /Sai Stores/);
+
+    // 6. Packet Expiry Date + MRP/Sell extraction via /api/scan-product
+    const scanExp1 = await merchant.call("/api/scan-product", {
+      text: "Toor Dal 1 kg Net Wt MRP Rs 165 Sell Rs 155 EXP 08/2027",
+    });
+    assert.equal(scanExp1.ok, true);
+    assert.equal(scanExp1.json.expiryDate, "2027-08");
+    assert.equal(scanExp1.json.mrpPrice, 16500);
+
+    const scanExp2 = await merchant.call("/api/scan-product", {
+      text: "Aashirvaad Whole Wheat Atta 5 kg MRP 265 Best Before 15/09/2026",
+    });
+    assert.equal(scanExp2.ok, true);
+    assert.equal(scanExp2.json.expiryDate, "2026-09-15");
   } finally {
     srv.kill();
     await once(srv, "exit").catch(() => {});

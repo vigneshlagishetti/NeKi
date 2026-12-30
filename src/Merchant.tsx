@@ -6,6 +6,7 @@ import {
   Camera,
   ClipboardList,
   FileText,
+  ImagePlus,
   LifeBuoy,
   Lock,
   Mic,
@@ -20,6 +21,7 @@ import {
   Users,
   Volume2,
   VolumeX,
+  X,
   Zap,
 } from "lucide-react";
 import {
@@ -645,7 +647,7 @@ function ProductPhotoPicker({
   async function applyStudioOrPass(
     dataUrl: string,
     forceEnhance = false,
-    proMode: "standard" | "ai_pro" = "standard",
+    proMode: "standard" | "ai_pro" = "ai_pro",
   ) {
     setRawPhoto(dataUrl);
     onSelect(dataUrl);
@@ -950,6 +952,7 @@ function ScanStockModal({
   const [sweepActive, setSweepActive] = useState(false);
   const [extraAngles, setExtraAngles] = useState<string[]>([]);
   const [autoAiScan, setAutoAiScan] = useState(true);
+  const [autoDirectSave, setAutoDirectSave] = useState(false);
   const [camRes, setCamRes] = useState("HD");
   const [hasTorch, setHasTorch] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
@@ -970,6 +973,18 @@ function ScanStockModal({
   const studioSeqRef = useRef(0);
   const [engine, setEngine] = useState("");
   const [rawText, setRawText] = useState("");
+  const [expiryHint, setExpiryHint] = useState("");
+  const [camVoiceListening, setCamVoiceListening] = useState(false);
+  const camVoiceRef = useRef<any>(null);
+  const camVoiceActionsRef = useRef<{
+    capture?: () => void;
+    sweep?: () => void;
+    save?: () => void;
+    stopCam?: () => void;
+    setMrp?: (v: string) => void;
+    setSell?: (v: string) => void;
+    setQty?: (v: string) => void;
+  }>({});
   const [appendBack, setAppendBack] = useState(false);
   const [matchedId, setMatchedId] = useState<number | undefined>();
   const [addNew, setAddNew] = useState(true);
@@ -995,8 +1010,8 @@ function ScanStockModal({
   const [itemsPerPack, setItemsPerPack] = useState("");
   const [casesToAdd, setCasesToAdd] = useState("");
 
-  const prefsRef = useRef({ autoAiScan, autoLock, voiceSpeak });
-  prefsRef.current = { autoAiScan, autoLock, voiceSpeak };
+  const prefsRef = useRef({ autoAiScan, autoLock, voiceSpeak, autoDirectSave, studioAuto });
+  prefsRef.current = { autoAiScan, autoLock, voiceSpeak, autoDirectSave, studioAuto };
 
   useEffect(() => {
     if (!cameraOn) {
@@ -1214,10 +1229,12 @@ function ScanStockModal({
       if (timer) clearTimeout(timer);
       stream?.getTracks().forEach((t) => t.stop());
       try {
+        camVoiceRef.current?.stop?.();
         window.speechSynthesis?.cancel();
       } catch {
         // ignore
       }
+      setCamVoiceListening(false);
     };
   }, [cameraOn, selectedDeviceId]);
 
@@ -1254,31 +1271,32 @@ function ScanStockModal({
   async function processMainPhoto(
     rawUrl: string,
     forceEnhance = false,
-    proMode: "standard" | "ai_pro" = "standard",
-  ) {
+    proMode: "standard" | "ai_pro" = "ai_pro",
+  ): Promise<string> {
     setRawMainPhoto(rawUrl);
     setMainPhoto(rawUrl);
     setFrom360(false);
     if (!studioAuto && !forceEnhance) {
       setStudioNote("");
-      return;
+      return rawUrl;
     }
     const seq = ++studioSeqRef.current;
     setStudioBusy(true);
     setStudioNote(
       proMode === "ai_pro"
         ? "AI Studio Pro: removing hands, straightening & relighting…"
-        : "Erasing background & enhancing like Amazon…",
+        : "Erasing background & enhancing cleanly like Amazon…",
     );
     const res = await requestStudioPhoto(rawUrl, proMode);
-    if (seq !== studioSeqRef.current) return;
+    if (seq !== studioSeqRef.current) return rawUrl;
     setStudioBusy(false);
     if (res?.image) {
       setMainPhoto(res.image);
       setStudioNote(`${res.engine || "Amazon Studio"} ✓`);
-    } else {
-      setStudioNote("");
+      return res.image;
     }
+    setStudioNote("");
+    return rawUrl;
   }
 
   async function snapMainPhoto() {
@@ -1408,6 +1426,7 @@ function ScanStockModal({
       setAppendBack(false);
       setEngine(d.engine || "");
       setRawText(d.rawText || "");
+      setExpiryHint(String(d.expiryDate || ""));
       if (dirtyRef.current) {
         return false;
       }
@@ -1417,13 +1436,25 @@ function ScanStockModal({
       setNameTe(d.nameTe || "");
       setProductType(d.productType || "");
       setUnit(d.unit || "1 pack");
-      const sellStr = d.price ? String(d.price / 100) : "";
-      setPriceInr(sellStr);
-      setMrpInr(sellStr);
+      const rawMrpVal = d.mrpPrice
+        ? Math.max(Number(d.mrpPrice), Number(d.price || 0))
+        : Number(d.price || 0);
+      const rawSellVal = d.price
+        ? Math.min(Number(d.price), rawMrpVal || Number(d.price))
+        : rawMrpVal;
+      setPriceInr(rawSellVal ? String(rawSellVal / 100) : "");
+      setMrpInr(rawMrpVal ? String(rawMrpVal / 100) : "");
       setCat(typeof d.cat === "number" ? d.cat : 0);
       setBarcode(d.barcode || "");
       setAliases(d.aliases || "");
       setQty(String(d.qty || 1));
+      if (!autoMode && d.sceneKind === "hand_with_product" && (rawMainPhoto || payload.image || payload.images?.[0])) {
+        void processMainPhoto(
+          rawMainPhoto || payload.image || payload.images![0],
+          true,
+          "ai_pro",
+        );
+      }
       if (d.promoText) {
         const pt = String(d.promoText).toLowerCase();
         const bundleM = pt.match(/buy\s*(\d+)\s*(?:at|for)\s*(?:rs\.?|inr|₹)?\s*(\d+)/);
@@ -1457,8 +1488,11 @@ function ScanStockModal({
     }
   }
 
+  const autoSaveArmedRef = useRef(false);
+
   function onFile(file?: File) {
     dirtyRef.current = false;
+    autoSaveArmedRef.current = prefsRef.current.autoDirectSave;
     readImageFile(file, 15000000, notice, (dataUrl) => {
       if (appendBack && preview) {
         const nextExtras = [...extraAngles, dataUrl].slice(0, 5);
@@ -1477,6 +1511,7 @@ function ScanStockModal({
 
   async function captureFrame() {
     dirtyRef.current = false;
+    autoSaveArmedRef.current = prefsRef.current.autoDirectSave;
     liveAbortRef.current?.abort();
     const video = videoRef.current;
     if (!video || !(await waitForVideoFrame(video))) {
@@ -1484,7 +1519,7 @@ function ScanStockModal({
       return;
     }
     const canvas = document.createElement("canvas");
-    const dataUrl = encodeVideoFrame(video, canvas, 896, 0.86);
+    const dataUrl = encodeVideoFrame(video, canvas, 1024, 0.88);
     let detectedBarcode = "";
     try {
       const Detector = (window as any).BarcodeDetector;
@@ -1499,7 +1534,7 @@ function ScanStockModal({
     setExtraAngles([]);
     setCameraOn(false);
     setAutoNote("");
-    void processMainPhoto(dataUrl);
+    void processMainPhoto(dataUrl, true);
     await runScan({
       image: dataUrl,
       barcode: detectedBarcode || undefined,
@@ -1514,6 +1549,7 @@ function ScanStockModal({
       return;
     }
     dirtyRef.current = false;
+    autoSaveArmedRef.current = prefsRef.current.autoDirectSave;
     sweepAbortRef.current = false;
     sweepFinishEarlyRef.current = false;
     setSweepActive(true);
@@ -1542,7 +1578,7 @@ function ScanStockModal({
           if (sweepAbortRef.current || sweepFinishEarlyRef.current) break;
           setAutoNote(`${nextSideCues[i]} (${secs}s — or tap Snap Side Now)`);
           await new Promise<void>((resolve) => {
-            const t = window.setTimeout(resolve, 1100);
+            const t = window.setTimeout(resolve, 900);
             sweepSnapNowRef.current = () => {
               window.clearTimeout(t);
               resolve();
@@ -1554,7 +1590,7 @@ function ScanStockModal({
       }
       if (sweepAbortRef.current || sweepFinishEarlyRef.current || !videoRef.current) break;
       setAutoNote(`Captured Side ${i + 1}/4 ✓`);
-      const frameUrl = encodeVideoFrame(video, canvas, 896, 0.84);
+      const frameUrl = encodeVideoFrame(video, canvas, 1024, 0.86);
       frames.push(frameUrl);
       setPreview(frames[0]);
       setExtraAngles(frames.slice(1));
@@ -1563,17 +1599,14 @@ function ScanStockModal({
     setSweepActive(false);
     if (sweepAbortRef.current || !frames.length) {
       setAutoNote("");
+      autoSaveArmedRef.current = false;
       return;
     }
     setCameraOn(false);
     setAutoNote("");
-    // Do not force 360° multi-angle sweep frames as the customer catalog profile photo
-    studioSeqRef.current += 1;
-    setStudioBusy(false);
-    setMainPhoto("");
-    setRawMainPhoto("");
-    setStudioNote("");
-    setFrom360(true);
+    // Automatically erase hands & background on crisp Front Frame (frames[0]) into an Amazon studio photo!
+    setFrom360(false);
+    void processMainPhoto(frames[0], true, "ai_pro");
     await runScan({
       images: frames,
       fast: false,
@@ -1609,6 +1642,7 @@ function ScanStockModal({
       setExtraAngles([]);
       setEngine("");
       setRawText("");
+      setExpiryHint("");
       setMatchedId(undefined);
       setAddNew(true);
       setName("");
@@ -1631,9 +1665,10 @@ function ScanStockModal({
     const costPrice = costInr.trim()
       ? Math.max(0, Math.round(Number(costInr) * 100))
       : undefined;
-    const mrpPrice = mrpInr.trim()
+    const rawMrpPaise = mrpInr.trim()
       ? Math.max(1, Math.round(Number(mrpInr) * 100))
       : undefined;
+    const mrpPrice = rawMrpPaise !== undefined ? Math.max(rawMrpPaise, pricePaise) : pricePaise;
     const promo = buildPromoPayload(
       promoKind,
       promoBuyQty,
@@ -1694,6 +1729,90 @@ function ScanStockModal({
     }
   }
 
+  useEffect(() => {
+    if (!autoSaveArmedRef.current || scanning || studioBusy) return;
+    if (name.trim() && Number(priceInr) > 0 && Number(mrpInr || priceInr) >= Number(priceInr)) {
+      autoSaveArmedRef.current = false;
+      saveScanned(true);
+    }
+  }, [scanning, studioBusy, name, priceInr, mrpInr, mainPhoto]);
+
+  camVoiceActionsRef.current = {
+    capture: () => void captureFrame(),
+    sweep: () => void capture360Sweep(),
+    save: () => saveScanned(false),
+    stopCam: () => setCameraOn(false),
+    setMrp: (v: string) => {
+      dirtyRef.current = true;
+      setMrpInr(v);
+    },
+    setSell: (v: string) => {
+      dirtyRef.current = true;
+      setPriceInr(v);
+    },
+    setQty: (v: string) => {
+      dirtyRef.current = true;
+      setQty(v);
+    },
+  };
+
+  async function toggleCamVoice() {
+    if (camVoiceListening && camVoiceRef.current) {
+      try {
+        camVoiceRef.current.stop();
+      } catch {}
+      setCamVoiceListening(false);
+      return;
+    }
+    const perm = await requestMicPermissionForVoice();
+    if (perm === "denied") {
+      notice("Microphone blocked — enable mic access in browser settings", true);
+      return;
+    }
+    const SR =
+      (window as any).SpeechRecognition ||
+      (window as any).webkitSpeechRecognition;
+    if (!SR) {
+      notice("Browser speech recognition unavailable here — use buttons below", true);
+      return;
+    }
+    const rec = new SR();
+    rec.lang = "en-IN";
+    rec.interimResults = false;
+    rec.maxAlternatives = 3;
+    camVoiceRef.current = rec;
+    setCamVoiceListening(true);
+    setAutoNote("🎙️ Listening: say Capture, 360 scan, Save, or MRP / Qty…");
+    rec.onresult = (ev: any) => {
+      const spoken = Array.from(ev.results || [])
+        .map((r: any) => r?.[0]?.transcript || "")
+        .join(" ")
+        .trim();
+      if (!spoken) return;
+      const low = spoken.toLowerCase();
+      const mrpM = low.match(/\bmrp\s*(?:is|at|₹|rs\.?)?\s*(\d+(?:\.\d+)?)/);
+      if (mrpM) camVoiceActionsRef.current.setMrp?.(mrpM[1]);
+      const sellM = low.match(/\b(?:sell|selling|price)\s*(?:is|at|₹|rs\.?)?\s*(\d+(?:\.\d+)?)/);
+      if (sellM) camVoiceActionsRef.current.setSell?.(sellM[1]);
+      const qtyM = low.match(/\b(?:qty|quantity|stock|pcs|packs?|units?)\s*(\d+)/);
+      if (qtyM) camVoiceActionsRef.current.setQty?.(qtyM[1]);
+      if (/\b(?:360|sweep|rotate|multi)\b/.test(low)) {
+        camVoiceActionsRef.current.sweep?.();
+      } else if (/\b(?:capture|snap|click|take|photo|lock|scan now)\b/.test(low)) {
+        camVoiceActionsRef.current.capture?.();
+      } else if (/\b(?:save|submit|done|add to stock)\b/.test(low)) {
+        camVoiceActionsRef.current.save?.();
+      } else if (/\b(?:stop|close|exit)\b/.test(low)) {
+        camVoiceActionsRef.current.stopCam?.();
+      } else if (mrpM || sellM || qtyM) {
+        notice(`Camera Voice updated from "${spoken}"`);
+      }
+    };
+    rec.onerror = () => setCamVoiceListening(false);
+    rec.onend = () => setCamVoiceListening(false);
+    rec.start();
+  }
+
   return (
     <Pop title="Scan packet to add stock" close={close}>
       <div className="stack">
@@ -1743,6 +1862,15 @@ function ScanStockModal({
                   <Sparkles size={12} /> Vinsa AI Camera · {camRes}
                 </span>
                 <div className="row" style={{ gap: 6 }}>
+                  <button
+                    type="button"
+                    className={"ai-cam-icon" + (camVoiceListening ? " active" : "")}
+                    title="Camera Voice Commands (say Capture, 360 scan, Save, or MRP / Qty)"
+                    aria-label="Camera Voice Commands"
+                    onClick={() => void toggleCamVoice()}
+                  >
+                    <Mic size={14} />
+                  </button>
                   <button
                     type="button"
                     className={"ai-cam-icon" + (voiceSpeak ? " active" : "")}
@@ -1886,6 +2014,14 @@ function ScanStockModal({
                   />
                   <span>Auto-lock</span>
                 </label>
+                <label className="row" style={{ gap: 5, fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={autoDirectSave}
+                    onChange={(e) => setAutoDirectSave(e.target.checked)}
+                  />
+                  <span>⚡ Auto-save to stock</span>
+                </label>
               </div>
               {autoNote && <small className="grow">{autoNote}</small>}
             </div>
@@ -1972,20 +2108,22 @@ function ScanStockModal({
               </label>
             </div>
             <div className="row wrap" style={{ gap: 8 }}>
-              <img
-                src={preview}
-                alt="Scanned packet"
-                className="listphoto"
-                style={{ maxHeight: 86, width: "auto" }}
-              />
-              {extraAngles.map((ang, i) => (
-                <img
-                  key={i}
-                  src={ang}
-                  alt={`Side ${i + 2}`}
-                  className="listphoto"
-                  style={{ maxHeight: 86, width: "auto" }}
-                />
+              {[preview, ...extraAngles].map((angUrl, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  className={
+                    "scan-angle-thumb" + (rawMainPhoto === angUrl ? " active" : "")
+                  }
+                  title="Tap to erase background & set as Amazon Main Photo"
+                  onClick={() => void processMainPhoto(angUrl, true, "ai_pro")}
+                >
+                  <img
+                    src={angUrl}
+                    alt={idx === 0 ? "Scanned packet" : `Side ${idx + 1}`}
+                  />
+                  <span>{idx === 0 ? "Front · Use Main" : `Side ${idx + 1} · Use Main`}</span>
+                </button>
               ))}
             </div>
           </div>
@@ -2136,10 +2274,36 @@ function ScanStockModal({
         )}
         {scanning && <aside>Vinsa AI is analyzing product shape, label &amp; net weight…</aside>}
         {engine && (
-          <aside className="stack">
-            <div className="row between">
+          <aside className="stack" style={{ gap: 8 }}>
+            <div className="row between wrap" style={{ gap: 8 }}>
               <b>{engine}</b>
+              {name.trim() && Number(priceInr) > 0 && (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={scanning || studioBusy}
+                  style={{ minHeight: 34, padding: "4px 12px", fontSize: 12.5 }}
+                  onClick={() => saveScanned(false)}
+                >
+                  ⚡ Save Directly to Stock (+{qty || 1})
+                </button>
+              )}
             </div>
+            {name.trim() && (
+              <div className="row wrap" style={{ gap: 6 }}>
+                <span className="inv-badge blue-tint">{name}</span>
+                {nameTe && <span className="inv-badge">{nameTe}</span>}
+                {unit && <span className="inv-badge">{unit}</span>}
+                {(mrpInr || priceInr) && (
+                  <span className="inv-badge">
+                    MRP ₹{Math.max(Number(mrpInr || 0), Number(priceInr || 0))} · Sell ₹{priceInr || mrpInr}
+                  </span>
+                )}
+                {expiryHint && (
+                  <span className="inv-badge">Exp {expiryHint}</span>
+                )}
+              </div>
+            )}
             {rawText && <small>Detected / Visual note: {rawText}</small>}
           </aside>
         )}
@@ -4861,6 +5025,7 @@ type VoiceChatTurn = {
   id: string;
   role: "user" | "assistant";
   text: string;
+  imageUrl?: string;
   actions?: { tool: string; summary: string; ok: boolean; tabHint?: string }[];
   quickReplies?: string[];
   suggestedTab?: string;
@@ -4883,6 +5048,7 @@ function MerchantVoiceCopilotModal({
   const { notice } = useApp();
   const [voiceLang, setVoiceLang] = useState<"en-IN" | "te-IN">("en-IN");
   const [autoSpeak, setAutoSpeak] = useState(true);
+  const [speakingNow, setSpeakingNow] = useState(false);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [listening, setListening] = useState(false);
@@ -4890,6 +5056,10 @@ function MerchantVoiceCopilotModal({
   const [interimText, setInterimText] = useState("");
   const [interactionId, setInteractionId] = useState<string | undefined>();
   const [pendingDraft, setPendingDraft] = useState<any>();
+  const [sessionFocus, setSessionFocus] = useState<any>();
+  const [queuedImage, setQueuedImage] = useState("");
+  const queuedImageRef = useRef("");
+  queuedImageRef.current = queuedImage;
   const [turns, setTurns] = useState<VoiceChatTurn[]>([
     {
       id: "welcome",
@@ -4910,8 +5080,16 @@ function MerchantVoiceCopilotModal({
   }, [turns, busy]);
 
   useEffect(() => {
+    const loadVoices = () => {
+      try {
+        window.speechSynthesis?.getVoices?.();
+      } catch {}
+    };
+    loadVoices();
+    window.speechSynthesis?.addEventListener?.("voiceschanged", loadVoices);
     return () => {
       try {
+        window.speechSynthesis?.removeEventListener?.("voiceschanged", loadVoices);
         recRef.current?.stop?.();
         mediaRecRef.current?.stop?.();
         window.speechSynthesis?.cancel();
@@ -4921,40 +5099,71 @@ function MerchantVoiceCopilotModal({
     };
   }, []);
 
+  function pickNaturalVoice(targetLang: string, voices: SpeechSynthesisVoice[]) {
+    const wantPrefix = targetLang.slice(0, 2).toLowerCase();
+    const scoreVoice = (v: SpeechSynthesisVoice) => {
+      const lang = v.lang.toLowerCase();
+      const name = v.name.toLowerCase();
+      let s = 0;
+      if (lang === targetLang.toLowerCase()) s += 50;
+      else if (lang.startsWith(wantPrefix)) s += 28;
+      else if (lang.includes("-in")) s += 14;
+      if (/natural|neural|google|microsoft\s+(?:neerja|ravi|shruti|heera)/i.test(name)) s += 30;
+      if (!v.localService) s += 6;
+      return s;
+    };
+    return [...voices].sort((a, b) => scoreVoice(b) - scoreVoice(a))[0];
+  }
+
   function speakOut(text: string) {
     if (!autoSpeak || !text.trim() || !window.speechSynthesis) return;
     try {
       window.speechSynthesis.cancel();
-      const clean = text.replace(/[*_`#]/g, "").trim();
+      const clean = text
+        .replace(/[*_`#]/g, "")
+        .replace(/₹\s*([\d,]+(?:\.\d+)?)/g, "$1 rupees")
+        .replace(/\s*·\s*/g, ", ")
+        .replace(/\bpcs\b/gi, "pieces")
+        .replace(/%/g, " percent")
+        .trim();
       const u = new SpeechSynthesisUtterance(clean);
       const voices = window.speechSynthesis.getVoices?.() || [];
       const hasTelugu = /[\u0C00-\u0C7F]/.test(clean);
       const targetLang = hasTelugu || voiceLang === "te-IN" ? "te-IN" : "en-IN";
       u.lang = targetLang;
-      const matchVoice = voices.find((v) =>
-        v.lang.toLowerCase().startsWith(targetLang.slice(0, 2)),
-      );
-      if (matchVoice) u.voice = matchVoice;
-      u.rate = 1.02;
+      const bestVoice = pickNaturalVoice(targetLang, voices);
+      if (bestVoice) u.voice = bestVoice;
+      u.rate = hasTelugu ? 0.94 : 0.98;
+      u.pitch = 1.03;
+      u.volume = 1.0;
+      u.onstart = () => setSpeakingNow(true);
+      u.onend = () => setSpeakingNow(false);
+      u.onerror = () => setSpeakingNow(false);
       window.speechSynthesis.speak(u);
     } catch {
-      // ignore synthesis errors
+      setSpeakingNow(false);
     }
   }
 
   async function sendTurn(opts: {
     text?: string;
+    alternatives?: string[];
     audioBase64?: string;
     audioMime?: string;
+    imageDataUrl?: string;
   }) {
     const clean = (opts.text || "").trim();
-    if (!clean && !opts.audioBase64) return;
+    const imgToSend = opts.imageDataUrl ?? queuedImageRef.current;
+    if (!clean && !opts.audioBase64 && !imgToSend) return;
     setBusy(true);
     setInterimText("");
-    const userLabel = clean || "🎙️ Voice message sent…";
+    if (imgToSend) setQueuedImage("");
+    const userTurnId = "u-" + Date.now();
+    const userLabel =
+      clean || (imgToSend ? "📷 Photo sent to Vinsa Vision + Voice…" : "🎙️ Voice message sent…");
     setTurns((prev) => [
       ...prev,
-      { id: "u-" + Date.now(), role: "user", text: userLabel },
+      { id: userTurnId, role: "user", text: userLabel, ...(imgToSend ? { imageUrl: imgToSend } : {}) },
     ]);
     if (opts.text) setInput("");
 
@@ -4967,20 +5176,28 @@ function MerchantVoiceCopilotModal({
         },
         body: JSON.stringify({
           ...(clean ? { message: clean } : {}),
+          ...(opts.alternatives?.length ? { alternatives: opts.alternatives } : {}),
           ...(opts.audioBase64
             ? { audioBase64: opts.audioBase64, audioMime: opts.audioMime }
             : {}),
+          ...(imgToSend ? { imageDataUrl: imgToSend } : {}),
           previousInteractionId: interactionId,
           pendingDraft,
+          sessionFocus,
         }),
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d?.message || "Voice assistant failed");
       if (d.interactionId) setInteractionId(d.interactionId);
       setPendingDraft(d.pendingDraft);
+      if (d.sessionFocus) setSessionFocus(d.sessionFocus);
       const botText = String(d.reply || "Done!");
       setTurns((prev) => [
-        ...prev,
+        ...prev.map((t) =>
+          t.id === userTurnId && d.transcript && d.transcript !== clean
+            ? { ...t, text: d.transcript }
+            : t,
+        ),
         {
           id: "a-" + Date.now(),
           role: "assistant",
@@ -5032,17 +5249,28 @@ function MerchantVoiceCopilotModal({
     const rec = new SR();
     rec.lang = voiceLang;
     rec.interimResults = true;
-    rec.maxAlternatives = 1;
+    rec.maxAlternatives = 5;
     recRef.current = rec;
     let finalSpoken = "";
+    const altSegments: string[][] = [];
     setListening(true);
     setInterimText("Listening…");
     rec.onresult = (ev: any) => {
       let interim = "";
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        const txt = ev.results[i][0]?.transcript || "";
-        if (ev.results[i].isFinal) finalSpoken += " " + txt;
-        else interim += txt;
+        const resObj = ev.results[i];
+        const txt = resObj[0]?.transcript || "";
+        if (resObj.isFinal) {
+          finalSpoken += " " + txt;
+          const alts: string[] = [];
+          for (let j = 0; j < Math.min(5, resObj.length || 1); j++) {
+            const altTxt = String(resObj[j]?.transcript || "").trim();
+            if (altTxt) alts.push(altTxt);
+          }
+          if (alts.length) altSegments.push(alts);
+        } else {
+          interim += txt;
+        }
       }
       setInterimText((finalSpoken + " " + interim).trim());
     };
@@ -5054,7 +5282,16 @@ function MerchantVoiceCopilotModal({
       setListening(false);
       const spoken = finalSpoken.trim();
       setInterimText("");
-      if (spoken) void sendTurn({ text: spoken });
+      if (spoken) {
+        const mergedAlts = Array.from(
+          new Set(
+            [1, 2, 3, 4]
+              .map((idx) => altSegments.map((seg) => seg[idx] || seg[0] || "").join(" ").trim())
+              .filter((a) => a && a !== spoken),
+          ),
+        );
+        void sendTurn({ text: spoken, alternatives: mergedAlts });
+      }
     };
     rec.start();
   }
@@ -5104,13 +5341,14 @@ function MerchantVoiceCopilotModal({
   }
 
   const starters = [
+    "Morning brief",
     "Give today's sales & stock report",
     "What's out of stock?",
     "AI restock plan",
+    "Expiring batches",
     "Accept all submitted orders",
     "Add new product",
     "Index Telugu catalog",
-    "Show open tickets",
   ];
 
   return (
@@ -5138,9 +5376,20 @@ function MerchantVoiceCopilotModal({
             <button
               type="button"
               className="outline voice-icon-btn"
-              title={autoSpeak ? "Mute auto-speak" : "Speak replies aloud"}
+              title={
+                speakingNow
+                  ? "Stop speaking now"
+                  : autoSpeak
+                    ? "Mute auto-speak"
+                    : "Speak replies aloud"
+              }
               aria-label={autoSpeak ? "Mute auto-speak" : "Speak replies aloud"}
               onClick={() => {
+                if (speakingNow) {
+                  window.speechSynthesis?.cancel();
+                  setSpeakingNow(false);
+                  return;
+                }
                 if (autoSpeak) window.speechSynthesis?.cancel();
                 setAutoSpeak((v) => !v);
               }}
@@ -5187,7 +5436,16 @@ function MerchantVoiceCopilotModal({
         <div className="voice-chat-feed" ref={feedRef}>
           {turns.map((t) => (
             <div key={t.id} className={"voice-msg " + t.role}>
-              <div className="voice-bubble">{t.text}</div>
+              <div className="voice-bubble">
+                {t.imageUrl && (
+                  <img
+                    src={t.imageUrl}
+                    alt="Attached product or bill"
+                    className="voice-turn-img"
+                  />
+                )}
+                {t.text}
+              </div>
               {t.actions && t.actions.length > 0 && (
                 <div className="voice-action-chips">
                   {t.actions.map((a, idx) => (
@@ -5237,6 +5495,26 @@ function MerchantVoiceCopilotModal({
           <small className="voice-interim-bar">🎙️ {interimText}</small>
         )}
 
+        {queuedImage && (
+          <div className="voice-queued-photo row between">
+            <div className="row" style={{ gap: 8, minWidth: 0 }}>
+              <img src={queuedImage} alt="Queued product or bill" />
+              <small>
+                Photo attached — speak/type command (e.g. "Add 10", "What is this?", "Read bill") or tap Send
+              </small>
+            </div>
+            <button
+              type="button"
+              className="outline"
+              aria-label="Remove attached photo"
+              style={{ minHeight: 28, padding: "2px 8px", flexShrink: 0 }}
+              onClick={() => setQueuedImage("")}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
         <form
           className="voice-input-dock"
           onSubmit={(e) => {
@@ -5253,12 +5531,32 @@ function MerchantVoiceCopilotModal({
           >
             <Mic size={18} />
           </button>
+          <label
+            className="outline voice-photo-btn"
+            title="Attach or snap product / dealer bill photo for Vinsa Vision + Voice"
+            aria-label="Attach or snap product or dealer bill photo"
+          >
+            <ImagePlus size={17} />
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                readImageFile(f, 8000000, notice, (url) => setQueuedImage(url));
+                e.target.value = "";
+              }}
+            />
+          </label>
           <input
             type="text"
             placeholder={
               pendingDraft
                 ? "Answer by voice or type details (e.g. 2 cases, MRP 65, buy 50, sell 60)…"
-                : `Speak or ask ${storeName} AI (e.g. add Lux soap, stock report, accept PK1001)…`
+                : queuedImage
+                  ? "Say or type what to do with this photo (or tap Send)…"
+                  : `Speak or ask ${storeName} AI (e.g. add Lux soap, stock report, accept PK1001)…`
             }
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -5266,7 +5564,7 @@ function MerchantVoiceCopilotModal({
           <button
             type="submit"
             className="primary voice-send-btn"
-            disabled={busy || !input.trim()}
+            disabled={busy || (!input.trim() && !queuedImage)}
             aria-label="Send message"
           >
             <Send size={15} />

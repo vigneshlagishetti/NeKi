@@ -644,7 +644,7 @@ export const KIRANA_LEXICON: {
     groups: ["oil", "rice"],
   },
   {
-    triggers: ["sunflower oil", "freedom oil", "cooking oil", "palm oil", "palmolein", "soyabean oil", "gold drop", "saffola", "fortune", "vanta nune", "nune", "noone", "oil"],
+    triggers: ["sunflower oil", "freedom oil", "cooking oil", "palm oil", "palmolein", "soyabean oil", "gold drop", "golddrop", "saffola", "fortune", "vanta nune", "nune", "noone", "oil"],
     te: "వంట నూనె",
     aliases: ["nune", "noone", "vanta nune", "cooking oil", "నూనె", "వంట నూనె"],
     groups: ["oil"],
@@ -1653,10 +1653,36 @@ export function phoneticSkeleton(word: string): string {
     .replace(/(?<=.)[aeiou](?=.)/g, "");
 }
 
+function boundedEditDistance(a: string, b: string, maxDist = 2): number {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > maxDist) return maxDist + 1;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const curr = new Array<number>(n + 1).fill(maxDist + 1);
+    curr[0] = i;
+    let rowMin = curr[0];
+    const jStart = Math.max(1, i - maxDist);
+    const jEnd = Math.min(n, i + maxDist);
+    for (let j = jStart; j <= jEnd; j++) {
+      const costSub = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + costSub);
+      if (curr[j] < rowMin) rowMin = curr[j];
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    prev = curr;
+  }
+  return prev[n];
+}
+
 export function scoreProductSearch(rawQuery: string, p: Product): number {
   const q = rawQuery.trim().toLowerCase();
   if (!q) return 1;
   const nameLower = p.name.toLowerCase();
+  const qCompact = q.replace(/[^a-z0-9\u0C00-\u0C7F]/g, "");
+  const nameCompact = nameLower.replace(/[^a-z0-9\u0C00-\u0C7F]/g, "");
   const hay = [
     p.name,
     p.nameTe || "",
@@ -1667,35 +1693,63 @@ export function scoreProductSearch(rawQuery: string, p: Product): number {
     .join(" ")
     .toLowerCase();
 
-  if (nameLower === q || (p.barcode && p.barcode.toLowerCase() === q)) return 120;
-  if (nameLower.startsWith(q)) return 100;
-  if (hay.includes(q)) return 85;
+  if (nameLower === q || (p.barcode && p.barcode.toLowerCase() === q)) return 140;
+  if (qCompact.length >= 4 && nameCompact === qCompact) return 135;
+  if (nameLower.startsWith(q) || (qCompact.length >= 4 && nameCompact.startsWith(qCompact))) return 115;
+  if (nameLower.includes(q)) return 105;
+  if (qCompact.length >= 4 && nameCompact.includes(qCompact)) return 98;
+  if (hay.includes(q)) return 88;
+  const hayCompact = hay.replace(/[^a-z0-9\u0C00-\u0C7F]/g, "");
+  if (qCompact.length >= 5 && hayCompact.includes(qCompact)) return 84;
 
   const qTokens = q.split(/\s+/).filter(Boolean);
   const hayTokens = hay.match(/[a-z0-9]+|[\u0C00-\u0C7F]+/g) || [];
   if (!qTokens.length || !hayTokens.length) return 0;
 
+  // Compact fuzzy match for slight STT spelling variance on joined brand words (e.g. "goldrop" -> "golddrop")
+  if (qTokens.length === 1 && qCompact.length >= 6 && /^[a-z]+$/.test(qCompact)) {
+    const nameWords = nameLower.match(/[a-z0-9]+/g) || [];
+    for (let i = 0; i < nameWords.length; i++) {
+      const pair = (nameWords[i] + (nameWords[i + 1] || "")).toLowerCase();
+      if (pair.length >= 6 && boundedEditDistance(qCompact, pair, 1) <= 1) {
+        return 76;
+      }
+      if (nameWords[i].length >= 5 && boundedEditDistance(qCompact, nameWords[i], 1) <= 1) {
+        return 72;
+      }
+    }
+  }
+
   let totalScore = 0;
   let matchedTokens = 0;
+  let matchedInName = false;
+  const sigQTokens = qTokens.filter((t) => t.length >= 2);
+  const nameTokens = nameLower.match(/[a-z0-9]+|[\u0C00-\u0C7F]+/g) || [];
 
-  for (const qt of qTokens) {
-    if (qt.length < 2) continue;
+  for (const qt of sigQTokens) {
     let bestTok = 0;
     const qSkel = phoneticSkeleton(qt);
 
     for (const ht of hayTokens) {
       if (ht === qt) {
         bestTok = Math.max(bestTok, 60);
-      } else if (ht.includes(qt) || (qt.length >= 4 && qt.includes(ht) && ht.length >= 4)) {
+      } else if (
+        (ht.includes(qt) && qt.length >= 3) ||
+        (ht.length >= 5 && qt.startsWith(ht))
+      ) {
         bestTok = Math.max(bestTok, 45);
+      } else if (qt.length >= 5 && /^[a-z]+$/.test(qt) && /^[a-z]+$/.test(ht) && boundedEditDistance(qt, ht, 1) <= 1) {
+        bestTok = Math.max(bestTok, 40);
       } else if (qSkel.length >= 3 && /^[a-z]+$/.test(qt) && /^[a-z]+$/.test(ht)) {
         const hSkel = phoneticSkeleton(ht);
-        if (hSkel === qSkel) {
+        if (hSkel === qSkel && (qt[0] === ht[0] || boundedEditDistance(qt, ht, 3) <= 3)) {
           bestTok = Math.max(bestTok, 42);
         } else if (
-          hSkel.length >= 3 &&
+          Math.min(hSkel.length, qSkel.length) >= 4 &&
+          hSkel[0] === qSkel[0] &&
           (hSkel.includes(qSkel) || qSkel.includes(hSkel)) &&
-          Math.abs(hSkel.length - qSkel.length) <= 1
+          Math.abs(hSkel.length - qSkel.length) <= 1 &&
+          boundedEditDistance(qt, ht, 2) <= 2
         ) {
           bestTok = Math.max(bestTok, 32);
         }
@@ -1705,11 +1759,22 @@ export function scoreProductSearch(rawQuery: string, p: Product): number {
     if (bestTok > 0) {
       matchedTokens++;
       totalScore += bestTok;
+      if (nameTokens.some((nt) => nt === qt || (qt.length >= 3 && nt.includes(qt)))) {
+        matchedInName = true;
+      }
     }
   }
 
   if (matchedTokens === 0) return 0;
-  return matchedTokens === qTokens.filter((t) => t.length >= 2).length
+  // Guard against multi-word brand queries (e.g. "Santoor Sandalwood Soap") false-matching generic aliases on unrelated SKUs
+  if (
+    sigQTokens.length >= 2 &&
+    matchedTokens < sigQTokens.length &&
+    (!matchedInName || matchedTokens < Math.ceil(sigQTokens.length / 2))
+  ) {
+    return 0;
+  }
+  return matchedTokens === sigQTokens.length
     ? totalScore + 20
     : totalScore;
 }
